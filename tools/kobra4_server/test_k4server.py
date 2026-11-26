@@ -1,0 +1,117 @@
+"""Tests for the pure parts of the Kobra 4 server mode: python -m unittest test_k4server (no network needed)."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import anycubic_cloud as ac  # noqa: E402
+import slicing  # noqa: E402
+
+
+class CloudHelpers(unittest.TestCase):
+    def test_signature_matches_cpp_formula(self):
+        import hashlib
+        h = ac.request_headers(False, "tok", 1700000000000, "n-1")
+        expected = hashlib.md5((ac.APP_ID + "1700000000000" + "V3.0.0" + ac.APP_SECRET + "n-1" + ac.APP_ID).encode()).hexdigest()
+        self.assertEqual(h["Xx-Signature"], expected)
+        self.assertEqual(h["Xx-Device-Type"], "pcf")
+        self.assertEqual(h["XX-Token"], "tok")
+        self.assertNotIn("Origin", h)
+        w = ac.request_headers(True, "", 1, "n")
+        self.assertEqual(w["Xx-Device-Type"], "web")
+        self.assertEqual(w["Origin"], ac.AUTH_ORIGIN)
+        self.assertNotIn("XX-Token", w)
+
+    def test_parse_response(self):
+        self.assertEqual(ac.parse_response('{"code":1,"data":{"a":1}}'), {"a": 1})
+        with self.assertRaisesRegex(ac.CloudError, "No slicer found"):
+            ac.parse_response('{"code":0,"msg":"No slicer found","data":null}')
+
+    def test_ace_slots_single_unit_object(self):
+        info = {"multi_color_box": {"slots": [
+            {"index": 0, "type": "PLA", "color": [255, 0, 0], "edit_status": 1},
+            {"index": 1, "type": "PETG", "color": [0, 0, 255], "edit_status": 2}]}}
+        slots = ac.parse_ace_slots(info)
+        self.assertEqual([(s.index, s.loaded, s.material_type) for s in slots], [(0, True, "PLA"), (1, False, "PETG")])
+
+    def test_auto_mapping_picks_closest_colour_of_same_material(self):
+        slots = [ac.AceSlot(0, True, "PLA", [255, 255, 255]), ac.AceSlot(1, True, "PLA", [10, 10, 10]),
+                 ac.AceSlot(2, True, "PETG", [0, 0, 0])]
+        paint = [{"paint_index": 0, "paint_color": [0, 0, 0], "material_type": "PLA"}]
+        m = ac.auto_slot_mapping(paint, slots)
+        self.assertEqual(m[0]["ams_index"], 1)
+        m = ac.auto_slot_mapping(paint, slots, prefer_colour=[250, 250, 250])
+        self.assertEqual(m[0]["ams_index"], 0)
+        m = ac.auto_slot_mapping(paint, slots, prefer_slot=2)
+        self.assertEqual(m[0]["ams_index"], 2)
+
+    def test_auto_mapping_fails_without_material(self):
+        slots = [ac.AceSlot(0, True, "PLA", [0, 0, 0]), ac.AceSlot(1, False, "PETG", [0, 0, 0])]
+        with self.assertRaisesRegex(ac.CloudError, "PETG"):
+            ac.auto_slot_mapping([{"paint_index": 0, "paint_color": [0, 0, 0], "material_type": "PETG"}], slots)
+
+    def test_start_print_order(self):
+        o = ac.start_print_order("123", 9, [{"paint_index": 0, "ams_index": 2, "material_type": "PLA",
+                                             "paint_color": [1, 2, 3], "ams_color": [4, 5, 6]}], True)
+        self.assertEqual(o["printer_id"], 123)
+        self.assertEqual(o["data"]["file_id"], 9)
+        self.assertEqual(o["data"]["task_settings"]["camera_timelapse"], 1)
+        self.assertTrue(o["ams_info"]["use_ams"])
+        self.assertIsNone(ac.start_print_order("123", 9, [])["ams_info"])
+
+    def test_statistics_block(self):
+        gcode = ["; estimated printing time (normal mode) = 1h 2m 3s\n", "; total layers count = 50\n",
+                 "; total filament used [g] = 12.34\n", "; max_z_height: 10.00\n", "M83\n",
+                 "G1 X10 Y20 F3000\n", "G1 X30 Y20 E1.5\n", "G1 X30 Y60 E1.0\n", "G1 X10 Y60 E1.0\n", "G0 X200 Y200\n"]
+        block = ac.statistics_block(gcode)
+        self.assertIn("; print_time = 1h 2m 3s", block)
+        self.assertIn("; model_size = 20.00,40.00,10.00", block)
+        self.assertIn("; total_layers = 50", block)
+        self.assertIn("; used_filament = 12.34", block)
+        self.assertEqual(ac.statistics_block(gcode + ["; statistics = begin\n"]), "")
+        self.assertEqual(ac.statistics_block(["G1 X1 E1\n"]), "")
+
+    def test_read_paint_info(self):
+        lines = ['; paint_info = [{"paint_index":0,"paint_color":[1,2,3],"material_type":"PLA"}]\n']
+        self.assertEqual(ac.read_paint_info(lines)[0]["material_type"], "PLA")
+
+
+class Presets(unittest.TestCase):
+    def test_flatten_follows_inherits(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "process"))
+            for name, data in {"base": {"name": "base", "a": "1", "b": "1"},
+                               "mid": {"name": "mid", "inherits": "base", "b": "2"},
+                               "top": {"name": "top", "inherits": "mid", "c": "3"}}.items():
+                with open(os.path.join(d, "process", name + ".json"), "w") as f:
+                    json.dump(data, f)
+            flat = slicing.flatten_preset("top", slicing.index_presets(d))
+            self.assertEqual((flat["a"], flat["b"], flat["c"], flat["name"]), ("1", "2", "3", "top"))
+            self.assertNotIn("inherits", flat)
+            with self.assertRaises(slicing.SliceError):
+                slicing.flatten_preset("missing", {})
+
+
+REPO_PROFILES = os.path.join(os.path.dirname(__file__), "..", "..", "resources", "profiles", "Anycubic")
+
+
+@unittest.skipUnless(os.path.isdir(os.path.join(REPO_PROFILES, "machine")), "repo profiles not checked out")
+class RepoProfiles(unittest.TestCase):
+    def test_example_recipes_resolve(self):
+        index = slicing.index_presets(REPO_PROFILES)
+        with open(os.path.join(os.path.dirname(__file__), "config.example.json"), encoding="utf-8") as f:
+            recipes = json.load(f)["recipes"]
+        for r in recipes:
+            machine = slicing.flatten_preset(r["printer"], index)
+            self.assertEqual(machine["printer_model"], "Anycubic Kobra 4")
+            self.assertEqual(str(machine["single_extruder_multi_material"]), "1")
+            slicing.flatten_preset(r["process"], index)
+            self.assertIn("filament_type", slicing.flatten_preset(r["filament"], index))
+
+
+if __name__ == "__main__":
+    unittest.main()

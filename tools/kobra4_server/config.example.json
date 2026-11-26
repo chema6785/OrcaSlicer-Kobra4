@@ -1,0 +1,47 @@
+{
+  "orca_path": "C:\\Program Files\\OrcaSlicer\\orca-slicer.exe",
+  "anycubic_token": "PEGA_AQUI_TU_TOKEN",
+  "printer": "",
+  "ntfy_topic": "",
+  "web": {
+    "port": 8765,
+    "password": "cambia-esta-contraseña"
+  },
+  "watch": {
+    "folder": "",
+    "mode": "upload"
+  },
+  "recipes": [
+    {
+      "name": "PLA 0.4 estándar",
+      "folder": "PLA-estandar",
+      "printer": "Anycubic Kobra 4 0.4 nozzle",
+      "process": "0.20mm Standard @Anycubic Kobra 4 0.4 nozzle",
+      "filament": "Anycubic PLA @Anycubic Kobra 4 0.4 nozzle"
+    },
+    {
+      "name": "PLA 0.4 rápido",
+      "folder": "PLA-rapido",
+      "printer": "Anycubic Kobra 4 0.4 nozzle",
+      "process": "0.28mm Standard @Anycubic Kobra 4 0.4 nozzle",
+      "filament": "Anycubic PLA @Anycubic Kobra 4 0.4 nozzle"
+    },
+    {
+      "name": "PLA 0.4 con soportes",
+      "folder": "PLA-soportes",
+      "printer": "Anycubic Kobra 4 0.4 nozzle",
+      "process": "0.20mm Standard @Anycubic Kobra 4 0.4 nozzle",
+      "filament": "Anycubic PLA @Anycubic Kobra 4 0.4 nozzle",
+      "enable_support": "1",
+      "support_type": "tree(auto)"
+    },
+    {
+      "name": "PETG 0.4 resistente",
+      "folder": "PETG",
+      "printer": "Anycubic Kobra 4 0.4 nozzle",
+      "process": "0.20mm Standard @Anycubic Kobra 4 0.4 nozzle",
+      "filament": "Anycubic PETG @Anycubic Kobra 4 0.4 nozzle",
+      "sparse_infill_density": "40%"
+    }
+  ]
+}

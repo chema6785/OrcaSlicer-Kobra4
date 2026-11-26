@@ -1,0 +1,420 @@
+"""Minimal Anycubic Cloud client for the Kobra 4 server mode.
+
+This is a Python port of src/slic3r/Utils/AnycubicCloud.cpp. The Anycubic Cloud API is undocumented; the endpoints,
+the request signature and the public client constants follow the GPL-3.0-or-later anycubic-cloud-api project
+(https://github.com/Nino6689/anycubic-cloud-api), as the C++ client does. Only the standard library is used.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import math
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass, field
+
+API_ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
+AUTH_ORIGIN = "https://uc.makeronline.com"
+
+APP_ID = "f9b3528877c94d5c9c5af32245db46ef"
+APP_SECRET = "0cf75926606049a3937f56b0373b99fb"
+APP_VERSION_SLICER = "V3.0.0"
+APP_VERSION_WEB = "1.0.0"
+WEB_USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/125.0.0.0 Safari/537.36")
+
+SLOT_EDIT_STATUS_EMPTY = 2
+FILE_READ_POLL_S = 3
+FILE_READ_ATTEMPTS = 40
+
+
+class CloudError(Exception):
+    pass
+
+
+# ---- Pure helpers (tested without a network) ----
+
+def request_headers(web: bool, user_token: str, timestamp_ms: int, nonce: str) -> dict:
+    version = APP_VERSION_WEB if web else APP_VERSION_SLICER
+    ts = str(timestamp_ms)
+    signature = hashlib.md5((APP_ID + ts + version + APP_SECRET + nonce + APP_ID).encode()).hexdigest()
+    headers = {
+        "Xx-Device-Type": "web" if web else "pcf",
+        "Xx-Is-Cn": "1",
+        "Xx-Nonce": nonce,
+        "Xx-Signature": signature,
+        "Xx-Timestamp": ts,
+        "Xx-Version": version,
+        "Content-Type": "application/json",
+        "XX-LANGUAGE": "US",
+    }
+    if user_token:
+        headers["XX-Token"] = user_token
+    if web:
+        headers["User-Agent"] = WEB_USER_AGENT
+        headers["Origin"] = AUTH_ORIGIN
+    return headers
+
+
+def parse_response(body: str):
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        raise CloudError("Respuesta no válida de Anycubic Cloud")
+    if not isinstance(answer, dict):
+        raise CloudError("Respuesta no válida de Anycubic Cloud")
+    if answer.get("data") is None:
+        raise CloudError(answer.get("msg") or "Anycubic Cloud rechazó la petición")
+    return answer["data"]
+
+
+def id_value(value):
+    text = str(value)
+    return int(text) if text.isdigit() else text
+
+
+@dataclass
+class Printer:
+    id: str
+    name: str
+    model: str
+    device_status: int = 0  # 1 online, 2 offline
+    is_printing: int = 0    # 1 idle, 2 busy
+
+    @property
+    def online(self) -> bool:
+        return self.device_status == 1
+
+    @property
+    def busy(self) -> bool:
+        return self.is_printing == 2
+
+
+@dataclass
+class AceSlot:
+    index: int  # 0-based across all ACE units: unit * 4 + slot
+    loaded: bool
+    material_type: str
+    rgb: list = field(default_factory=lambda: [0, 0, 0])
+
+
+def _int(value, fallback=0):
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return fallback
+
+
+def parse_printers(data) -> list:
+    printers = []
+    for item in data if isinstance(data, list) else []:
+        if isinstance(item, dict) and item.get("id") is not None:
+            printers.append(Printer(str(item["id"]), str(item.get("name") or ""), str(item.get("model") or ""),
+                                    _int(item.get("device_status")), _int(item.get("is_printing"))))
+    return printers
+
+
+def choose_printer(printers: list, wanted: str):
+    for p in printers:
+        if wanted and wanted in (p.name, p.id):
+            return p
+    return printers[0] if len(printers) == 1 else None
+
+
+def parse_ace_slots(printer_info) -> list:
+    if not isinstance(printer_info, dict):
+        return []
+    boxes = printer_info.get("multi_color_box")
+    if boxes is None:
+        return []
+    if not isinstance(boxes, list):
+        boxes = [boxes]
+    slots = []
+    for unit, box in enumerate(boxes):
+        if not isinstance(box, dict) or not isinstance(box.get("slots"), list):
+            continue
+        for item in box["slots"]:
+            if not isinstance(item, dict):
+                continue
+            colour = item.get("color")
+            rgb = [max(0, min(255, _int(c))) for c in colour[:3]] if isinstance(colour, list) and len(colour) >= 3 else [0, 0, 0]
+            slots.append(AceSlot(unit * 4 + _int(item.get("index")),
+                                 _int(item.get("edit_status"), SLOT_EDIT_STATUS_EMPTY) != SLOT_EDIT_STATUS_EMPTY,
+                                 str(item.get("type") or ""), rgb))
+    return slots
+
+
+def rgb_from_hex(colour: str) -> list:
+    text = (colour or "").lstrip("#")
+    try:
+        return [int(text[i:i + 2], 16) for i in (0, 2, 4)] if len(text) >= 6 else [0, 0, 0]
+    except ValueError:
+        return [0, 0, 0]
+
+
+def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: bool = False) -> dict:
+    """mapping: list of dicts with paint_index, ams_index, material_type, paint_color, ams_color."""
+    data = {
+        "filetype": 0, "file_key": "", "file_name": "",
+        "task_settings": {"ai_detect": 0, "camera_timelapse": 1 if timelapse else 0},
+        "file_id": file_id, "hollow_param": None,
+        "is_delete_file": 1,  # temporary cloud file, removed by the printer once printed
+        "matrix": "", "project_type": 1, "punching_param": None, "slice_param": None, "slice_size": None,
+        "template_id": 0,
+    }
+    ams_info = None
+    if mapping:
+        ams_info = {"ams_box_mapping": [{
+            "ams_color": m["ams_color"], "ams_index": m["ams_index"], "filament_used": 0.0,
+            "material_type": m["material_type"], "paint_color": m["paint_color"], "paint_index": m["paint_index"],
+        } for m in mapping], "use_ams": True}
+    return {"order_id": 1, "printer_id": id_value(printer_id), "project_id": 0, "data": data,
+            "ams_info": ams_info, "settings": None}
+
+
+def file_not_ready(error: str) -> bool:
+    return error in ("No slicer found", "No file found")
+
+
+def statistics_block(gcode_lines) -> str:
+    """The statistics block Anycubic Slicer Next ends its G-code with (the cloud reads print time and model size
+    from it). Empty when the G-code already has one or has no print time. Port of AnycubicCloud::statistics_block."""
+    def after(line, prefix):
+        return line[len(prefix):].rstrip("\r ") if line.startswith(prefix) else None
+
+    def axis(line, letter):
+        for i in range(3, len(line)):
+            if line[i] == ";":
+                break
+            if line[i] == letter and line[i - 1] == " ":
+                j = i + 1
+                while j < len(line) and (line[j].isdigit() or line[j] in ".-+eE"):
+                    j += 1
+                try:
+                    return float(line[i + 1:j])
+                except ValueError:
+                    return math.nan
+        return math.nan
+
+    print_time = layers = filament = max_z = None
+    min_x = min_y = 1e9
+    max_x = max_y = -1e9
+    x = y = 0.0
+    absolute_e = False
+    for raw in gcode_lines:
+        line = raw.rstrip("\n")
+        if not line:
+            continue
+        if line[0] == ";":
+            if line.startswith("; statistics = begin"):
+                return ""
+            for prefix, key in (("; estimated printing time (normal mode) = ", "t"), ("; total layers count = ", "l"),
+                                ("; total filament used [g] = ", "f"), ("; max_z_height: ", "z")):
+                value = after(line, prefix)
+                if value is not None:
+                    if key == "t":
+                        print_time = value
+                    elif key == "l":
+                        layers = value
+                    elif key == "f":
+                        filament = value
+                    else:
+                        max_z = value
+                    break
+            continue
+        if line.startswith("M82"):
+            absolute_e = True
+        elif line.startswith("M83"):
+            absolute_e = False
+        if not (line.startswith("G1 ") or line.startswith("G0 ")):
+            continue
+        nx, ny, e = axis(line, "X"), axis(line, "Y"), axis(line, "E")
+        if not math.isnan(nx):
+            x = nx
+        if not math.isnan(ny):
+            y = ny
+        if not absolute_e and not math.isnan(e) and e > 0 and (not math.isnan(nx) or not math.isnan(ny)):
+            min_x, max_x = min(min_x, x), max(max_x, x)
+            min_y, max_y = min(min_y, y), max(max_y, y)
+    if not print_time:
+        return ""
+    out = ["", "; statistics = begin"]
+    if filament:
+        out.append(f"; used_filament = {filament}")
+    out.append(f"; print_time = {print_time}")
+    if max_x >= min_x:
+        out.append(f"; model_size = {max_x - min_x:.2f},{max_y - min_y:.2f},{max_z or '0'}")
+    if layers:
+        out.append(f"; total_layers = {layers}")
+    out.append("; statistics = end")
+    return "\n".join(out) + "\n"
+
+
+def read_paint_info(gcode_lines) -> list:
+    """The project filaments from the ACE header the fork writes (`; paint_info = [...]`)."""
+    for line in gcode_lines:
+        if line.startswith("; paint_info = "):
+            try:
+                return json.loads(line[len("; paint_info = "):])
+            except ValueError:
+                return []
+    return []
+
+
+def _colour_distance(a, b) -> float:
+    return sum((int(p) - int(q)) ** 2 for p, q in zip(a, b))
+
+
+def auto_slot_mapping(paint_info: list, slots: list, prefer_slot=None, prefer_colour=None) -> list:
+    """Pairs each project filament with a loaded ACE slot holding the same material.
+
+    A filament goes to `prefer_slot` (0-based) when given, otherwise to the free slot of the same material whose colour
+    is closest to `prefer_colour` (or to the filament's own colour). Raises CloudError when no slot fits."""
+    loaded = [s for s in slots if s.loaded]
+    used = set()
+    mapping = []
+    for paint in paint_info:
+        material = str(paint.get("material_type") or "").upper()
+        colour = paint.get("paint_color") or [0, 0, 0]
+        same = [s for s in loaded if s.material_type.upper() == material and s.index not in used]
+        if not same:  # "PLA Silk" in the ACE still feeds a "PLA" preset
+            same = [s for s in loaded if s.material_type.upper().split()[0:1] == material.split()[0:1] and s.index not in used]
+        choice = None
+        if prefer_slot is not None and len(paint_info) == 1:
+            choice = next((s for s in loaded if s.index == prefer_slot), None)
+            if choice is None:
+                raise CloudError(f"La ranura {prefer_slot + 1} del ACE está vacía")
+        elif same:
+            target = prefer_colour if (prefer_colour and len(paint_info) == 1) else colour
+            choice = min(same, key=lambda s: _colour_distance(s.rgb, target))
+        if choice is None:
+            have = ", ".join(f"{s.index + 1}:{s.material_type}" for s in loaded) or "ninguna"
+            raise CloudError(f"No hay ninguna ranura del ACE con {material}. Ranuras cargadas: {have}")
+        used.add(choice.index)
+        mapping.append({"paint_index": int(paint.get("paint_index", 0)), "ams_index": choice.index,
+                        "material_type": choice.material_type or material, "paint_color": list(colour),
+                        "ams_color": list(choice.rgb)})
+    return mapping
+
+
+# ---- HTTP client ----
+
+class Client:
+    def __init__(self, token: str):
+        self.pasted_token = "".join(c for c in token if not c.isspace() and c != '"')
+        self.user_token = ""
+        self.web = False
+
+    def _request(self, method: str, endpoint: str, body=None):
+        headers = request_headers(self.web, self.user_token, int(time.time() * 1000), str(uuid.uuid4()))
+        data = json.dumps(body if body is not None else {}).encode() if method == "POST" else None
+        req = urllib.request.Request(API_ROOT + endpoint, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return parse_response(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode("utf-8", "replace")).get("msg")
+            except Exception:
+                msg = None
+            raise CloudError(msg or f"HTTP {e.code}")
+        except urllib.error.URLError as e:
+            raise CloudError(f"No se puede conectar con Anycubic Cloud: {e.reason}")
+
+    def login(self):
+        if self.user_token:
+            return
+        if not self.pasted_token:
+            raise CloudError("Falta el token de Anycubic en la configuración")
+        # A web token is tried first, so that it is never sent to the exchange (which only takes Slicer Next tokens)
+        self.web, self.user_token = True, self.pasted_token
+        try:
+            self._request("GET", "/user/profile/userInfo")
+            return
+        except CloudError as web_error:
+            self.user_token = ""
+            first_error = web_error
+        self.web = False
+        try:
+            data = self._request("POST", "/v3/public/loginWithAccessToken",
+                                 {"device_type": "pcf", "access_token": self.pasted_token})
+        except CloudError:
+            raise CloudError(f"Anycubic rechazó el token ({first_error}). Vuelve a iniciar sesión en el fork y copia "
+                             "el token nuevo.")
+        if not isinstance(data, dict) or not isinstance(data.get("token"), str):
+            raise CloudError("Anycubic no devolvió un token de usuario")
+        self.user_token = data["token"]
+
+    def call(self, method, endpoint, body=None):
+        self.login()
+        try:
+            return self._request(method, endpoint, body)
+        except CloudError:
+            self.user_token = ""  # the session may have ended; the next call checks the token again
+            raise
+
+    def list_printers(self) -> list:
+        return parse_printers(self.call("GET", "/work/printer/getPrinters"))
+
+    def printer_info(self, printer_id: str):
+        return self.call("GET", "/v2/printer/info?id=" + urllib.parse.quote(printer_id))
+
+    def upload_file(self, path: str, name: str, temporary: bool = True) -> int:
+        size = os.path.getsize(path)
+        if size == 0:
+            raise CloudError("El G-code está vacío")
+        lock = self.call("POST", "/v2/cloud_storage/lockStorageSpace",
+                         {"size": size, "name": name, "is_temp_file": 1 if temporary else 0})
+        lock_id, url = str(lock.get("id") or ""), str(lock.get("preSignUrl") or "")
+        if not lock_id or not url:
+            raise CloudError("Anycubic Cloud no dio dirección de subida")
+        registered = False
+        try:
+            _put_file(url, path, size)
+            info = self.call("POST", "/v2/profile/newUploadFile", {"user_lock_space_id": id_value(lock_id)})
+            if not isinstance(info, dict) or not isinstance(info.get("id"), int):
+                raise CloudError("Anycubic Cloud no aceptó la subida")
+            registered = True
+            return info["id"]
+        finally:
+            try:
+                self.call("POST", "/v2/cloud_storage/unlockStorageSpace",
+                          {"id": id_value(lock_id), "is_delete_cos": 0 if registered else 1})
+            except CloudError:
+                pass
+
+    def send_order(self, order: dict):
+        return self.call("POST", "/work/operation/sendOrder", order)
+
+    def start_print(self, printer_id: str, file_id: int, mapping: list, timelapse: bool = False):
+        order = start_print_order(printer_id, file_id, mapping, timelapse)
+        for attempt in range(1, FILE_READ_ATTEMPTS + 1):
+            try:
+                return self.send_order(order)
+            except CloudError as e:
+                if not file_not_ready(str(e)) or attempt == FILE_READ_ATTEMPTS:
+                    raise
+                time.sleep(FILE_READ_POLL_S)
+
+
+def _put_file(url: str, path: str, size: int):
+    """PUT to the pre-signed storage address without a Content-Type, as the C++ client (libcurl) sends it."""
+    parts = urllib.parse.urlsplit(url)
+    conn_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(parts.netloc, timeout=300)
+    target = parts.path + ("?" + parts.query if parts.query else "")
+    try:
+        with open(path, "rb") as f:
+            conn.request("PUT", target, body=f, headers={"Content-Length": str(size)})
+            resp = conn.getresponse()
+            resp.read()
+            if resp.status // 100 != 2:
+                raise CloudError(f"La subida falló (HTTP {resp.status})")
+    finally:
+        conn.close()
