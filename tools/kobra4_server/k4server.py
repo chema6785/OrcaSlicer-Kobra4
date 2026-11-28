@@ -37,7 +37,7 @@ import anycubic_cloud as ac  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 
-VERSION = "10"
+VERSION = "11"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -390,6 +390,69 @@ class Jobs:
         log(f"🎨 Ranura {slot}: {material} {colour}")
         return {"ok": True}
 
+    def cloud_files(self, page: int = 1) -> dict:
+        files = self.cloud.list_files(page, 20)
+        with self.lock:
+            self._cloud_files = {**getattr(self, "_cloud_files", {}), **{f["id"]: f for f in files}}
+        store = {}
+        if page == 1:
+            try:
+                store = self.cloud.user_store()
+            except ac.CloudError:
+                pass
+        return {"files": files, "store": store, "more": len(files) == 20}
+
+    def cloud_delete(self, file_id: int) -> dict:
+        self.cloud.delete_files([file_id])
+        name = getattr(self, "_cloud_files", {}).get(file_id, {}).get("name", file_id)
+        log(f"🗑️ Borrado de la nube: {name}")
+        return {"ok": True}
+
+    def cloud_print(self, file_id: int, options: dict) -> dict:
+        """Prints a G-code that is already in the user's cloud, keeping it there."""
+        info = getattr(self, "_cloud_files", {}).get(file_id)
+        if not info:
+            raise ValueError("Vuelve a cargar la lista de la nube")
+        if not info["printable"]:
+            raise ValueError("Ese archivo no está laminado: usa «Laminar» para prepararlo")
+        status = self.printer_status(max_age=0)
+        check_printer_free(status)
+        slots = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in status["slots"]]
+        slot = options.get("slot")
+        slot = int(slot) if slot not in (None, "", "auto") else None
+        mapping = []
+        if slots:
+            paint = ac.remote_paint_info(info["url"]) if info.get("url") else []
+            if paint:
+                mapping = ac.auto_slot_mapping(paint, slots, prefer_slot=slot - 1 if slot else None)
+            elif slot:
+                chosen = next((s for s in slots if s.index == slot - 1 and s.loaded), None)
+                if chosen is None:
+                    raise ValueError(f"La ranura {slot} del ACE está vacía")
+                mapping = [{"paint_index": 0, "ams_index": chosen.index, "material_type": chosen.material_type,
+                            "paint_color": list(chosen.rgb), "ams_color": list(chosen.rgb)}]
+        self.cloud.start_print(status["id"], file_id, mapping, timelapse=bool(options.get("timelapse")),
+                               auto_leveling=bool(options.get("level")), delete_after=False)
+        self._printer_cache = (0.0, None)
+        slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
+        notify(self.cfg, f"🖨️ {info['name']} (de la nube) imprimiéndose en {status['name']} ({slots_text})")
+        return {"ok": True, "slots": slots_text}
+
+    def cloud_model(self, file_id: int) -> str:
+        """Downloads a model (STL, 3MF…) kept in the cloud, to slice it like an uploaded one."""
+        info = getattr(self, "_cloud_files", {}).get(file_id)
+        if not info or not info.get("url"):
+            raise ValueError("Vuelve a cargar la lista de la nube")
+        name = os.path.basename(info["name"]) or "modelo.stl"
+        if not name.lower().endswith(UPLOAD_EXTENSIONS):
+            raise ValueError("Ese archivo no es un modelo que se pueda laminar")
+        folder = os.path.join(self.cfg["work_dir"], "entrada", f"{time.time():.3f}")
+        os.makedirs(folder)
+        path = os.path.join(folder, name)
+        with urllib.request.urlopen(info["url"], timeout=120) as resp, open(path, "wb") as f:
+            shutil.copyfileobj(resp, f)
+        return path
+
     def camera(self) -> dict:
         status = self.printer_status(max_age=30)
         answer = self.cloud.send_order(ac.camera_open_order(status["id"]))
@@ -695,6 +758,9 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <button class="sec" id="bup">Solo subir a la nube</button></div>
 <div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
+<div class="card"><details id="cloudd"><summary><b>☁️ Mi nube de Anycubic</b> <span id="cloudstore" class="st"></span></summary>
+<div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar y timelapse.</div>
+<div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
 <div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div></div>
 <div class="st" style="text-align:center;padding:6px 0 18px">Kobra 4 Server v__VERSION__ · creado por <b>__CREATOR__</b></div>
 <script>
@@ -823,6 +889,26 @@ function drawAll(){if(!schema)return;const q=$('sq').value.trim().toLowerCase();
   const v=el.type=='checkbox'?(el.checked?'1':'0'):el.value;const base=vals[k]??'';
   const same=el.type=='checkbox'?((base=='1'||base=='true')==(v=='1')):v===base;if(same)delete ovr[k];else ovr[k]=v;drawAll()});countAll()}
 $('sq').addEventListener('input',()=>drawAll());
+let cloudPage=1,cloudFiles=[];
+$('cloudd').addEventListener('toggle',()=>{if($('cloudd').open&&!cloudFiles.length)loadCloud(1)});
+const fsize=b=>b>1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.round(b/1024))+' KB';
+async function loadCloud(p){try{const r=await jget(await fetch('/api/cloud?page='+p));cloudPage=p;
+ if(p==1){cloudFiles=[];if(r.store&&r.store.total)$('cloudstore').textContent=`(${r.store.used} de ${r.store.total})`}
+ cloudFiles=cloudFiles.concat(r.files);$('cloudmore').style.display=r.more?'':'none';drawCloud()}
+ catch(e){$('cloudlist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+function drawCloud(){$('cloudlist').innerHTML=cloudFiles.length?cloudFiles.map(f=>`<div class=hist>${f.thumbnail?`<img src="${esc(f.thumbnail)}" loading=lazy>`:'<img alt="">'}`+
+ `<div style="flex:1"><b>${esc(f.name)}</b><br>${f.time?new Date(f.time*1000).toLocaleDateString('es-ES',{day:'numeric',month:'short',year:'2-digit'})+' · ':''}${fsize(f.size)}${f.material_name?' · '+esc(f.material_name):''}`+
+ `<div class=form>${f.printable?`<button class=ok onclick="cloudPrint(${f.id})">🖨️ Imprimir</button>`:/\.(stl|3mf|obj|step|stp|zip)$/i.test(f.name)?`<button onclick="cloudSlice(${f.id})">⚙️ Laminar y ver</button>`:''}<button class=bad onclick="cloudDel(${f.id})">🗑️</button></div></div></div>`).join(''):'No hay archivos en tu nube'}
+async function cloudSlice(id){const r=await fetch('/api/cloud/slice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,options:Object.assign({recipe:$('recipe').value},curOpts())})});
+ const t=await jget(r);if(r.status==409&&t.choose){zipToken=t.pending;lastAction='preview';window._zipNames=t.choose;
+  $('msg').innerHTML='<b>El ZIP tiene varios modelos. Elige cuál:</b>'+t.choose.map((n,i)=>`<button class=sec style="display:block;width:100%;margin-top:6px;text-align:left" onclick="pickZip(${i})">📦 ${esc(n)}</button>`).join('');$('msg').scrollIntoView();return}
+ if(!r.ok){alert(t.error);return}loadJobs();$('jobs').scrollIntoView()}
+async function cloudPrint(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
+ const r=await fetch('/api/cloud/print',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,slot,level:$('level').checked,timelapse:$('timelapse').checked})});
+ const t=await jget(r);if(!r.ok){alert(t.error);return}alert('Imprimiendo ('+t.slots+')');setTimeout(loadPrinter,3000)}
+async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿Borrar «'+f.name+'» de tu nube de Anycubic? No se puede deshacer.'))return;
+ const r=await fetch('/api/cloud/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+ if(!r.ok){alert((await jget(r)).error);return}cloudFiles=cloudFiles.filter(x=>x.id!=id);drawCloud()}
 if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
@@ -1013,6 +1099,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                         filament = f"Anycubic PLA @{printer}"
                     self._json(200, slicing.preset_values(cfg["profiles_dir"], {
                         "process": (q.get("process") or [f"0.20mm Standard @{printer}"])[0], "filament": filament}))
+                elif self.path.startswith("/api/cloud?"):
+                    q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    self._json(200, jobs.cloud_files(int((q.get("page") or ["1"])[0])))
                 elif self.path == "/api/history":
                     self._json(200, jobs.printer_history())
                 elif self.path == "/camera":
@@ -1058,6 +1147,23 @@ def make_handler(cfg: dict, jobs: Jobs):
                     body = json.loads(self._read_body(20000) or b"{}")
                     save_user_recipe(cfg, str(body.get("name") or ""), body.get("options") or {}, bool(body.get("delete")))
                     return self._json(200, {"ok": True})
+                if self.path == "/api/cloud/slice":
+                    body = json.loads(self._read_body(50000) or b"{}")
+                    options = body.get("options") or {}
+                    resolve_recipe(cfg, options)
+                    try:
+                        name = model_from(jobs.cloud_model(int(body["id"])))
+                    except NeedChoice as choice:
+                        token = secrets.token_urlsafe(12)
+                        with lock:
+                            shared[token] = choice.path
+                        return self._json(409, {"error": str(choice), "choose": choice.names, "pending": token})
+                    return self._json(200, escape_job(jobs.add(name, options, "preview", "nube")))
+                if self.path in ("/api/cloud/print", "/api/cloud/delete"):
+                    body = json.loads(self._read_body(20000) or b"{}")
+                    if self.path == "/api/cloud/delete":
+                        return self._json(200, jobs.cloud_delete(int(body["id"])))
+                    return self._json(200, jobs.cloud_print(int(body["id"]), body))
                 if self.path == "/api/camera":
                     return self._json(200, jobs.camera())
                 if self.path in ("/api/ace/dry", "/api/ace/slot"):

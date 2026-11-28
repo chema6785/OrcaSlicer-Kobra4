@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 10 · creado por **chema6785**.*
+*Versión 11 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -52,6 +52,11 @@ botón para **parar**.
 **📷 Cámara:** abre el vídeo en directo de la impresora. Va por la nube de Anycubic, así que necesita internet, y el
 navegador solo lo permite por **HTTPS**: ábrela desde la dirección `https://….ts.net` de Tailscale (en la dirección
 `http://192.168…` de casa la página avisa de ello).
+
+**☁️ Mi nube de Anycubic:** los archivos que tienes en tu nube (los subidos desde aquí con "Solo subir a la nube",
+desde Slicer Next o desde la app), con su miniatura, fecha, tamaño y el espacio usado. Los G-code se imprimen con
+**🖨️ Imprimir** (con la ranura elegida arriba y las casillas de nivelar y timelapse; el archivo se queda en la nube),
+los modelos (STL, 3MF…) se laminan con **⚙️ Laminar y ver**, y cualquiera se borra con **🗑️**.
 
 **Historial de la impresora:** las últimas impresiones con su resultado (terminada o cancelada), la fecha y la
 duración.
