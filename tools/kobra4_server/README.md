@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 12 · creado por **chema6785**.*
+*Versión 13 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -58,8 +58,13 @@ desde Slicer Next o desde la app), con su miniatura, fecha, tamaño y el espacio
 **🖨️ Imprimir** (con la ranura elegida arriba y las casillas de nivelar y timelapse; el archivo se queda en la nube),
 los modelos (STL, 3MF…) se laminan con **⚙️ Laminar y ver**, y cualquiera se borra con **🗑️**.
 
-**Historial de la impresora:** las últimas impresiones con su resultado (terminada o cancelada), la fecha y la
-duración.
+**Historial de la impresora:** todas las impresiones de la impresora, desde la más reciente, con su resultado
+(terminada o cancelada), la fecha y la duración, también las mandadas desde Slicer Next o la app. **Ver más** carga
+las anteriores de 20 en 20.
+
+Ojo: el historial y **Mi nube** son cosas distintas. Lo que se imprime desde Slicer Next, la app o "Imprimir" se sube
+a la nube como archivo **temporal**, que la impresora borra al terminar; por eso sale en el historial pero no en Mi
+nube. Para guardar un modelo en Mi nube y reimprimirlo cuando quieras, usa "Solo subir a la nube" o "A la nube".
 
 **Enviar un modelo:**
 - Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo. También vale un **ZIP** (como los

@@ -510,8 +510,8 @@ class Client:
             except CloudError:
                 pass
 
-    def list_projects(self):
-        return self.call("GET", "/work/project/getProjects?page=1&limit=10")
+    def list_projects(self, page: int = 1, limit: int = 10):
+        return self.call("GET", f"/work/project/getProjects?page={int(page)}&limit={int(limit)}")
 
     def list_files(self, page: int = 1, limit: int = 20) -> list:
         data = self.call("POST", "/work/index/files", {"page": page, "limit": limit})

@@ -37,7 +37,7 @@ import anycubic_cloud as ac  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 
-VERSION = "12"
+VERSION = "13"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -356,16 +356,21 @@ class Jobs:
              "stop": "⏹️ Impresión detenida"}[action] + f": {status['job']['name']}")
         return {"ok": True}
 
-    def printer_history(self) -> list:
+    def printer_history(self, page: int = 1) -> dict:
+        """The printer's jobs, newest first, 20 at a time (all the way back, including ones sent from Slicer Next or
+        the app)."""
         stamp, cached = self._history_cache
-        if cached is not None and time.time() - stamp < 30:
+        if page == 1 and cached is not None and time.time() - stamp < 30:
             return cached
         printer = resolve_printer(self.cloud, self.cfg)
-        projects = self.cloud.list_projects()
-        items = [ac.project_summary(p) for p in (projects if isinstance(projects, list) else [])
+        projects = self.cloud.list_projects(page, 20)
+        projects = projects if isinstance(projects, list) else []
+        items = [ac.project_summary(p) for p in projects
                  if isinstance(p, dict) and str(p.get("printer_id")) == printer.id]
-        self._history_cache = (time.time(), items)
-        return items
+        result = {"items": items, "more": len(projects) == 20}
+        if page == 1:
+            self._history_cache = (time.time(), result)
+        return result
 
     def _unit(self, status: dict, index: int) -> dict:
         unit = next((u for u in status["ace"] if u["index"] == index), None)
@@ -816,7 +821,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div class="card"><details id="cloudd"><summary><b>☁️ Mi nube de Anycubic</b> <span id="cloudstore" class="st"></span></summary>
 <div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar y timelapse.</div>
 <div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
-<div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div></div>
+<div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div>
+<button class="sec" id="histmore" style="display:none;margin-top:8px;width:100%" onclick="loadHist(histPage+1)">Ver más</button></div>
 <div class="st" style="text-align:center;padding:6px 0 18px">Kobra 4 Server v__VERSION__ · creado por <b>__CREATOR__</b></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -869,7 +875,9 @@ async function dry(i,on){const body=on?{unit:i,temp:+$('dt'+i).value,minutes:+$(
  const r=await fetch('/api/ace/dry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,3000)}
 const ST={1:'⏳ imprimiendo',2:'✅ terminada',3:'⏹️ cancelada',4:'⏳ descargando',5:'⏳ comprobando',6:'⏳ precalentando'};
-async function loadHist(){try{const r=await fetch('/api/history');const h=await jget(r);if(!r.ok)throw new Error(h.error);
+let histPage=1,histItems=[];
+async function loadHist(p){p=p||1;try{const r=await fetch('/api/history?page='+p);const res=await jget(r);if(!r.ok)throw new Error(res.error);
+ if(p==1&&histPage>1)return;histPage=p;histItems=p==1?res.items:histItems.concat(res.items);$('histmore').style.display=res.more?'':'none';const h=histItems;
  $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:''}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'estado '+x.status}`+
  `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}</div></div>`).join(''):'Sin impresiones'}
  catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
@@ -1167,8 +1175,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                 elif self.path.startswith("/api/cloud?"):
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     self._json(200, jobs.cloud_files(int((q.get("page") or ["1"])[0])))
-                elif self.path == "/api/history":
-                    self._json(200, jobs.printer_history())
+                elif self.path == "/api/history" or self.path.startswith("/api/history?"):
+                    q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    self._json(200, jobs.printer_history(int((q.get("page") or ["1"])[0])))
                 elif self.path == "/camera":
                     self._send(200, CAMERA_PAGE, "text/html; charset=utf-8")
                 elif self.path in ("/", "/index.html") or self.path.startswith("/?"):
