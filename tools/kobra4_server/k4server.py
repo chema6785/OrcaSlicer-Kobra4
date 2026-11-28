@@ -34,7 +34,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anycubic_cloud as ac  # noqa: E402
+import preview  # noqa: E402
 import slicing  # noqa: E402
+
+VERSION = "10"
+CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_EXTENSIONS = slicing.MODEL_EXTENSIONS
@@ -435,6 +439,7 @@ class Jobs:
             with open(gcode, "a", encoding="utf-8") as f:
                 f.write(block)
         est = slicing.gcode_estimates(lines)
+        self.make_preview(job, gcode, lines)
         summary = " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "") if x)
         job["_paint"] = ac.read_paint_info(lines)
         move_done(cfg, job["_model"], ok=True)
@@ -446,6 +451,23 @@ class Jobs:
             return
         self._set(job, "Laminado", summary)
         self.send(job)
+
+    def make_preview(self, job, gcode: str, lines):
+        """A picture for the phone, and the same as the G-code's thumbnail for the Anycubic app and the printer."""
+        try:
+            image = preview.render(lines, 600, 400)
+            if image is None:
+                return
+            folder = os.path.join(self.cfg["work_dir"], "previews")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, f"{job['id']}.png")
+            image.save(path, "PNG", optimize=True)
+            job["_preview"] = path
+            with self.lock:
+                job["preview"] = True
+            preview.add_to_gcode(gcode, lines)
+        except Exception as e:  # a missing picture never stops a print
+            log_exception(f"vista previa de {job['file']}", e)
 
     def plan_multicolour(self, job, project: list, slots: list):
         """A 3MF painted with several filaments: each one goes to the free ACE slot of its material with the closest
@@ -674,6 +696,7 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
 <div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div></div>
+<div class="st" style="text-align:center;padding:6px 0 18px">Kobra 4 Server v__VERSION__ · creado por <b>__CREATOR__</b></div>
 <script>
 const $=id=>document.getElementById(id);
 async function jget(r){const t=await r.text();try{return JSON.parse(t)}catch(e){throw new Error(r.status==401?'Vuelve a entrar con la contraseña':'Sin respuesta del PC: comprueba que Kobra 4 Server está abierto y vuelve a intentarlo')}}let cat=null,slot='auto',slotsData=[];
@@ -768,7 +791,7 @@ $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST'});if(!r.ok)alert((await jget(r)).error);loadJobs()}
 async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));
- $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b><span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
+ $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b>${x.preview?`<img src="/api/jobs/${encodeURIComponent(x.id)}/preview.png" style="display:block;width:100%;max-height:240px;object-fit:contain;margin:6px 0;background:#f4f4f6;border-radius:10px">`:''}<span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
 const RECIPES=__RECIPES__;const USER=__USER__;
 let schema=null,vals={},ovr={},curPage=0;
@@ -966,6 +989,12 @@ def make_handler(cfg: dict, jobs: Jobs):
             if not self._authorized():
                 return
             try:
+                if self.path.startswith("/api/jobs/") and self.path.endswith("/preview.png"):
+                    job = jobs.find(urllib.parse.unquote(self.path.split("/")[3]))
+                    if not job or not job.get("_preview") or not os.path.isfile(job["_preview"]):
+                        return self._json(404, {"error": "Sin vista previa"})
+                    with open(job["_preview"], "rb") as f:
+                        return self._send(200, f.read(), "image/png")
                 if self.path == "/api/jobs":
                     with jobs.lock:
                         data = [escape_job(j) for j in jobs.history]
@@ -997,7 +1026,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                     recipes = json.dumps({r["name"]: r for r in cfg["recipes"]}, ensure_ascii=False).replace("</", "<\\/")
                     users = json.dumps({r["name"]: r["options"] for r in user}, ensure_ascii=False).replace("</", "<\\/")
                     page = (PAGE.replace("__OPTIONS__", options).replace("__RECIPES__", recipes).replace("__USER__", users)
-                            .replace("__LEVEL__", "checked" if cfg.get("auto_leveling") else ""))
+                            .replace("__LEVEL__", "checked" if cfg.get("auto_leveling") else "")
+                            .replace("__VERSION__", VERSION).replace("__CREATOR__", CREATOR))
                     self._send(200, page, "text/html; charset=utf-8")
                 else:
                     self._json(404, {"error": "no existe"})
