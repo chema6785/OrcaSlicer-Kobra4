@@ -354,6 +354,7 @@ class App:
         try:
             cfg = self.run_cfg()
             jobs = k4server.Jobs(cfg)
+            self.jobs = jobs
             self.server = k4server.make_server(cfg, jobs)
         except (OSError, ValueError) as e:
             self.server = None
@@ -374,6 +375,9 @@ class App:
         if self.stop_watch:
             self.stop_watch.set()
             self.stop_watch = None
+        if getattr(self, "jobs", None):
+            self.jobs.close()
+            self.jobs = None
         if self.server:
             server, self.server = self.server, None
             threading.Thread(target=lambda: (server.shutdown(), server.server_close()), daemon=True).start()

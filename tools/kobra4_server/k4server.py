@@ -137,7 +137,35 @@ class Jobs:
         self.history: list = []
         self.lock = threading.Lock()
         self._printer_cache = (0.0, None)
+        self._history_cache = (0.0, None)
+        self.closed = threading.Event()
         threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._monitor, daemon=True).start()
+
+    def close(self):
+        """Stops watching the printer (the window calls it when the server stops)."""
+        self.closed.set()
+
+    def _monitor(self):
+        """Notices when the printer's job ends, to send the "finished" notification."""
+        last = None  # (job id, status) seen while the job was running
+        while not self.closed.wait(60):
+            try:
+                printer = resolve_printer(self.cloud, self.cfg)
+                job = ac.latest_job(self.cloud.list_projects(), printer.id)
+            except Exception:
+                continue
+            if not job:
+                continue
+            if job["status"] in ac.JOB_ACTIVE:
+                last = (job["id"], job["status"])
+            elif last and last[0] == job["id"]:
+                last = None
+                self._history_cache = (0.0, None)
+                if job["status"] == 2:
+                    notify(self.cfg, f"🎉 Impresión terminada: {job['name']}")
+                else:
+                    notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}")
 
     def add(self, model_path: str, options, action: str, source: str) -> dict:
         """options: a recipe name, or a dict of phone choices (see resolve_recipe)."""
@@ -217,7 +245,7 @@ class Jobs:
         slots = ac.parse_ace_slots(info)
         nozzle, bed = ac.temperatures(info)
         status = {"id": printer.id, "name": printer.name, "online": printer.online, "busy": printer.busy,
-                  "nozzle": nozzle, "bed": bed, "job": None,
+                  "nozzle": nozzle, "bed": bed, "job": None, "ace": ac.parse_ace_units(info),
                   "slots": [{"slot": s.index + 1, "loaded": s.loaded, "type": s.material_type,
                              "color": "#" + "".join(f"{c:02X}" for c in s.rgb)} for s in slots]}
         if printer.busy:
@@ -243,6 +271,55 @@ class Jobs:
         log({"pause": "⏸️ Impresión en pausa", "resume": "▶️ Impresión reanudada",
              "stop": "⏹️ Impresión detenida"}[action] + f": {status['job']['name']}")
         return {"ok": True}
+
+    def printer_history(self) -> list:
+        stamp, cached = self._history_cache
+        if cached is not None and time.time() - stamp < 30:
+            return cached
+        printer = resolve_printer(self.cloud, self.cfg)
+        projects = self.cloud.list_projects()
+        items = [ac.project_summary(p) for p in (projects if isinstance(projects, list) else [])
+                 if isinstance(p, dict) and str(p.get("printer_id")) == printer.id]
+        self._history_cache = (time.time(), items)
+        return items
+
+    def _unit(self, status: dict, index: int) -> dict:
+        unit = next((u for u in status["ace"] if u["index"] == index), None)
+        if unit is None:
+            raise ValueError("Esa unidad ACE no existe")
+        return unit
+
+    def dry(self, unit_index: int, temp: int, minutes: int) -> dict:
+        status = self.printer_status(max_age=0)
+        unit = self._unit(status, unit_index)
+        if minutes and not (35 <= temp <= 70 and 30 <= minutes <= 24 * 60):
+            raise ValueError("Temperatura entre 35 y 70 °C y tiempo entre 30 min y 24 h")
+        self.cloud.send_order(ac.ace_drying_order(status["id"], unit["id"], temp, minutes))
+        self._printer_cache = (0.0, None)
+        log(f"♨️ Secado del ACE {unit_index + 1}: " + (f"{temp} °C durante {minutes // 60} h {minutes % 60} min"
+                                                        if minutes else "parado"))
+        return {"ok": True}
+
+    def set_slot(self, slot: int, material: str, colour: str) -> dict:
+        """slot: 1-based across all ACE units."""
+        material = (material or "").strip()
+        if not material or len(material) > 20:
+            raise ValueError("Material no válido")
+        status = self.printer_status(max_age=0)
+        unit = self._unit(status, (slot - 1) // 4)
+        self.cloud.send_order(ac.ace_slot_order(status["id"], unit["id"], (slot - 1) % 4, material,
+                                                ac.rgb_from_hex(colour)))
+        self._printer_cache = (0.0, None)
+        log(f"🎨 Ranura {slot}: {material} {colour}")
+        return {"ok": True}
+
+    def camera(self) -> dict:
+        status = self.printer_status(max_age=30)
+        answer = self.cloud.send_order(ac.camera_open_order(status["id"]))
+        session = ac.camera_session(answer)
+        if session is None:
+            raise ac.CloudError("La nube no dio acceso a la cámara")
+        return session
 
     def run(self, job):
         cfg, recipe = self.cfg, job["_recipe"]
@@ -458,12 +535,18 @@ button.sec{background:#e5e7eb;color:#111}button.ok{background:#15803d}button.bad
 .dot{width:26px;height:26px;border-radius:50%;margin:0 auto 3px;border:1px solid #0003}
 .st{font-size:.9em;color:#555}.err{color:#b91c1c}.okc{color:#15803d}
 details summary{cursor:pointer;font-weight:600;margin-top:10px}
+.ace{border-top:1px solid #eee;margin-top:10px;padding-top:8px}.ace select,.ace input,#slotedit select,#slotedit input{width:auto;padding:6px}
+.form{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}.form button{padding:8px 12px}
+.hist{display:flex;gap:8px;align-items:center;border-top:1px solid #eee;padding:6px 0}.hist img{width:44px;height:44px;object-fit:cover;border-radius:6px;background:#eee}
 .bar{height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:#2563eb}
 .job{border-top:1px solid #eee;padding:9px 0}.job b{display:block;word-break:break-all}
 .job .btns button{padding:9px;min-width:0}
 </style></head><body>
 <h1>🖨️ Kobra 4</h1>
-<div class="card"><div id="pst" class="st">Consultando impresora…</div><div id="pjob"></div><div class="slots" id="slots"></div></div>
+<div class="card"><div id="pst" class="st">Consultando impresora…</div><div id="pjob"></div>
+<div class="slots" id="slots"></div><div id="slotedit"></div><div id="ace"></div>
+<div class="btns"><button class="sec" onclick="location.href='/camera'">📷 Cámara</button>
+<button class="sec" id="bedit" onclick="toggleEdit()">✏️ Editar ranuras</button></div></div>
 <div class="card" id="shared" style="display:none"></div>
 <div class="card">
 <label>Modelo (STL, 3MF, OBJ, STEP)</label><input type="file" id="file" accept=".stl,.3mf,.obj,.step,.stp">
@@ -486,6 +569,7 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <button class="sec" id="bup">Solo subir a la nube</button></div>
 <div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
+<div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div></div>
 <script>
 const $=id=>document.getElementById(id);let cat=null,slot='auto',slotsData=[];
 const LS={get(k){try{return JSON.parse(localStorage.getItem('k4_'+k))}catch(e){return null}},set(k,v){try{localStorage.setItem('k4_'+k,JSON.stringify(v))}catch(e){}}};
@@ -506,7 +590,27 @@ $('recipe').onchange=()=>{const r=RECIPES[$('recipe').value];if(!r)return;
  $('infill').value=r.sparse_infill_density?parseInt(r.sparse_infill_density):''};
 function drawSlots(){$('slots').innerHTML=[`<div class="slot ${slot=='auto'?'sel':''}" data-s="auto"><div class="dot" style="background:conic-gradient(red,orange,yellow,lime,cyan,blue,magenta,red)"></div>Auto</div>`]
  .concat(slotsData.map(s=>`<div class="slot ${s.loaded?'':'empty'} ${slot==s.slot?'sel':''}" data-s="${s.slot}"><div class="dot" style="background:${s.loaded?esc(s.color):'#eee'}"></div>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</div>`)).join('');
- document.querySelectorAll('.slot').forEach(el=>el.onclick=()=>{const v=el.dataset.s;const s=slotsData.find(x=>x.slot==v);if(s&&!s.loaded)return;slot=v;drawSlots()})}
+ document.querySelectorAll('.slot').forEach(el=>el.onclick=()=>{const v=el.dataset.s;const s=slotsData.find(x=>x.slot==v);
+ if(editing){if(s)editSlot(s);return}if(s&&!s.loaded)return;slot=v;drawSlots()})}
+let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
+function toggleEdit(){editing=!editing;$('bedit').textContent=editing?'✔ Terminar de editar':'✏️ Editar ranuras';
+ $('slotedit').innerHTML=editing?'<div class=st style="margin-top:6px">Toca una ranura para cambiar su material y color.</div>':''}
+function editSlot(s){$('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot}:</b><select id=emat>${MATS.map(m=>`<option ${m==s.type?'selected':''}>${m}</option>`).join('')}</select>
+ <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${s.slot})">Guardar</button></div>`}
+async function saveSlot(n){const r=await fetch('/api/ace/slot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,type:$('emat').value,color:$('ecol').value})});
+ if(!r.ok){alert((await r.json()).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Guardado ✔ (tarda unos segundos en verse)</div>';setTimeout(loadPrinter,4000)}
+function drawAce(units){$('ace').innerHTML=units.map(u=>`<div class=ace><b>ACE ${u.index+1}</b> · 💧 ${u.humidity>=0?u.humidity+' %':'—'}${u.temp>=0?' · '+u.temp+' °C':''}<br>`+
+ (u.drying?`<span class=okc>Secando a ${u.dry_temp} °C${u.dry_remain>0?' · quedan '+hm(u.dry_remain):''}</span> <button class=bad style="padding:6px 10px" onclick="dry(${u.index},0)">Parar</button>`:
+ `<div class=form><select id=dt${u.index}><option value=45>PLA 45 °C</option><option value=50>TPU 50 °C</option><option value=55>PETG 55 °C</option><option value=60>ABS/ASA 60 °C</option></select>
+ <select id=dh${u.index}>${[2,4,6,8,12].map(h=>`<option value=${h} ${h==4?'selected':''}>${h} h</option>`).join('')}</select><button class=sec onclick="dry(${u.index},1)">♨️ Secar</button></div>`)+'</div>').join('')}
+async function dry(i,on){const body=on?{unit:i,temp:+$('dt'+i).value,minutes:+$('dh'+i).value*60}:{unit:i,temp:0,minutes:0};
+ const r=await fetch('/api/ace/dry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(!r.ok)alert((await r.json()).error);setTimeout(loadPrinter,3000)}
+const ST={1:'⏳ imprimiendo',2:'✅ terminada',3:'⏹️ cancelada',4:'⏳ descargando',5:'⏳ comprobando',6:'⏳ precalentando'};
+async function loadHist(){try{const r=await fetch('/api/history');const h=await r.json();if(!r.ok)throw new Error(h.error);
+ $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:''}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'estado '+x.status}`+
+ `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}</div></div>`).join(''):'Sin impresiones'}
+ catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
 async function loadPrinter(){try{const r=await fetch('/api/printer');const p=await r.json();
  if(!r.ok)throw new Error(p.error);slotsData=p.slots;
@@ -516,7 +620,7 @@ async function loadPrinter(){try{const r=await fetch('/api/printer');const p=awa
   (j.progress>=0?`<div class=bar><i style="width:${j.progress}%"></i></div>`:'')+
   `<div class=st>${j.progress>=0?j.progress+' %':''}${j.remain_minutes>=0?' · quedan '+hm(j.remain_minutes):''}${j.layer>=0?' · capa '+j.layer+'/'+j.total_layers:''}</div>`+
   `<div class=btns>${j.paused?'<button class=ok onclick="ctl(\'resume\')">Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">Pausar</button>'}<button class=bad onclick="ctl(\'stop\')">Detener</button></div>`:'';
- drawSlots()}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+ drawSlots();drawAce(p.ace||[])}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
  const r=await fetch('/api/printer/'+a,{method:'POST'});if(!r.ok)alert((await r.json()).error);setTimeout(loadPrinter,1500)}
 const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
@@ -543,7 +647,7 @@ async function loadJobs(){try{const j=await (await fetch('/api/jobs')).json();
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
 const RECIPES=__RECIPES__;
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-loadCat();loadPrinter();loadJobs();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);
+loadCat();loadPrinter();loadJobs();loadHist();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
@@ -556,6 +660,38 @@ MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "displ
                                             ".stl", ".3mf", ".obj", ".step", ".stp", "model/stl", "model/3mf",
                                             "application/sla", "application/vnd.ms-pki.stl",
                                             "application/octet-stream"]}]}}}
+CAMERA_PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cámara · Kobra 4</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif}
+#video{position:absolute;inset:0}#video video{object-fit:contain!important}
+#status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;color:#ddd;text-align:center;line-height:1.5}
+#back{position:absolute;top:12px;left:12px;z-index:5;background:#fffd;color:#111;border:0;border-radius:20px;padding:10px 16px;font-size:1em;font-weight:600}
+.spinner{width:28px;height:28px;border:3px solid #555;border-top-color:#ddd;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}</style></head><body>
+<button id="back" onclick="location.href='/'">← Volver</button>
+<div id="video"></div><div id="status"><div class="spinner"></div></div>
+<script>
+// The printer streams through Agora's WebRTC service; its web SDK (MIT) comes from a CDN, as in the fork's camera page
+const SDK=["https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.4/AgoraRTC_N-production.js","https://unpkg.com/agora-rtc-sdk-ng@4.24.4/AgoraRTC_N-production.js"];
+const box=document.getElementById('status');let client=null;
+function show(t){box.textContent=t||'';box.style.display=t?'flex':'none'}
+function sdk(i){return new Promise((ok,ko)=>{if(window.AgoraRTC)return ok(window.AgoraRTC);if(i>=SDK.length)return ko();
+ const s=document.createElement('script');s.src=SDK[i];s.onload=()=>ok(window.AgoraRTC);s.onerror=()=>sdk(i+1).then(ok,ko);document.head.appendChild(s)})}
+function b64(v){const b=atob(v),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+async function play(u){const t=await client.subscribe(u,'video');t.play(document.getElementById('video'),{fit:'contain'});show('')}
+async function start(){
+ if(!isSecureContext){show('La cámara solo funciona por HTTPS: ábrela desde la dirección https://…ts.net de Tailscale (o en el propio PC).');return}
+ let A;try{A=await sdk(0)}catch(e){show('No se pudo cargar el reproductor de vídeo. Comprueba la conexión a internet.');return}
+ let s;try{const r=await fetch('/api/camera',{method:'POST'});s=await r.json();if(!r.ok)throw new Error(s.error)}catch(e){show('No se pudo abrir la cámara: '+(e.message||e));return}
+ A.setLogLevel(3);client=A.createClient({mode:'live',codec:'h264',role:'host'});
+ client.on('user-published',(u,m)=>{if(m==='video')play(u)});const end=()=>show('La emisión ha terminado. Vuelve a abrir la cámara.');
+ client.on('user-unpublished',end);client.on('user-left',end);client.on('token-privilege-did-expire',end);
+ client.on('connection-state-change',st=>{if(st==='DISCONNECTED')end()});
+ try{client.setEncryptionConfig(String(s.encryption_mode).toLowerCase().replace(/_/g,'-'),s.encryption_key,b64(s.encryption_kdf_salt));
+  await client.join(s.appid,s.channel,s.rtc_token||null,s.client_uid||null);show('Esperando la imagen de la impresora…');
+  for(const u of client.remoteUsers)if(u.hasVideo)await play(u)}catch(e){console.error(e);show('No se pudo conectar con la cámara.')}}
+addEventListener('pagehide',()=>{if(client)client.leave()});start();
+</script></body></html>"""
 SERVICE_WORKER = "self.addEventListener('fetch', () => {});"
 LOGIN_PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Kobra 4</title><link rel="manifest" href="/manifest.json">
@@ -683,6 +819,10 @@ def make_handler(cfg: dict, jobs: Jobs):
                     self._json(200, slicing.kobra4_catalog(cfg["profiles_dir"]))
                 elif self.path == "/api/printer":
                     self._json(200, jobs.printer_status())
+                elif self.path == "/api/history":
+                    self._json(200, jobs.printer_history())
+                elif self.path == "/camera":
+                    self._send(200, CAMERA_PAGE, "text/html; charset=utf-8")
                 elif self.path in ("/", "/index.html") or self.path.startswith("/?"):
                     options = "".join(f'<option>{html.escape(r["name"])}</option>' for r in cfg["recipes"])
                     recipes = json.dumps({r["name"]: r for r in cfg["recipes"]}, ensure_ascii=False).replace("</", "<\\/")
@@ -711,6 +851,14 @@ def make_handler(cfg: dict, jobs: Jobs):
                 parts = self.path.strip("/").split("/")
                 if len(parts) == 3 and parts[:2] == ["api", "printer"]:
                     return self._json(200, jobs.control(parts[2]))
+                if self.path == "/api/camera":
+                    return self._json(200, jobs.camera())
+                if self.path in ("/api/ace/dry", "/api/ace/slot"):
+                    body = json.loads(self._read_body(10000) or b"{}")
+                    if self.path == "/api/ace/dry":
+                        return self._json(200, jobs.dry(int(body["unit"]), int(body.get("temp") or 0),
+                                                        int(body.get("minutes") or 0)))
+                    return self._json(200, jobs.set_slot(int(body["slot"]), str(body["type"]), str(body["color"])))
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     job = jobs.act(urllib.parse.unquote(parts[2]), parts[3])
                     return self._json(200, escape_job(job))

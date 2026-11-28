@@ -180,6 +180,72 @@ def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: b
             "ams_info": ams_info, "settings": None}
 
 
+def parse_ace_units(printer_info) -> list:
+    """Each ACE unit's temperature, humidity and drying state. Port of AnycubicCloud::parse_ace_units."""
+    boxes = printer_info.get("multi_color_box") if isinstance(printer_info, dict) else None
+    if boxes is None:
+        return []
+    units = []
+    for i, box in enumerate(boxes if isinstance(boxes, list) else [boxes]):
+        if not isinstance(box, dict):
+            continue
+        drying = box.get("drying_status") if isinstance(box.get("drying_status"), dict) else {}
+        units.append({"id": _int(box.get("id"), i), "index": i, "temp": _int(box.get("temp"), -1),
+                      "humidity": _int(box.get("humidity"), -1), "drying": _int(drying.get("status")) == 1,
+                      "dry_temp": _int(drying.get("target_temp")), "dry_minutes": _int(drying.get("duration")),
+                      "dry_remain": _int(drying.get("remain_time"))})
+    return units
+
+
+def ace_drying_order(printer_id: str, box_id: int, temp: int, minutes: int) -> dict:
+    """Starts drying unit `box_id` at `temp` degrees for `minutes`, or stops it when `minutes` is 0."""
+    on = minutes > 0
+    return {"order_id": 1207, "printer_id": id_value(printer_id), "project_id": 0,
+            "data": {"multi_color_box": [{"id": box_id, "drying_status": {
+                "duration": minutes if on else 0, "remain_time": None, "status": 1 if on else 0,
+                "target_temp": temp if on else 0}}]}}
+
+
+def ace_slot_order(printer_id: str, box_id: int, slot: int, material_type: str, rgb) -> dict:
+    """Sets the material and colour of slot `slot` (0-3) of unit `box_id`, as the printer's screen does."""
+    return {"order_id": 1211, "printer_id": id_value(printer_id), "project_id": 0,
+            "data": {"multi_color_box": [{"id": box_id, "slots": [{"index": slot, "type": material_type,
+                                                                  "color": [int(c) for c in rgb[:3]]}]}]}}
+
+
+def camera_open_order(printer_id: str) -> dict:
+    # Without shengwang_rtc_support the cloud answers with older credentials the printer no longer streams to
+    return {"order_id": 1001, "printer_id": id_value(printer_id), "shengwang_rtc_support": True}
+
+
+def camera_session(order_answer):
+    """The Agora credentials of one viewing session in the answer to camera_open_order(), or None."""
+    agora = order_answer.get("shengwang") if isinstance(order_answer, dict) else None
+    if not isinstance(agora, dict):
+        return None
+    keys = ("appid", "channel", "rtc_token", "client_uid", "encryption_mode", "encryption_key", "encryption_kdf_salt")
+    if any(agora.get(k) is None for k in keys):
+        return None
+    return {k: agora[k] for k in keys}
+
+
+def project_summary(project: dict) -> dict:
+    """A finished or running job for the history list. Only the fields the cloud sent are filled in."""
+    name = str(project.get("gcode_name") or project.get("name") or "")
+    out = {"name": name[:-6] if name.lower().endswith(".gcode") else name, "status": _int(project.get("print_status")),
+           "progress": _int(project.get("progress"), -1)}
+    for key in ("create_time", "start_time", "end_time"):
+        if _int(project.get(key)) > 0:
+            out[key] = _int(project.get(key))
+    for key in ("print_time", "total_time"):
+        if _int(project.get(key)) > 0:
+            out["minutes"] = _int(project.get(key))
+            break
+    if isinstance(project.get("img"), str) and project["img"].startswith("https://"):
+        out["img"] = project["img"]
+    return out
+
+
 JOB_ACTIVE = {1: "imprimiendo", 4: "descargando", 5: "comprobando", 6: "precalentando"}
 JOB_ORDERS = {"pause": 2, "resume": 3, "stop": 4}
 
