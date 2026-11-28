@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 11 · creado por **chema6785**.*
+*Versión 12 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -83,6 +83,10 @@ Y luego:
   *Imprimir*, *A la nube* o *Descartar*. El laminado se hace por debajo, sin abrir ninguna ventana en el PC; lo que
   pasa se ve en *Actividad*. La misma imagen va dentro del G-code como miniatura, para la app de Anycubic y la
   pantalla de la impresora.
+  En ese momento también aparece **🎨 Colores del modelo → ranura del ACE**: cada color del modelo con la ranura que
+  se usará, que puedes cambiar antes de imprimir (por ejemplo, imprimir en azul y blanco un modelo pensado en rojo y
+  negro). No hace falta volver a laminar mientras el material sea el mismo; si eliges una ranura con otro material,
+  avisa.
 - **Imprimir ya:** lamina e imprime (pide confirmar que la cama está libre).
 - **Solo subir a la nube:** lamina y lo deja en tu nube de Anycubic.
 

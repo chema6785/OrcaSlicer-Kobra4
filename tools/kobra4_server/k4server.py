@@ -37,7 +37,7 @@ import anycubic_cloud as ac  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 
-VERSION = "11"
+VERSION = "12"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -264,11 +264,18 @@ class Jobs:
         with self.lock:
             return next((j for j in self.history if j["id"] == job_id), None)
 
-    def act(self, job_id: str, action: str):
-        """The phone's answer to a sliced preview: print, upload or discard."""
+    def act(self, job_id: str, action: str, slots: dict = None):
+        """The phone's answer to a sliced preview: print, upload or discard. `slots` maps each of the model's colours
+        (paint index) to the ACE slot (1-8) to print it with, as chosen on the phone."""
         job = self.find(job_id)
         if job is None or not job["ready"]:
             raise ValueError("Ese trabajo ya no está esperando")
+        if action == "print" and slots:
+            job["_chosen_slots"] = {int(k): int(v) for k, v in slots.items() if str(v).isdigit()}
+            status = self.printer_status(max_age=10)
+            ace = [ac.AceSlot(x["slot"] - 1, x["loaded"], x["type"], ac.rgb_from_hex(x["color"])) for x in status["slots"]]
+            if ace:
+                self.chosen_mapping(job, ace)  # refuse a wrong choice now, while the job still waits
         with self.lock:
             job["ready"] = False
         if action == "discard":
@@ -507,6 +514,7 @@ class Jobs:
         job["_paint"] = ac.read_paint_info(lines)
         move_done(cfg, job["_model"], ok=True)
         if job["action"] == "preview":
+            self.propose_colours(job)
             with self.lock:
                 job["ready"] = True
             self._set(job, "Listo", summary)
@@ -531,6 +539,51 @@ class Jobs:
             preview.add_to_gcode(gcode, lines)
         except Exception as e:  # a missing picture never stops a print
             log_exception(f"vista previa de {job['file']}", e)
+
+    def propose_colours(self, job):
+        """For the phone: each colour of the sliced model with the ACE slot it would print from, which the phone can
+        change before printing."""
+        paint = job.get("_paint") or []
+        if not paint:
+            return
+        proposal = {m["paint_index"]: m["ams_index"] + 1 for m in (job.get("_mapping") or [])}
+        if not proposal:
+            try:
+                status = self.printer_status(max_age=30)
+                slots = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"]))
+                         for s in status["slots"]]
+                recipe = job["_recipe"]
+                slot = recipe.get("slot")
+                mapping = ac.auto_slot_mapping(paint, slots, prefer_slot=int(slot) - 1 if slot else None,
+                                               prefer_colour=ac.rgb_from_hex(recipe["color"]) if recipe.get("color") else None)
+                proposal = {m["paint_index"]: m["ams_index"] + 1 for m in mapping}
+            except Exception:
+                proposal = {}
+        colours = [{"i": int(p.get("paint_index", n)), "material": str(p.get("material_type") or ""),
+                    "color": "#" + "".join(f"{int(c):02X}" for c in (p.get("paint_color") or [0, 0, 0])[:3]),
+                    "slot": proposal.get(int(p.get("paint_index", n)))} for n, p in enumerate(paint)]
+        with self.lock:
+            job["colors"] = colours
+
+    def chosen_mapping(self, job, slots: list) -> list:
+        """The slot mapping the phone chose for a previewed job, checked against what is loaded in the ACE."""
+        chosen = job.get("_chosen_slots") or {}
+        mapping = []
+        for p in job.get("_paint") or []:
+            index = int(p.get("paint_index", 0))
+            number = chosen.get(index)
+            if not number:
+                raise ValueError("Elige una ranura para cada color")
+            slot = next((s for s in slots if s.index == number - 1), None)
+            if slot is None or not slot.loaded:
+                raise ValueError(f"La ranura {number} del ACE está vacía")
+            want, have = str(p.get("material_type") or "").upper(), slot.material_type.upper()
+            if want and have and want.split()[0].split("-")[0] != have.split()[0].split("-")[0]:
+                raise ValueError(f"El modelo se laminó con {want} y la ranura {number} tiene {have}: "
+                                 "lamínalo de nuevo con ese filamento")
+            mapping.append({"paint_index": index, "ams_index": slot.index, "material_type": slot.material_type or want,
+                            "paint_color": list(p.get("paint_color") or [0, 0, 0]), "ams_color": list(slot.rgb)})
+        return mapping
 
     def plan_multicolour(self, job, project: list, slots: list):
         """A 3MF painted with several filaments: each one goes to the free ACE slot of its material with the closest
@@ -561,7 +614,9 @@ class Jobs:
             check_printer_free(status)
             printer = status
             slots = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in status["slots"]]
-            if job.get("_mapping"):
+            if job.get("_chosen_slots") and job.get("_paint") and slots:
+                mapping = self.chosen_mapping(job, slots)
+            elif job.get("_mapping"):
                 mapping = job["_mapping"]
             elif job.get("_paint") and slots:
                 slot = recipe.get("slot")
@@ -854,10 +909,20 @@ async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);loadJobs()}
 function pickZip(i){send(lastAction,window._zipNames[i])}
 $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
+const chosen={};
+function colorPicker(x){const sel=chosen[x.id]||(chosen[x.id]={});const loaded=slotsData.filter(s=>s.loaded);
+ return `<div style="margin:8px 0;padding:8px;background:#f8fafc;border-radius:10px"><b>🎨 Colores del modelo → ranura del ACE</b>`+x.colors.map(c=>{
+  const cur=sel[c.i]??c.slot;const s=slotsData.find(z=>z.slot==cur);
+  return `<div class=form><span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${esc(c.color)}"></span><span>${esc(c.material)}</span> →
+  <span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${s?esc(s.color):'#fff'}"></span>
+  <select onchange="chosen['${x.id}'][${c.i}]=this.value;loadJobs()">${cur?'':'<option value="">Elige ranura</option>'}${loaded.map(z=>`<option value="${z.slot}" ${z.slot==cur?'selected':''}>Ranura ${z.slot}: ${esc(z.type)}</option>`).join('')}</select></div>`}).join('')+'</div>'}
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
- const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST'});if(!r.ok)alert((await jget(r)).error);loadJobs()}
-async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));
+ let body=null;const j=(window._jobs||[]).find(z=>z.id==id);
+ if(a=='print'&&j&&j.colors){const sl={};for(const c of j.colors)sl[c.i]=(chosen[id]||{})[c.i]??c.slot;body=JSON.stringify({slots:sl})}
+ const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body});if(!r.ok)alert((await jget(r)).error);loadJobs()}
+async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));window._jobs=j;
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b>${x.preview?`<img src="/api/jobs/${encodeURIComponent(x.id)}/preview.png" style="display:block;width:100%;max-height:240px;object-fit:contain;margin:6px 0;background:#f4f4f6;border-radius:10px">`:''}<span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
+ (x.ready&&x.colors&&x.colors.length?colorPicker(x):'')+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
 const RECIPES=__RECIPES__;const USER=__USER__;
 let schema=null,vals={},ovr={},curPage=0;
@@ -1173,7 +1238,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                                                         int(body.get("minutes") or 0)))
                     return self._json(200, jobs.set_slot(int(body["slot"]), str(body["type"]), str(body["color"])))
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
-                    job = jobs.act(urllib.parse.unquote(parts[2]), parts[3])
+                    body = self._read_body(20000)
+                    data = json.loads(body) if body.strip() else {}
+                    job = jobs.act(urllib.parse.unquote(parts[2]), parts[3], data.get("slots"))
                     return self._json(200, escape_job(job))
                 if self.path != "/api/upload":
                     return self._json(404, {"error": "no existe"})
