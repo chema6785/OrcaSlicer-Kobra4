@@ -744,7 +744,13 @@ LOG_HOOKS: list = []  # the window adds a function here to show the messages
 def log(text: str):
     line = f"[{datetime.now():%H:%M:%S}] {text}"
     if sys.stdout:
-        print(line, flush=True)
+        try:
+            print(line, flush=True)
+        except UnicodeEncodeError:  # a Windows console that cannot show emojis
+            encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+            print(line.encode(encoding, "replace").decode(encoding), flush=True)
+        except (OSError, ValueError):
+            pass
     for hook in list(LOG_HOOKS):
         try:
             hook(line)

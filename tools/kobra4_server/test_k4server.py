@@ -287,8 +287,8 @@ class SavedPrints(unittest.TestCase):
         import library
         with tempfile.TemporaryDirectory() as d:
             g = os.path.join(d, "pieza.gcode")
-            open(g, "w").write("G1\n")
-            lib = library.Library(os.path.join(d, "lib"), keep=2)
+            write(g, b"G1\n")
+            lib =library.Library(os.path.join(d, "lib"), keep=2)
             first = lib.add("pieza.stl", g, "", {"printer": "p"}, "PLA", "1h", [{"type": "PLA", "grams": 5}], [])
             lib.pin(first, True)
             ids = [lib.add(f"m{i}.stl", g, "", {}, "", "", [], []) for i in range(3)]
@@ -313,7 +313,7 @@ class SavedPrints(unittest.TestCase):
             jobs = k4server.Jobs(cfg)
             try:
                 g = os.path.join(d, "pieza.gcode")
-                open(g, "w").write("G1\n")
+                write(g, b"G1\n")
                 entry = jobs.library.add("pieza.stl", g, "", {"printer": "p"}, "PLA", "1h", [], [])
                 jobs.printer_status = lambda max_age=0: {"slots": []}
                 job = jobs.add_saved(entry)
@@ -331,7 +331,7 @@ class SavedPrints(unittest.TestCase):
         import k4server
         with tempfile.TemporaryDirectory() as d:
             png = os.path.join(d, "a.png")
-            open(png, "wb").write(b"\x89PNG")
+            write(png, b"\x89PNG")
             cfg = {"ntfy_topic": "tema", "public_url": "https://pc.tail.ts.net"}
             req = k4server.ntfy_request(cfg, "🎉 Terminada", png, camera=True)
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
