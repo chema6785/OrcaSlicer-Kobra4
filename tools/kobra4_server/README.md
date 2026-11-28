@@ -1,102 +1,98 @@
-# Modo servidor para la Kobra 4
+# Kobra 4 Server: imprime desde el móvil
 
-Manda modelos desde el móvil y deja que el PC los lamine y los envíe a la Kobra 4 por Anycubic Cloud.
+Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
+la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
 
 ```
-Móvil ──(página web o carpeta sincronizada)──▶ PC con el fork ──(laminado por línea de comandos)──▶ G-code
+Móvil ──(página web, "Compartir" de Android o carpeta)──▶ PC con el fork ──(laminado)──▶ G-code
       ──▶ Anycubic Cloud ──▶ Kobra 4 (imprime ya, o queda en la nube para lanzarlo desde la app)
 ```
 
-Usa el ejecutable del fork para laminar (con su cabecera del ACE) y un puerto en Python del cliente de Anycubic Cloud
-del fork (`src/slic3r/Utils/AnycubicCloud.cpp`), con el mismo protocolo, la misma firma y el mismo bloque de
-estadísticas. Solo necesita Python 3.9 o superior, sin librerías extra.
+El PC tiene que estar encendido con Kobra 4 Server abierto: es quien lamina y habla con la nube.
 
-## Lo más fácil: el programa para Windows
+## Instalación (Windows, lo más fácil)
 
-1. Descarga `Kobra4Server.exe`: en GitHub, pestaña **Actions → Build Kobra 4 Server → la última ejecución → Artifacts**.
-   No necesita instalar Python.
-2. En el fork, inicia sesión en la impresora física de la Kobra 4 con **Log in to Anycubic**.
-3. Abre `Kobra4Server.exe`. Encuentra solo OrcaSlicer y el token de Anycubic, y arranca el servidor.
-4. En el móvil, escanea el **código QR** de la ventana (con el mismo wifi) y entra con la contraseña que muestra.
+1. Instala este fork y, en la impresora física de la Kobra 4, inicia sesión con **Log in to Anycubic** (ver el
+   README principal).
+2. Descarga **`Kobra4Server.exe`**: en GitHub, pestaña **Actions → Build Kobra 4 Server → la última ejecución →
+   Artifacts**. No hace falta instalar Python ni nada más.
+3. Ábrelo. Windows puede avisar porque no está firmado: "Más información → Ejecutar de todas formas".
+4. El programa encuentra solo OrcaSlicer y tu token de Anycubic, y arranca el servidor.
+5. En el móvil, conectado al mismo wifi, escanea el **código QR** de la ventana y entra con la **contraseña** que
+   muestra (no es la de Anycubic: solo protege la página; puedes cambiarla).
+6. En el menú del navegador, **"Añadir a pantalla de inicio"** la deja como una app.
 
-En la ventana también puedes comprobar la impresora y las ranuras del ACE, activar la nivelación antes de cada
-impresión, elegir una carpeta vigilada, poner avisos de ntfy y hacer que arranque con Windows. Al cerrarla con el
-servidor en marcha, sigue funcionando junto al reloj. La configuración se guarda en `%APPDATA%\Kobra4Server`.
+### La ventana del programa
 
-Windows puede avisar al abrirlo porque no está firmado: "Más información → Ejecutar de todas formas".
+- **Iniciar / Detener** el servidor y **Comprobar impresora** (token, estado, ranuras del ACE y recetas).
+- **Conexión:** "Leer del fork" vuelve a leer el token (por ejemplo, tras volver a iniciar sesión en el fork) y
+  "Pegar token…" permite ponerlo a mano. "Cambiar…" busca `orca-slicer.exe` si está en otro sitio.
+- **Móvil:** la dirección, el QR, la contraseña y el acceso desde fuera de casa con Tailscale.
+- **Opciones:** nivelar la cama antes de cada impresión, carpeta vigilada, avisos de ntfy, arrancar con Windows e
+  iniciar el servidor al abrir.
+- **Actividad:** lo que va pasando con cada trabajo.
 
-Lo que sigue es para usarlo sin el programa, desde la línea de comandos.
+Si cierras la ventana con el servidor en marcha, sigue funcionando junto al reloj (clic derecho → Salir para cerrarlo).
+La configuración se guarda en `%APPDATA%\Kobra4Server`.
 
-## Puesta en marcha
+## La página del móvil
 
-1. Instala el fork y Python (en Windows, marca "Add Python to PATH").
-2. Copia `config.example.json` a `config.json` en esta carpeta.
-3. **Token de Anycubic:** en el fork, abre la impresora física de la Kobra 4, pulsa "Log in to Anycubic" y, cuando
-   rellene el campo *API key*, copia ese valor en `anycubic_token`. El token caduca si cierras sesión en la web de
-   Anycubic; entonces repite este paso.
-4. Si tienes varias impresoras en la cuenta, pon en `printer` su nombre de la app.
-5. Pon una contraseña en `web.password`.
-6. Comprueba que todo está bien:
+**Impresora:** arriba ves si está libre, ocupada o desconectada, con las temperaturas. Con una impresión en marcha
+aparecen el modelo, el progreso, el tiempo que queda y la capa, con botones para **pausar, reanudar y detener**.
 
-   ```
-   python k4server.py --check
-   ```
+**Ranuras del ACE:** se ven con su color y material. Toca la que quieras usar, o deja **Auto**.
 
-   Debe decir "Token correcto", listar la Kobra 4 con las ranuras del ACE y marcar cada receta como OK.
+**Enviar un modelo:**
+- Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo.
+- **Boquilla, calidad y filamento**, con los perfiles de la Kobra 4 del fork. "Según la ranura elegida" pone el perfil
+  del material de esa ranura (PLA, PETG, Silk…).
+- **Más opciones:** soportes (árbol o normales), borde, relleno, escala y timelapse.
+- **Nivelar la cama antes de imprimir.**
+- **Atajos:** rellenan todo de una vez con una receta (ver más abajo).
 
-7. Arranca el servidor:
+Y luego:
+- **Laminar y ver:** lamina y enseña el **tiempo y los gramos**; después eliges *Imprimir*, *A la nube* o *Descartar*.
+- **Imprimir ya:** lamina e imprime (pide confirmar que la cama está libre).
+- **Solo subir a la nube:** lamina y lo deja en tu nube de Anycubic.
 
-   ```
-   python k4server.py
-   ```
+**3MF multicolor:** si el 3MF es un proyecto de OrcaSlicer o Bambu Studio con varios filamentos pintados, cada color va
+solo a la ranura del ACE con el mismo material y el color más parecido. El trabajo lo indica ("3 colores → ranuras 1,
+4, 2").
 
-   y abre en el móvil `http://IP-del-PC:8765` (la IP sale con `ipconfig`). La página
-   pide la contraseña de `web.password` la primera vez. Añádela a la pantalla de inicio para tenerla como una app.
+La página recuerda tus últimas elecciones.
 
-## Uso
+## Desde fuera de casa y "Compartir" de Android
 
-**Página web:** arriba ves la impresora y las ranuras del ACE con su color; toca la que quieras usar. Eliges el
-archivo (o pegas un enlace directo a un `.stl`/`.3mf`), la boquilla, la calidad y el filamento ("Según la ranura
-elegida" escoge el perfil del material de esa ranura). En "Más opciones" están los soportes, el borde, el relleno, la
-escala y el timelapse. Los atajos rellenan todo de una vez con una receta.
+Con [Tailscale](https://tailscale.com) (gratis) instalado en el PC y en el móvil con la misma cuenta:
 
-- **Laminar y ver:** lamina y te enseña el tiempo y los gramos; luego eliges *Imprimir*, *A la nube* o *Descartar*.
-- **Imprimir ya** y **Solo subir a la nube** hacen todo de una vez.
+1. En el programa, marca **"Acceso desde fuera de casa (Tailscale, HTTPS)"**. El QR pasa a una dirección
+   `https://….ts.net` que funciona en casa y fuera. La primera vez puede pedir activar *HTTPS Certificates* en
+   login.tailscale.com/admin/dns; el aviso sale en *Actividad*.
+2. Abre esa dirección en Chrome del móvil y **"Añadir a pantalla de inicio"**.
+3. Desde entonces, al **compartir** un STL o 3MF desde Drive, Descargas o el navegador, aparece **Kobra 4** en la lista
+   y el archivo llega directo a la página para elegir las opciones. Compartir un enlace lo pone en "enlace directo".
 
-Con una impresión en marcha, la página muestra el progreso, el tiempo que queda, la capa y las temperaturas, con
-botones para **pausar, reanudar y detener**.
+No abras puertos en el router para esto: la página quedaría expuesta a todo internet.
 
-**3MF multicolor:** si el 3MF es un proyecto de OrcaSlicer o Bambu Studio con varios filamentos pintados, cada color
-va a la ranura del ACE con el mismo material y el color más parecido, sin elegir nada.
+## Carpeta vigilada
 
-**Desde fuera de casa y desde "Compartir" de Android:** con [Tailscale](https://tailscale.com) instalado en el PC y en
-el móvil, marca en el programa "Acceso desde fuera de casa". La página queda en una dirección `https://…ts.net` que
-funciona en cualquier sitio (la primera vez puede pedir activar "HTTPS Certificates" en la consola de Tailscale). Abre
-esa dirección en Chrome del móvil y "Añadir a pantalla de inicio": desde entonces, al compartir un STL o 3MF desde
-Drive, el navegador o Descargas, aparece **Kobra 4** en la lista y el archivo llega directo a la página.
-
-La página recuerda tus últimas elecciones. Desde el menú del navegador, "Añadir a pantalla de inicio" la deja como
-una app.
-
-**Carpeta vigilada:** pon en `watch.folder` una carpeta (por ejemplo, dentro de Google Drive). Se crea una subcarpeta
-por receta (`PLA-estandar`, `PETG`…); lo que dejes en una se lamina con esa receta. Con `watch.mode`:
-- `upload` (por defecto): se lamina y se sube a la nube, sin imprimir.
-- `print`: se imprime directamente. Úsalo solo si la cama suele estar libre.
+Elige una carpeta (por ejemplo, dentro de Google Drive). Se crea una subcarpeta por receta (`PLA-estandar`,
+`PLA-rapido`, `PLA-soportes`, `PETG`); lo que dejes en una se lamina con esa receta. Puedes elegir:
+- **Solo subir a la nube** (por defecto): se lamina y se sube, sin imprimir.
+- **Imprimir directamente:** úsalo solo si la cama suele estar libre.
 
 Los modelos terminados pasan a `procesados/` o `fallidos/`.
 
-**Línea de comandos:**
+## Avisos en el móvil
 
-```
-python k4server.py modelo.stl -r "PLA 0.4 estándar" --print
-```
+Instala la app **ntfy**, suscríbete a un tema con un nombre difícil de adivinar y ponlo en el programa (o en
+`ntfy_topic`). Te avisa cuando un trabajo termina de laminar, empieza a imprimir o falla.
 
-**Avisos en el móvil:** instala la app ntfy, suscríbete a un tema con un nombre difícil de adivinar y ponlo en
-`ntfy_topic`.
+## Recetas (atajos)
 
-## Recetas
-
-Cada receta indica los perfiles por su nombre en el fork (o la ruta a un `.json` de perfil de usuario exportado):
+Vienen cuatro: "PLA 0.4 estándar", "PLA 0.4 rápido", "PLA 0.4 con soportes" y "PETG 0.4 resistente". Se pueden
+cambiar en `config.json`. Cada receta indica los perfiles por su nombre en el fork (o la ruta a un `.json` de perfil de
+usuario exportado):
 
 | Campo | Qué es |
 |---|---|
@@ -106,30 +102,51 @@ Cada receta indica los perfiles por su nombre en el fork (o la ruta a un `.json`
 | `slot` | Ranura del ACE (1–8) que usar siempre, para piezas de un color |
 | `color` | Color preferido (`#RRGGBB`): elige la ranura del material con el color más parecido |
 | `sparse_infill_density`, `enable_support`, `support_type`, `brim_type` | Cambios sobre el perfil de proceso |
-| `scale`, `orient` | Escala y orientación automática |
+| `scale`, `orient` | Escala (1 = 100 %) y orientación automática |
 | `timelapse` | `true` para grabar timelapse |
-| `auto_leveling` | `true` para que la impresora nivele la cama antes de imprimir (también se puede poner en la raíz de `config.json` para todas las recetas) |
+| `auto_leveling` | `true` para nivelar la cama antes de imprimir (en la raíz de `config.json` vale para todo) |
 
 Sin `slot` ni `color`, cada filamento va a una ranura cargada con el mismo material. Si no hay ninguna, el trabajo
-falla y te dice qué ranuras hay cargadas.
+falla y dice qué ranuras hay cargadas.
+
+## Sin el programa: con Python y la línea de comandos
+
+Para Linux, Mac o si prefieres no usar el .exe. Solo necesita Python 3.9 o superior, sin librerías extra.
+
+1. Copia `config.example.json` a `config.json` en esta carpeta.
+2. Pon tu token en `anycubic_token`: es el valor del campo *API key* de la impresora física en el fork, tras
+   "Log in to Anycubic". Si tienes varias impresoras en la cuenta, pon en `printer` su nombre de la app.
+3. Pon una contraseña en `web.password`. Si OrcaSlicer no está en `C:\Program Files\OrcaSlicer`, indica `orca_path`.
+4. Comprueba que todo está bien: `python k4server.py --check`
+5. Arranca el servidor: `python k4server.py`, y abre en el móvil `http://IP-del-PC:8765` (la IP sale con `ipconfig`).
+
+Un solo modelo, sin servidor: `python k4server.py modelo.stl -r "PLA 0.4 estándar" --print`
+
+El programa de Windows es `k4gui.py` con esto mismo por debajo; también se puede abrir con `python k4gui.py`
+(el QR y el icono junto al reloj necesitan `pip install qrcode pillow pystray`).
 
 ## Seguridad
 
-- La página solo debería verse en la red de casa. Para usarla fuera, mejor una VPN como Tailscale que abrir puertos
-  en el router.
+- La contraseña protege la página; elígela tú si la vas a usar fuera de casa.
 - `config.json` guarda tu token de Anycubic: no lo compartas ni lo subas a GitHub (ya está en `.gitignore`).
 - Antes de imprimir, el servidor comprueba que la impresora está conectada y libre, pero no puede saber si la cama
   está vacía.
 
 ## Limitaciones
 
-- Solo se lamina la placa 1, con la colocación automática.
+- Se lamina la placa 1, con colocación automática.
+- El multicolor automático solo funciona con proyectos 3MF de OrcaSlicer o Bambu Studio; el resto se imprime con un
+  filamento.
 - La nube tarda unos segundos en leer cada archivo; el servidor reintenta solo.
-- No se ha confirmado todavía que un archivo subido sin imprimir (`upload`) aparezca en la app para lanzarlo; si no
-  aparece, usa la opción de imprimir ya.
+- No está confirmado que un archivo subido sin imprimir aparezca en la app de Anycubic para lanzarlo; si no aparece,
+  usa "Laminar y ver" y luego *Imprimir*.
 
-## Tests
+## Cómo está hecho
 
-```
-python test_k4server.py
-```
+- `anycubic_cloud.py`: puerto en Python del cliente de Anycubic Cloud del fork (`src/slic3r/Utils/AnycubicCloud.cpp`),
+  con el mismo protocolo, la misma firma y el mismo bloque de estadísticas.
+- `slicing.py`: lamina con la línea de comandos del fork (con su cabecera del ACE) y lista sus perfiles de la Kobra 4.
+- `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada.
+- `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `build_kobra4_server.yml` lo compila en
+  `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.
+- Tests: `python test_k4server.py`

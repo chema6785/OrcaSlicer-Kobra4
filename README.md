@@ -9,10 +9,11 @@ This fork lets OrcaSlicer slice for the **Anycubic Kobra 4** with the **ACE 2 Pr
 
 - **Kobra 4 profiles** for the 0.25, 0.4, 0.6 and 0.8 mm nozzles, with their process and filament presets.
 - **The ACE header** that the Kobra 4 firmware reads from the G-code, so it knows which ACE slot feeds each filament.
-- **Cloud printing**: the print dialog uploads the G-code to your Anycubic account and starts it on the printer, with the filament-to-ACE-slot mapping you choose and an optional timelapse.
+- **Cloud printing**: the print dialog uploads the G-code to your Anycubic account and starts it on the printer, with the filament-to-ACE-slot mapping you choose, an optional timelapse and optional bed leveling before printing.
 - **Device page**: the printer's state, job progress, layers, remaining time and temperatures; the filament loaded in each ACE slot, which you can change (material, colour and preset) and sync to the Prepare page; and the printer's camera.
 - **Printer control**: bed and nozzle temperature, fan speed, the light, axis moves and homing at any time; pause, resume and stop while a job runs.
 - **ACE 2 Pro dryer**: humidity is shown for each unit and drying can be started or stopped from the device page.
+- **Printing from your phone** with [Kobra 4 Server](tools/kobra4_server/README.md) (see below).
 
 ## Setting it up
 
@@ -20,9 +21,21 @@ This fork lets OrcaSlicer slice for the **Anycubic Kobra 4** with the **ACE 2 Pr
 2. Open the physical printer dialog (the connection icon next to the printer), choose **Log in to Anycubic** and sign in with your Anycubic account. The sign-in token stays in OrcaSlicer's local settings on your computer.
 3. In **Host**, type the printer's name as it appears in your Anycubic account. With a single printer on the account, any text works. Don't use the dialog's **Test** button: it checks an OctoPrint connection, not the Anycubic Cloud, so it always fails.
 4. Turn on printer agents: open **Preferences**, enable **Developer mode** in the *General* tab, then in the *Developer* tab, under *Experimental Features*, tick **Use printer agents instead of print hosts**. Without it the **Device** tab tries to open `http://<host>` as a web page and fails with "address not found", and **Print** uploads through the print host instead of the cloud.
-5. The **Device** tab then shows the printer, and **Print** sends jobs to it.
+5. The **Device** tab then shows the printer, and **Print** sends jobs to it. In the print dialog, **Bed Leveling** makes the printer level the bed before it starts.
 <img width="958" height="566" alt="Captura de pantalla 2026-11-25 084915" src="https://github.com/user-attachments/assets/eda27c98-c6f7-4c78-a6ff-74c05b8eb4f5" />
 
+
+## Printing from your phone: Kobra 4 Server
+
+[Kobra 4 Server](tools/kobra4_server/README.md) is a small Windows program that runs next to this fork. Open its page
+on your phone (scan the QR code it shows) to send STL, 3MF, OBJ or STEP files, pick the nozzle, quality, filament and
+ACE slot, see the print time and grams before printing, and follow, pause or stop the running print. Multi-colour 3MF
+projects are mapped to the ACE slots automatically. With Tailscale it also works away from home, and Android's *Share*
+menu sends files straight to it. It can also watch a folder, such as a Google Drive one.
+
+Download `Kobra4Server.exe` from the *Artifacts* of the [Build Kobra 4 Server](../../actions/workflows/build_kobra4_server.yml)
+workflow; it finds OrcaSlicer and your Anycubic sign-in by itself. Its [README](tools/kobra4_server/README.md) (in
+Spanish) explains everything, including how to run it with Python on Linux or macOS.
 
 ## Limitations
 
