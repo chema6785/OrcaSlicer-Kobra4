@@ -47,8 +47,7 @@ def normalize_config(cfg: dict, work_dir: str = "") -> dict:
     """Fills in the defaults. Raises ValueError when something essential is missing."""
     orca = cfg.get("orca_path") or r"C:\Program Files\OrcaSlicer\orca-slicer.exe"
     cfg["orca_path"] = orca
-    if not cfg.get("profiles_dir"):
-        cfg["profiles_dir"] = os.path.join(os.path.dirname(orca), "resources", "profiles", "Anycubic")
+    cfg["profiles_dir"] = slicing.find_profiles_dir(orca, cfg.get("profiles_dir", ""))
     cfg.setdefault("work_dir", work_dir or os.path.join(HERE, "trabajo"))
     cfg.setdefault("web", {})
     cfg["web"].setdefault("port", 8765)
