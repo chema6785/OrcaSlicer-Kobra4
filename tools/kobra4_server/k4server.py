@@ -34,10 +34,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anycubic_cloud as ac  # noqa: E402
+import library  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
+from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "13"
+VERSION = "14"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +79,7 @@ def normalize_config(cfg: dict, work_dir: str = "") -> dict:
     global ERROR_LOG
     ERROR_LOG = os.path.join(cfg["work_dir"], "errores.log")
     cfg.setdefault("user_recipes_path", os.path.join(os.path.dirname(cfg["work_dir"]), "atajos.json"))
+    cfg.setdefault("saved_dir", os.path.join(os.path.dirname(cfg["work_dir"]), "guardados"))
     cfg.setdefault("web", {})
     cfg["web"].setdefault("port", 8765)
     cfg.setdefault("watch", {})
@@ -210,6 +213,7 @@ class Jobs:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.cloud = ac.Client(cfg.get("anycubic_token", ""))
+        self.library = library.Library(cfg["saved_dir"], cfg.get("saved_keep", 30))
         self.queue: queue.Queue = queue.Queue()
         self.history: list = []
         self.lock = threading.Lock()
@@ -239,10 +243,22 @@ class Jobs:
             elif last and last[0] == job["id"]:
                 last = None
                 self._history_cache = (0.0, None)
+                picture = self.picture_of(job["name"])
                 if job["status"] == 2:
-                    notify(self.cfg, f"🎉 Impresión terminada: {job['name']}")
+                    notify(self.cfg, f"🎉 Impresión terminada: {job['name']}", picture, camera=True)
                 else:
-                    notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}")
+                    notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}", picture, camera=True)
+
+    def picture_of(self, gcode_name: str) -> str:
+        """The picture of the printer's job when this server sent it (the model as sliced), for the notification."""
+        printing = getattr(self, "_printing", None) or {}
+        name = gcode_name[:-6] if gcode_name.lower().endswith(".gcode") else gcode_name
+        if printing.get("preview") and os.path.isfile(printing["preview"]) and printing.get("name") == name:
+            return printing["preview"]
+        for entry in self.library.entries()[:10]:
+            if os.path.splitext(entry.get("gcode") or "")[0] == name and entry.get("preview"):
+                return self.library.preview_path(entry["id"])
+        return ""
 
     def add(self, model_path: str, options, action: str, source: str) -> dict:
         """options: a recipe name, or a dict of phone choices (see resolve_recipe)."""
@@ -515,18 +531,59 @@ class Jobs:
                 f.write(block)
         est = slicing.gcode_estimates(lines)
         self.make_preview(job, gcode, lines)
-        summary = " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "") if x)
+        job["_usage"] = library.filament_usage(lines)
+        price = library.cost(job["_usage"], self.library.prices())
+        summary = " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "",
+                                         library.money(price) if price is not None else "") if x)
         job["_paint"] = ac.read_paint_info(lines)
         move_done(cfg, job["_model"], ok=True)
+        self.save_to_library(job, summary)
         if job["action"] == "preview":
             self.propose_colours(job)
             with self.lock:
                 job["ready"] = True
             self._set(job, "Listo", summary)
-            notify(cfg, f"✅ {job['file']} laminado ({summary}). Elige en el móvil si imprimirlo.")
+            notify(cfg, f"✅ {job['file']} laminado ({summary}). Elige en el móvil si imprimirlo.", job.get("_preview"))
             return
         self._set(job, "Laminado", summary)
         self.send(job)
+
+    def save_to_library(self, job, summary: str):
+        """Keeps a copy of the sliced job, to print it again from the phone without slicing."""
+        try:
+            job["_saved"] = self.library.add(job["file"], job["_gcode"], job.get("_preview", ""), job["_recipe"],
+                                             job["recipe"], summary, job.get("_usage") or [], job.get("_paint") or [])
+        except Exception as e:  # a full disk never stops a print
+            log_exception(f"guardar {job['file']}", e)
+
+    def add_saved(self, entry_id: str) -> dict:
+        """A saved print, back in the jobs list ready to print (or send to the cloud) as if it had just been sliced."""
+        info = self.library.get(entry_id)
+        source = self.library.gcode_path(info)
+        if not os.path.isfile(source):
+            raise ValueError("Falta el G-code de esa impresión guardada")
+        job_id = f"{time.time():.3f}"
+        folder = os.path.join(self.cfg["work_dir"], "gcode", job_id)
+        os.makedirs(folder, exist_ok=True)
+        gcode = os.path.join(folder, os.path.basename(source))
+        shutil.copyfile(source, gcode)
+        preview_png = self.library.preview_path(entry_id)
+        job = {"id": job_id, "file": info["name"], "recipe": info.get("label") or "", "action": "preview",
+               "source": "guardado", "state": "Listo", "detail": info.get("summary") or "",
+               "time": datetime.now().strftime("%H:%M"), "ready": False, "_recipe": dict(info.get("recipe") or {}),
+               "_model": "", "_gcode": gcode, "_named": True, "_paint": info.get("paint") or [],
+               "_usage": info.get("usage") or [], "_saved": entry_id}
+        if os.path.isfile(preview_png):
+            job["_preview"], job["preview"] = preview_png, True
+        self.propose_colours(job)
+        with self.lock:
+            job["ready"] = True
+            self.history.insert(0, job)
+            for old in self.history[30:]:
+                self._drop_gcode(old)
+            del self.history[30:]
+        log(f"🔁 {info['name']} listo para imprimir otra vez")
+        return job
 
     def make_preview(self, job, gcode: str, lines):
         """A picture for the phone, and the same as the G-code's thumbnail for the Anycubic app and the printer."""
@@ -637,7 +694,15 @@ class Jobs:
                                    auto_leveling=bool(recipe.get("auto_leveling")))
             slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
             self._set(job, "Imprimiendo", " · ".join(x for x in (summary, slots_text) if x))
-            notify(cfg, f"🖨️ {job['file']} imprimiéndose en {printer['name']} ({slots_text})")
+            self._printing = {"name": os.path.splitext(os.path.basename(gcode))[0], "preview": job.get("_preview", "")}
+            try:
+                self.library.record_print(job["file"], job.get("_usage") or [])
+                if job.get("_saved"):
+                    self.library.mark_printed(job["_saved"])
+            except Exception as e:
+                log_exception(f"gasto de {job['file']}", e)
+            notify(cfg, f"🖨️ {job['file']} imprimiéndose en {printer['name']} ({slots_text})", job.get("_preview"),
+                   camera=True)
         else:
             self._set(job, "En la nube", " · ".join(x for x in (summary, "lánzalo desde la app de Anycubic") if x))
             notify(cfg, f"☁️ {job['file']} laminado y subido a Anycubic Cloud")
@@ -702,16 +767,43 @@ def log_exception(where: str, error: Exception):
             pass
 
 
-def notify(cfg: dict, text: str):
+def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False):
+    """The ntfy request for a notification: the text, the model's picture attached when there is one, and buttons that
+    open the phone page and, over HTTPS (Tailscale), the camera. ntfy takes every option as a query parameter, which
+    keeps the accents and emojis of the text intact (headers only take ASCII)."""
+    params = {"title": "Kobra 4"}
+    base = (cfg.get("public_url") or "").rstrip("/")
+    if base:
+        params["click"] = base + "/"
+        actions = ["view, Abrir Kobra 4, " + base + "/"]
+        if camera and base.startswith("https://"):
+            actions.insert(0, "view, 📷 Ver cámara, " + base + "/camera")
+            params["click"] = base + "/camera"
+        params["actions"] = "; ".join(actions)
+    url = f"https://ntfy.sh/{urllib.parse.quote(cfg['ntfy_topic'])}"
+    if picture and os.path.isfile(picture):
+        params.update({"message": text, "filename": "kobra4.png"})
+        with open(picture, "rb") as f:
+            data = f.read()
+        method = "PUT"
+    else:
+        data, method = text.encode("utf-8"), "POST"
+    return urllib.request.Request(url + "?" + urllib.parse.urlencode(params), data=data, method=method)
+
+
+def notify(cfg: dict, text: str, picture: str = "", camera: bool = False):
     log(text)
-    topic = cfg.get("ntfy_topic")
-    if not topic:
+    if not cfg.get("ntfy_topic"):
         return
     try:
-        req = urllib.request.Request(f"https://ntfy.sh/{urllib.parse.quote(topic)}", data=text.encode("utf-8"),
-                                     headers={"Title": "Kobra 4"}, method="POST")
-        urllib.request.urlopen(req, timeout=10).read()
+        urllib.request.urlopen(ntfy_request(cfg, text, picture, camera), timeout=20).read()
     except Exception as e:
+        if picture:  # e.g. a server without attachments: the text alone still gets there
+            try:
+                urllib.request.urlopen(ntfy_request(cfg, text, "", camera), timeout=10).read()
+                return
+            except Exception:
+                pass
         log(f"  (no se pudo enviar el aviso: {e})")
 
 
@@ -780,6 +872,9 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 .bar{height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:#2563eb}
 .job{border-top:1px solid #eee;padding:9px 0}.job b{display:block;word-break:break-all}
 .job .btns button{padding:9px;min-width:0}
+#v3d{display:none;margin-top:10px}#cv{width:100%;height:300px;display:block;background:#1f2937;border-radius:10px;touch-action:none}
+.vbar{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.vbar button{padding:6px 10px;font-size:.85em}
+.pin{color:#c2410c;font-weight:600}.price{width:80px!important;padding:6px!important}
 </style></head><body>
 <h1>🖨️ Kobra 4</h1>
 <div class="card"><div id="pst" class="st">Consultando impresora…</div><div id="pjob"></div>
@@ -789,6 +884,9 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div class="card" id="shared" style="display:none"></div>
 <div class="card">
 <label>Modelo (STL, 3MF, OBJ, STEP o ZIP)</label><input type="file" id="file" accept=".stl,.3mf,.obj,.step,.stp,.zip">
+<div id="v3d"><canvas id="cv"></canvas><div class="vbar"><button class="sec" onclick="K4View.view('iso')">🧊 3D</button>
+<button class="sec" onclick="K4View.view('front')">Frente</button><button class="sec" onclick="K4View.view('side')">Lado</button>
+<button class="sec" onclick="K4View.view('top')">Arriba</button></div><div id="vinfo" class="st" style="margin-top:4px"></div></div>
 <label>…o enlace directo al archivo</label><input type="url" id="url" placeholder="https://…/modelo.stl">
 <label>Atajo</label><select id="recipe"><option value="">Personalizado</option>__OPTIONS__</select>
 <div class="form"><button class="sec" onclick="saveRecipe()">💾 Guardar como atajo</button>
@@ -818,12 +916,20 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <button class="sec" id="bup">Solo subir a la nube</button></div>
 <div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
+<div class="card"><b>⭐ Mis impresiones</b><div class="st" style="margin-top:4px">Lo que ya has laminado, para imprimirlo otra vez sin volver a laminar. Se guardan las últimas; las fijadas (📌) no se borran nunca.</div>
+<div id="saved" class="st">—</div></div>
+<div class="card"><details id="spendd"><summary><b>💶 Filamento y gasto</b> <span id="spendnow" class="st"></span></summary>
+<div id="spend" class="st" style="margin-top:6px">—</div>
+<div class="st" style="margin-top:10px">Precio de cada material, en € por kilo (lo que te costó la bobina de 1 kg):</div>
+<div id="prices" class="form"></div><button class="sec" style="margin-top:8px" onclick="savePrices()">💾 Guardar precios</button>
+<div class="st" style="margin-top:6px">Cuenta las impresiones enviadas desde Kobra 4 Server; las de Slicer Next o la app no dicen cuánto filamento usan.</div></details></div>
 <div class="card"><details id="cloudd"><summary><b>☁️ Mi nube de Anycubic</b> <span id="cloudstore" class="st"></span></summary>
 <div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar y timelapse.</div>
 <div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
 <div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div>
 <button class="sec" id="histmore" style="display:none;margin-top:8px;width:100%" onclick="loadHist(histPage+1)">Ver más</button></div>
 <div class="st" style="text-align:center;padding:6px 0 18px">Kobra 4 Server v__VERSION__ · creado por <b>__CREATOR__</b></div>
+<script src="/viewer.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 async function jget(r){const t=await r.text();try{return JSON.parse(t)}catch(e){throw new Error(r.status==401?'Vuelve a entrar con la contraseña':'Sin respuesta del PC: comprueba que Kobra 4 Server está abierto y vuelve a intentarlo')}}let cat=null,slot='auto',slotsData=[];
@@ -859,7 +965,7 @@ $('recipe').onchange=()=>{$('bdel').style.display=USER[$('recipe').value]?'':'no
 function drawSlots(){$('slots').innerHTML=[`<div class="slot ${slot=='auto'?'sel':''}" data-s="auto"><div class="dot" style="background:conic-gradient(red,orange,yellow,lime,cyan,blue,magenta,red)"></div>Auto</div>`]
  .concat(slotsData.map(s=>`<div class="slot ${s.loaded?'':'empty'} ${slot==s.slot?'sel':''}" data-s="${s.slot}"><div class="dot" style="background:${s.loaded?esc(s.color):'#eee'}"></div>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</div>`)).join('');
  document.querySelectorAll('.slot').forEach(el=>el.onclick=()=>{const v=el.dataset.s;const s=slotsData.find(x=>x.slot==v);
- if(editing){if(s)editSlot(s);return}if(s&&!s.loaded)return;slot=v;drawSlots()})}
+ if(editing){if(s)editSlot(s);return}if(s&&!s.loaded)return;slot=v;drawSlots();K4View.setColour(slotColour())})}
 let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
 function toggleEdit(){editing=!editing;$('bedit').textContent=editing?'✔ Terminar de editar':'✏️ Editar ranuras';
  $('slotedit').innerHTML=editing?'<div class=st style="margin-top:6px">Toca una ranura para cambiar su material y color.</div>':''}
@@ -896,6 +1002,11 @@ async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se pue
 const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
 if(pending){$('shared').style.display='';$('shared').innerHTML='📎 Archivo compartido: <b>'+esc(qs.get('name')||'')+'</b><br><span class=st>Elige las opciones y pulsa un botón.</span>'}
 if(qs.get('url'))$('url').value=qs.get('url');
+function slotColour(){const s=slotsData.find(x=>x.slot==slot);return s&&s.loaded?s.color:'#f2754e'}
+function show3d(){const f=$('file').files[0];if(f)K4View.showFile(f,$('scale').value,slotColour());
+ else if(pending)K4View.showUrl('/api/pending/'+encodeURIComponent(pending),qs.get('name')||'',$('scale').value,slotColour());else K4View.hide()}
+$('file').addEventListener('change',show3d);$('scale').addEventListener('input',()=>K4View.setScale($('scale').value));
+if(pending)setTimeout(show3d,300);
 let zipToken='',lastAction='';
 async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'':$('url').value.trim();
  if(!pick&&!f&&!url&&!pending){$('msg').textContent='Elige un archivo o pega un enlace';return}
@@ -913,7 +1024,7 @@ async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'
    if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}$('file').value='';$('url').value='';
    document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);return}
   $('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
-  if(r.ok){$('file').value='';$('url').value='';if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
+  if(r.ok){$('file').value='';$('url').value='';K4View.hide();if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);loadJobs()}
 function pickZip(i){send(lastAction,window._zipNames[i])}
 $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
@@ -932,6 +1043,31 @@ async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));windo
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b>${x.preview?`<img src="/api/jobs/${encodeURIComponent(x.id)}/preview.png" style="display:block;width:100%;max-height:240px;object-fit:contain;margin:6px 0;background:#f4f4f6;border-radius:10px">`:''}<span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
  (x.ready&&x.colors&&x.colors.length?colorPicker(x):'')+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
+let savedData=null;
+async function loadSaved(){try{const r=await fetch('/api/saved');const d=await jget(r);if(!r.ok)throw new Error(d.error);savedData=d;drawSaved();drawSpend()}
+ catch(e){$('saved').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+const day=t=>new Date(t*1000).toLocaleDateString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+function drawSaved(){const it=savedData.items;$('saved').innerHTML=it.length?it.map(x=>`<div class=hist>${x.preview?`<img src="/api/saved/${encodeURIComponent(x.id)}/preview.png" loading=lazy>`:'<img alt="">'}`+
+ `<div style="flex:1"><b>${x.pinned?'<span class=pin>📌</span> ':''}${esc(x.name)}</b><br>${esc(x.summary||'')}${x.cost&&!(x.summary||'').includes('€')?' · '+esc(x.cost):''}<br>`+
+ `${esc(x.label||'')}<br>${day(x.date)}${x.printed?' · impresa '+x.printed+(x.printed>1?' veces':' vez'):''}`+
+ `<div class=form><button class=ok onclick="reprint('${x.id}')">🔁 Imprimir otra vez</button><button class=sec onclick="pinSaved('${x.id}',${!x.pinned})">${x.pinned?'Soltar':'📌 Fijar'}</button>`+
+ `<button class=bad onclick="delSaved('${x.id}')">🗑️</button></div></div></div>`).join(''):'Todavía no hay nada: lo que lamines aparecerá aquí.'}
+async function savedPost(id,a){const r=await fetch('/api/saved/'+encodeURIComponent(id)+'/'+a,{method:'POST'});const t=await jget(r);if(!r.ok)throw new Error(t.error);return t}
+async function reprint(id){try{await savedPost(id,'reprint');await loadJobs();$('jobs').scrollIntoView({behavior:'smooth'})}catch(e){alert(e.message||e)}}
+async function pinSaved(id,on){try{await savedPost(id,on?'pin':'unpin');loadSaved()}catch(e){alert(e.message||e)}}
+async function delSaved(id){const x=savedData.items.find(z=>z.id==id);if(!confirm('¿Borrar «'+x.name+'» de Mis impresiones? Para volver a imprimirla habrá que laminarla otra vez.'))return;
+ try{await savedPost(id,'delete');loadSaved()}catch(e){alert(e.message||e)}}
+const MONTHS=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+function drawSpend(){const d=savedData,sp=d.spending,n=new Date(),now=n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0');
+ const cur=sp.find(m=>m.month==now);$('spendnow').textContent=cur?`(este mes: ${cur.cost})`:'';
+ $('spend').innerHTML=sp.length?sp.map(m=>{const [y,mo]=m.month.split('-');return `<div class=hist><div style="flex:1"><b>${MONTHS[+mo-1]} ${y}</b>: ${m.cost} · ${m.grams} g · ${m.prints} impresi${m.prints>1?'ones':'ón'}`+
+  `${m.unpriced?` <span class=err>(${m.unpriced} sin precio)</span>`:''}</div></div>`}).join(''):'Todavía no has imprimido nada desde aquí.';
+ if(document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.m)return;
+ const mats=d.materials.concat(Object.keys(d.prices).filter(k=>!d.materials.includes(k)));
+ $('prices').innerHTML=mats.map(m=>`<label class=st style="margin:0;font-weight:500">${esc(m)} <input class=price type=number inputmode=decimal min=0 step=0.5 data-m="${esc(m)}" value="${d.prices[m]??''}" placeholder="€/kg"></label>`).join('')}
+async function savePrices(){const p={};document.querySelectorAll('#prices [data-m]').forEach(el=>{if(el.value)p[el.dataset.m]=el.value});
+ const r=await fetch('/api/prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prices:p})});const t=await jget(r);
+ if(!r.ok){alert(t.error);return}document.activeElement.blur();await loadSaved();alert('Precios guardados ✔')}
 const RECIPES=__RECIPES__;const USER=__USER__;
 let schema=null,vals={},ovr={},curPage=0;
 $('alld').addEventListener('toggle',async()=>{if(!$('alld').open)return;try{if(!schema)schema=await jget(await fetch('/api/schema'));await loadVals();drawAll()}
@@ -984,7 +1120,7 @@ async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿
  if(!r.ok){alert((await jget(r)).error);return}cloudFiles=cloudFiles.filter(x=>x.id!=id);drawCloud()}
 if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
+loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();setInterval(loadSaved,20000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
@@ -1145,9 +1281,27 @@ def make_handler(cfg: dict, jobs: Jobs):
                 return self._send(200, ICON, "image/svg+xml")
             if self.path == "/sw.js":
                 return self._send(200, SERVICE_WORKER, "text/javascript")
+            if self.path == "/viewer.js":
+                return self._send(200, VIEWER_JS, "text/javascript; charset=utf-8")
             if not self._authorized():
                 return
             try:
+                if self.path.startswith("/api/saved/") and self.path.endswith("/preview.png"):
+                    path = jobs.library.preview_path(urllib.parse.unquote(self.path.split("/")[3]))
+                    if not os.path.isfile(path):
+                        return self._json(404, {"error": "Sin vista previa"})
+                    with open(path, "rb") as f:
+                        return self._send(200, f.read(), "image/png")
+                if self.path.startswith("/api/pending/"):
+                    with lock:
+                        path = shared.get(urllib.parse.unquote(self.path.split("/")[3]), "")
+                    if not path or not os.path.isfile(path):
+                        return self._json(404, {"error": "El archivo compartido ya no está"})
+                    with open(path, "rb") as f:
+                        return self._send(200, f.read(), "application/octet-stream")
+                if self.path == "/api/saved":
+                    return self._json(200, {"items": jobs.library.listing(), "prices": jobs.library.prices(),
+                                            "materials": library.MATERIALS, "spending": jobs.library.spending()})
                 if self.path.startswith("/api/jobs/") and self.path.endswith("/preview.png"):
                     job = jobs.find(urllib.parse.unquote(self.path.split("/")[3]))
                     if not job or not job.get("_preview") or not os.path.isfile(job["_preview"]):
@@ -1240,6 +1394,20 @@ def make_handler(cfg: dict, jobs: Jobs):
                     return self._json(200, jobs.cloud_print(int(body["id"]), body))
                 if self.path == "/api/camera":
                     return self._json(200, jobs.camera())
+                if self.path == "/api/prices":
+                    body = json.loads(self._read_body(10000) or b"{}")
+                    return self._json(200, {"prices": jobs.library.set_prices(body.get("prices") or {})})
+                if len(parts) == 4 and parts[:2] == ["api", "saved"]:
+                    entry_id = urllib.parse.unquote(parts[2])
+                    if parts[3] == "reprint":
+                        return self._json(200, escape_job(jobs.add_saved(entry_id)))
+                    if parts[3] in ("pin", "unpin"):
+                        jobs.library.pin(entry_id, parts[3] == "pin")
+                    elif parts[3] == "delete":
+                        jobs.library.delete(entry_id)
+                    else:
+                        return self._json(404, {"error": "no existe"})
+                    return self._json(200, {"ok": True})
                 if self.path in ("/api/ace/dry", "/api/ace/slot"):
                     body = json.loads(self._read_body(10000) or b"{}")
                     if self.path == "/api/ace/dry":

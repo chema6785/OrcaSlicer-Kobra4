@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 13 · creado por **chema6785**.*
+*Versión 14 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -58,6 +58,18 @@ desde Slicer Next o desde la app), con su miniatura, fecha, tamaño y el espacio
 **🖨️ Imprimir** (con la ranura elegida arriba y las casillas de nivelar y timelapse; el archivo se queda en la nube),
 los modelos (STL, 3MF…) se laminan con **⚙️ Laminar y ver**, y cualquiera se borra con **🗑️**.
 
+**⭐ Mis impresiones:** todo lo que laminas se guarda en el PC (el G-code, su imagen, el tiempo, los gramos y las
+opciones), así que **🔁 Imprimir otra vez** lo vuelve a poner en *Trabajos* listo para imprimir, sin volver a laminar:
+eliges la ranura de cada color si hace falta y pulsas *Imprimir* (o *A la nube*). Se guardan las 30 últimas; las que
+fijes con **📌 Fijar** no se borran nunca, y **🗑️** borra una. También ves cuántas veces la has impreso y lo que cuesta.
+Están en `%LOCALAPPDATA%\Kobra4Server\guardados`.
+
+**💶 Filamento y gasto:** pon el precio por kilo de cada material (PLA, PETG, ABS…) y verás lo que cuesta cada pieza
+al laminarla, en *Trabajos* y en *Mis impresiones*. Arriba sale lo que llevas gastado este mes, y debajo los meses
+anteriores con los gramos y el número de impresiones. Si un material no tiene precio propio se usa el de su base (el
+PLA-CF usa el del PLA si no le pones uno). Solo cuentan las impresiones enviadas desde Kobra 4 Server: las de Slicer
+Next o la app no dicen cuánto filamento gastan.
+
 **Historial de la impresora:** todas las impresiones de la impresora, desde la más reciente, con su resultado
 (terminada o cancelada), la fecha y la duración, también las mandadas desde Slicer Next o la app. **Ver más** carga
 las anteriores de 20 en 20.
@@ -67,7 +79,12 @@ a la nube como archivo **temporal**, que la impresora borra al terminar; por eso
 nube. Para guardar un modelo en Mi nube y reimprimirlo cuando quieras, usa "Solo subir a la nube" o "A la nube".
 
 **Enviar un modelo:**
-- Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo. También vale un **ZIP** (como los
+- Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo.
+- **Visor 3D:** al elegir un STL, OBJ o 3MF (o un ZIP con ellos, o un archivo compartido desde Android) se ve el modelo
+  en 3D sobre la cama de la Kobra 4, antes de laminar. Gira con un dedo, acerca con dos, o usa los botones *Frente*,
+  *Lado* y *Arriba*. Debajo salen las **medidas** con la escala elegida y un aviso si no cabe en la cama (260 × 260 ×
+  260 mm) o si es tan pequeño que el archivo parece estar en otra unidad. El color es el de la ranura elegida. Los STEP
+  y los enlaces no se pueden ver antes de laminar. También vale un **ZIP** (como los
   de Thingiverse): si tiene un solo modelo se usa ese, y si tiene varios la página te deja elegir cuál.
 - **Boquilla, calidad y filamento**, con los perfiles de la Kobra 4 del fork. "Según la ranura elegida" pone el perfil
   del material de esa ranura (PLA, PETG, Silk…).
@@ -157,6 +174,11 @@ cuando **la impresión termina** o se cancela (lo comprueba cada minuto, tambié
 sitio).
 Funciona también fuera de casa, sin Tailscale.
 
+Los avisos de "laminado", "imprimiéndose" y "terminada" llevan la **imagen del modelo**, y tocarlos abre la página.
+Con Tailscale activado, los de impresión traen además el botón **📷 Ver cámara**, que abre el vídeo en directo.
+La foto de la cámara no puede ir en el aviso: la impresora solo emite vídeo en directo a un navegador abierto, y el
+PC no puede sacar una foto de él por su cuenta.
+
 1. Instala la app **ntfy** desde Google Play (es gratis).
 2. En la app, pulsa **+** y escribe un **tema** con un nombre que nadie pueda adivinar, por ejemplo
    `kobra4-chema-x7k29q` (quien lo sepa podría leer tus avisos). Deja el servidor por defecto (ntfy.sh) y pulsa
@@ -239,6 +261,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   `PrintConfig.cpp`, `Tab.cpp` y la traducción de OrcaSlicer.
 - `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada (la versión está en `VERSION`).
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
+- `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
+- `viewer.py`: el visor 3D de la página (WebGL, sin librerías), que lee STL, OBJ, 3MF y ZIP en el propio móvil.
 - `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `build_kobra4_server.yml` lo compila en
   `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.
 - Tests: `python test_k4server.py`

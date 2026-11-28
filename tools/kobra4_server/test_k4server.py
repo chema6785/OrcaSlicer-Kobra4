@@ -263,6 +263,90 @@ class AutoDetect(unittest.TestCase):
             self.assertEqual(json.load(f)["recipes"], ad.DEFAULT_RECIPES)
 
 
+def write(path, data: bytes):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+class SavedPrints(unittest.TestCase):
+    GCODE = ["; filament used [g] = 10.50, 0.00, 4.25\n", "; total filament used [g] = 14.75\n",
+             "; filament_type = PLA;PETG;PLA-CF\n"]
+
+    def test_usage_and_cost(self):
+        import library
+        usage = library.filament_usage(self.GCODE)
+        self.assertEqual(usage, [{"type": "PLA", "grams": 10.5}, {"type": "PLA-CF", "grams": 4.25}])
+        self.assertIsNone(library.cost(usage, {"PETG": 20}))  # a used material without a price
+        self.assertEqual(library.price_for({"PLA": 20}, "PLA-CF"), 20)  # without its own price, the base material's
+        self.assertEqual(library.price_for({"PLA": 20}, "PLA Silk"), 20)
+        self.assertEqual(library.cost(usage, {"PLA": 20, "PLA-CF": 40}), 0.38)
+        self.assertEqual(library.cost(library.filament_usage(["; total filament used [g] = 50\n"]), {"PLA": 18}), 0.9)
+        self.assertEqual(library.money(1.5), "1,50 €")
+
+    def test_keeps_newest_and_pinned(self):
+        import library
+        with tempfile.TemporaryDirectory() as d:
+            g = os.path.join(d, "pieza.gcode")
+            open(g, "w").write("G1\n")
+            lib = library.Library(os.path.join(d, "lib"), keep=2)
+            first = lib.add("pieza.stl", g, "", {"printer": "p"}, "PLA", "1h", [{"type": "PLA", "grams": 5}], [])
+            lib.pin(first, True)
+            ids = [lib.add(f"m{i}.stl", g, "", {}, "", "", [], []) for i in range(3)]
+            kept = [e["id"] for e in lib.entries()]
+            self.assertIn(first, kept)
+            self.assertEqual(sorted(kept), sorted([first] + ids[1:]))
+            self.assertEqual(lib.get(first)["recipe"], {"printer": "p"})
+            lib.set_prices({"pla": "19,5", "bad": "x"})
+            self.assertEqual(lib.prices(), {"PLA": 19.5})
+            self.assertEqual(lib.listing()[-1]["cost"], "0,10 €")
+            lib.record_print("pieza.stl", [{"type": "PLA", "grams": 100}])
+            month = lib.spending()[0]
+            self.assertEqual((month["prints"], month["grams"], month["cost"]), (1, 100.0, "1,95 €"))
+            with self.assertRaises(ValueError):
+                lib.get("../x")
+
+    def test_reprint_is_ready_without_slicing(self):
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe")},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            try:
+                g = os.path.join(d, "pieza.gcode")
+                open(g, "w").write("G1\n")
+                entry = jobs.library.add("pieza.stl", g, "", {"printer": "p"}, "PLA", "1h", [], [])
+                jobs.printer_status = lambda max_age=0: {"slots": []}
+                job = jobs.add_saved(entry)
+                self.assertTrue(job["ready"])
+                self.assertEqual(job["file"], "pieza")
+                self.assertTrue(os.path.isfile(job["_gcode"]))
+                self.assertNotEqual(job["_gcode"], jobs.library.gcode_path(jobs.library.get(entry)))
+                jobs.act(job["id"], "discard")
+                self.assertTrue(os.path.isfile(jobs.library.gcode_path(jobs.library.get(entry))))
+            finally:
+                jobs.close()
+
+    def test_ntfy_request(self):
+        import urllib.parse
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            png = os.path.join(d, "a.png")
+            open(png, "wb").write(b"\x89PNG")
+            cfg = {"ntfy_topic": "tema", "public_url": "https://pc.tail.ts.net"}
+            req = k4server.ntfy_request(cfg, "🎉 Terminada", png, camera=True)
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+            self.assertEqual(req.get_method(), "PUT")
+            self.assertEqual(req.data, b"\x89PNG")
+            self.assertEqual(q["message"], ["🎉 Terminada"])
+            self.assertEqual(q["click"], ["https://pc.tail.ts.net/camera"])
+            self.assertIn("view, 📷 Ver cámara, https://pc.tail.ts.net/camera", q["actions"][0])
+            req = k4server.ntfy_request({"ntfy_topic": "tema", "public_url": "http://192.168.1.5:8765"}, "Hola", "",
+                                        camera=True)
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+            self.assertEqual((req.get_method(), req.data), ("POST", "Hola".encode()))
+            self.assertNotIn("camera", q["actions"][0])
+
+
 REPO_PROFILES = os.path.join(os.path.dirname(__file__), "..", "..", "resources", "profiles", "Anycubic")
 
 

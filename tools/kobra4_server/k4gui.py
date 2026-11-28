@@ -196,6 +196,8 @@ class App:
 
     def refresh_url(self):
         url = self.phone_url()
+        if getattr(self, "jobs", None):
+            self.jobs.cfg["public_url"] = url  # the notifications' buttons open the page (and camera) here
         self.url_lbl.configure(text=url)
         if qrcode:
             qr = qrcode.make(url, box_size=4, border=2)
@@ -322,6 +324,7 @@ class App:
     def run_cfg(self) -> dict:
         self.save()
         cfg = json.loads(json.dumps(self.cfg))
+        cfg["public_url"] = self.phone_url()
         return k4server.normalize_config(cfg, ad.work_dir())
 
     def check(self):

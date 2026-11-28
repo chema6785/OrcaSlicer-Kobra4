@@ -21,6 +21,10 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 - `k4gui.py` + `autodetect.py` — programa de Windows (tkinter): encuentra Orca y el token, QR, Tailscale, bandeja,
   arrancar con Windows, cierra otras copias abiertas.
 - `preview.py` — dibuja la vista previa del modelo desde el G-code y la mete como miniatura.
+- `library.py` — impresiones guardadas (G-code + imagen + receta) para reimprimir sin laminar, precios por material
+  y gasto mensual (`%LOCALAPPDATA%\Kobra4Server\guardados`).
+- `viewer.py` — `VIEWER_JS`, el visor 3D WebGL de la página (STL/OBJ/3MF/ZIP), servido en `/viewer.js`. Compruébalo
+  también con `node --check`.
 - `gen_settings_schema.py` → `settings_schema.json` — los ~420 ajustes de Orca en español, sacados de
   `src/libslic3r/PrintConfig.cpp`, `src/slic3r/GUI/Tab.cpp` y `localization/i18n/es/OrcaSlicer_es.po`.
 - `test_k4server.py` — tests (sin red).
