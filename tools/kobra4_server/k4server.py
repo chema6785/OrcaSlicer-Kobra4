@@ -20,6 +20,7 @@ import html
 import json
 import os
 import queue
+import secrets
 import shutil
 import sys
 import threading
@@ -213,12 +214,36 @@ class Jobs:
         if cached is not None and time.time() - stamp < max_age:
             return cached
         printer = resolve_printer(self.cloud, self.cfg)
-        slots = ac.parse_ace_slots(self.cloud.printer_info(printer.id))
+        info = self.cloud.printer_info(printer.id)
+        slots = ac.parse_ace_slots(info)
+        nozzle, bed = ac.temperatures(info)
         status = {"id": printer.id, "name": printer.name, "online": printer.online, "busy": printer.busy,
+                  "nozzle": nozzle, "bed": bed, "job": None,
                   "slots": [{"slot": s.index + 1, "loaded": s.loaded, "type": s.material_type,
                              "color": "#" + "".join(f"{c:02X}" for c in s.rgb)} for s in slots]}
+        if printer.busy:
+            try:
+                job = ac.latest_job(self.cloud.list_projects(), printer.id)
+            except ac.CloudError:
+                job = None
+            if job and job["status"] in ac.JOB_ACTIVE:
+                job["state"] = "en pausa" if job["paused"] else ac.JOB_ACTIVE[job["status"]]
+                status["job"] = job
         self._printer_cache = (time.time(), status)
         return status
+
+    def control(self, action: str) -> dict:
+        """Pause, resume or stop the printer's current job."""
+        if action not in ac.JOB_ORDERS:
+            raise ValueError("Acción desconocida")
+        status = self.printer_status(max_age=0)
+        if not status.get("job"):
+            raise ValueError("La impresora no tiene ningún trabajo en marcha")
+        self.cloud.send_order(ac.job_order(status["id"], status["job"]["id"], action))
+        self._printer_cache = (0.0, None)
+        log({"pause": "⏸️ Impresión en pausa", "resume": "▶️ Impresión reanudada",
+             "stop": "⏹️ Impresión detenida"}[action] + f": {status['job']['name']}")
+        return {"ok": True}
 
     def run(self, job):
         cfg, recipe = self.cfg, job["_recipe"]
@@ -229,7 +254,13 @@ class Jobs:
             slots = status["slots"]
             if job["action"] == "print":
                 check_printer_free(status)
-        if recipe.get("filament") == "auto":
+        project = slicing.project_filaments(job["_model"])
+        if len(project) > 1:
+            if slots is None:
+                self._set(job, "Comprobando impresora")
+                slots = self.printer_status(max_age=0)["slots"]
+            self.plan_multicolour(job, project, slots)
+        elif recipe.get("filament") == "auto":
             loaded = [s for s in (slots or []) if s["loaded"]]
             chosen = next((s for s in loaded if s["slot"] == recipe.get("slot")), None) if recipe.get("slot") else \
                 (loaded[0] if loaded else None)
@@ -267,6 +298,25 @@ class Jobs:
         self._set(job, "Laminado", summary)
         self.send(job)
 
+    def plan_multicolour(self, job, project: list, slots: list):
+        """A 3MF painted with several filaments: each one goes to the free ACE slot of its material with the closest
+        colour, and is sliced with the filament preset for that material in the project's colour."""
+        recipe = job["_recipe"]
+        ace = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in slots]
+        if not any(s.loaded for s in ace):
+            raise ValueError("Este 3MF tiene varios colores y el ACE no tiene ranuras cargadas")
+        paint = [{"paint_index": i, "paint_color": ac.rgb_from_hex(f["colour"]), "material_type": f["type"]}
+                 for i, f in enumerate(project)]
+        mapping = ac.auto_slot_mapping(paint, ace)
+        catalog = slicing.kobra4_catalog(self.cfg["profiles_dir"])
+        recipe["filaments"] = [(slicing.pick_filament(catalog, recipe["printer"], m["material_type"]), f["colour"])
+                               for m, f in zip(mapping, project)]
+        recipe["filament"] = recipe["filaments"][0][0]
+        job["_mapping"] = mapping
+        with self.lock:
+            job["recipe"] = (recipe_label(recipe).split(" · ")[0] + " · " + recipe["process"].split(" @")[0] +
+                             f" · {len(project)} colores → ranuras " + ", ".join(str(m["ams_index"] + 1) for m in mapping))
+
     def send(self, job):
         cfg, recipe = self.cfg, job["_recipe"]
         printing = job["action"] == "print"
@@ -277,7 +327,9 @@ class Jobs:
             check_printer_free(status)
             printer = status
             slots = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in status["slots"]]
-            if job.get("_paint") and slots:
+            if job.get("_mapping"):
+                mapping = job["_mapping"]
+            elif job.get("_paint") and slots:
                 slot = recipe.get("slot")
                 mapping = ac.auto_slot_mapping(job["_paint"], slots, prefer_slot=int(slot) - 1 if slot else None,
                                                prefer_colour=ac.rgb_from_hex(recipe["color"]) if recipe.get("color") else None)
@@ -407,11 +459,13 @@ button.sec{background:#e5e7eb;color:#111}button.ok{background:#15803d}button.bad
 .dot{width:26px;height:26px;border-radius:50%;margin:0 auto 3px;border:1px solid #0003}
 .st{font-size:.9em;color:#555}.err{color:#b91c1c}.okc{color:#15803d}
 details summary{cursor:pointer;font-weight:600;margin-top:10px}
+.bar{height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:#2563eb}
 .job{border-top:1px solid #eee;padding:9px 0}.job b{display:block;word-break:break-all}
 .job .btns button{padding:9px;min-width:0}
 </style></head><body>
 <h1>🖨️ Kobra 4</h1>
-<div class="card"><div id="pst" class="st">Consultando impresora…</div><div class="slots" id="slots"></div></div>
+<div class="card"><div id="pst" class="st">Consultando impresora…</div><div id="pjob"></div><div class="slots" id="slots"></div></div>
+<div class="card" id="shared" style="display:none"></div>
 <div class="card">
 <label>Modelo (STL, 3MF, OBJ, STEP)</label><input type="file" id="file" accept=".stl,.3mf,.obj,.step,.stp">
 <label>…o enlace directo al archivo</label><input type="url" id="url" placeholder="https://…/modelo.stl">
@@ -454,21 +508,33 @@ $('recipe').onchange=()=>{const r=RECIPES[$('recipe').value];if(!r)return;
 function drawSlots(){$('slots').innerHTML=[`<div class="slot ${slot=='auto'?'sel':''}" data-s="auto"><div class="dot" style="background:conic-gradient(red,orange,yellow,lime,cyan,blue,magenta,red)"></div>Auto</div>`]
  .concat(slotsData.map(s=>`<div class="slot ${s.loaded?'':'empty'} ${slot==s.slot?'sel':''}" data-s="${s.slot}"><div class="dot" style="background:${s.loaded?esc(s.color):'#eee'}"></div>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</div>`)).join('');
  document.querySelectorAll('.slot').forEach(el=>el.onclick=()=>{const v=el.dataset.s;const s=slotsData.find(x=>x.slot==v);if(s&&!s.loaded)return;slot=v;drawSlots()})}
+const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
 async function loadPrinter(){try{const r=await fetch('/api/printer');const p=await r.json();
  if(!r.ok)throw new Error(p.error);slotsData=p.slots;
- $('pst').innerHTML=`<b>${esc(p.name)}</b> · `+(p.online?(p.busy?'<span class=err>imprimiendo</span>':'<span class=okc>libre</span>'):'<span class=err>desconectada</span>')+(p.slots.length?' · elige ranura del ACE:':'');
+ const t=(p.nozzle>=0?` · 🔥 ${p.nozzle}° / ${p.bed}°`:'');
+ $('pst').innerHTML=`<b>${esc(p.name)}</b> · `+(p.online?(p.busy?'<span class=err>ocupada</span>':'<span class=okc>libre</span>'):'<span class=err>desconectada</span>')+t;
+ const j=p.job;$('pjob').innerHTML=j?`<div class=st style="margin-top:8px"><b>${esc(j.name)}</b> — ${esc(j.state)}</div>`+
+  (j.progress>=0?`<div class=bar><i style="width:${j.progress}%"></i></div>`:'')+
+  `<div class=st>${j.progress>=0?j.progress+' %':''}${j.remain_minutes>=0?' · quedan '+hm(j.remain_minutes):''}${j.layer>=0?' · capa '+j.layer+'/'+j.total_layers:''}</div>`+
+  `<div class=btns>${j.paused?'<button class=ok onclick="ctl(\'resume\')">Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">Pausar</button>'}<button class=bad onclick="ctl(\'stop\')">Detener</button></div>`:'';
  drawSlots()}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
+ const r=await fetch('/api/printer/'+a,{method:'POST'});if(!r.ok)alert((await r.json()).error);setTimeout(loadPrinter,1500)}
+const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
+if(pending){$('shared').style.display='';$('shared').innerHTML='📎 Archivo compartido: <b>'+esc(qs.get('name')||'')+'</b><br><span class=st>Elige las opciones y pulsa un botón.</span>'}
+if(qs.get('url'))$('url').value=qs.get('url');
 async function send(action){const f=$('file').files[0],url=$('url').value.trim();
- if(!f&&!url){$('msg').textContent='Elige un archivo o pega un enlace';return}
+ if(!f&&!url&&!pending){$('msg').textContent='Elige un archivo o pega un enlace';return}
  const o={recipe:$('recipe').value,printer:$('printer').value,process:$('process').value,filament:$('filament').value,slot:slot,
   supports:$('supports').value,brim:$('brim').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked};
  if(action=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=true);$('msg').textContent='Enviando…';
  const h={'X-Options':encodeURIComponent(JSON.stringify(o)),'X-Action':action};let r;
- try{if(f){h['X-Filename']=encodeURIComponent(f.name);r=await fetch('/api/upload',{method:'POST',headers:h,body:f})}
+ try{if(pending&&!f&&!url){h['X-Pending']=pending;r=await fetch('/api/upload',{method:'POST',headers:h})}
+  else if(f){h['X-Filename']=encodeURIComponent(f.name);r=await fetch('/api/upload',{method:'POST',headers:h,body:f})}
   else{h['X-Url']=encodeURIComponent(url);r=await fetch('/api/upload',{method:'POST',headers:h})}
   const t=await r.json();$('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
-  if(r.ok){$('file').value='';$('url').value=''}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
+  if(r.ok){$('file').value='';$('url').value='';if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);loadJobs()}
 $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
@@ -477,12 +543,53 @@ async function loadJobs(){try{const j=await (await fetch('/api/jobs')).json();
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b><span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
 const RECIPES=__RECIPES__;
+if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 loadCat();loadPrinter();loadJobs();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);
 </script></body></html>"""
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
             "background_color": "#f4f4f6", "theme_color": "#2563eb",
-            "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}
+            "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+            # Android lists the installed app in "Share" (needs HTTPS, e.g. through Tailscale)
+            "share_target": {"action": "/share", "method": "POST", "enctype": "multipart/form-data",
+                             "params": {"title": "title", "text": "text", "url": "url",
+                                        "files": [{"name": "file", "accept": [
+                                            ".stl", ".3mf", ".obj", ".step", ".stp", "model/stl", "model/3mf",
+                                            "application/sla", "application/vnd.ms-pki.stl",
+                                            "application/octet-stream"]}]}}}
+SERVICE_WORKER = "self.addEventListener('fetch', () => {});"
+LOGIN_PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Kobra 4</title><link rel="manifest" href="/manifest.json">
+<style>body{font-family:system-ui,sans-serif;background:#f4f4f6;display:flex;justify-content:center;padding-top:15vh;margin:0}
+form{background:#fff;padding:24px;border-radius:14px;box-shadow:0 1px 3px #0002;width:300px}
+input,button{width:100%;font-size:1.1em;padding:12px;margin-top:10px;border-radius:10px;box-sizing:border-box}
+input{border:1px solid #ccc}button{border:0;background:#2563eb;color:#fff;font-weight:600}.e{color:#b91c1c}</style></head>
+<body><form method="post" action="/login"><b>🖨️ Kobra 4</b><input type="hidden" name="next" value="__NEXT__">
+<input type="password" name="password" placeholder="Contraseña" autofocus>__ERR__<button>Entrar</button></form></body></html>"""
+COOKIE = "k4auth"
+
+
+def auth_cookie_value(password: str) -> str:
+    return hmac.new(password.encode(), b"kobra4-server", "sha256").hexdigest()
+
+
+def parse_multipart(content_type: str, body: bytes) -> dict:
+    """name -> (filename, bytes) or text, for the share target's form."""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+    msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body)
+    out = {}
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if not name:
+            continue
+        filename = part.get_filename()
+        data = part.get_payload(decode=True) or b""
+        if filename:
+            out.setdefault(name, (filename, data))
+        else:
+            out[name] = data.decode("utf-8", "replace")
+    return out
 ICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="12" '
         'fill="#2563eb"/><rect x="18" y="18" width="28" height="12" fill="#fff"/><rect x="14" y="34" width="36" '
         'height="14" fill="#fff"/></svg>')
@@ -494,14 +601,20 @@ def escape_job(job: dict) -> dict:
 
 def make_handler(cfg: dict, jobs: Jobs):
     password = cfg["web"].get("password", "")
+    shared: dict = {}  # token -> path of a file shared from the phone, until the page sends it
+    lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def _authorized(self) -> bool:
+        def _has_auth(self) -> bool:
             if not password:
                 return True
+            for item in self.headers.get("Cookie", "").split(";"):
+                key, _, value = item.strip().partition("=")
+                if key == COOKIE and hmac.compare_digest(value.encode(), auth_cookie_value(password).encode()):
+                    return True
             header = self.headers.get("Authorization", "")
             if header.startswith("Basic "):
                 try:
@@ -510,10 +623,36 @@ def make_handler(cfg: dict, jobs: Jobs):
                     given = ""
                 if hmac.compare_digest(given.encode(), password.encode()):
                     return True
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Kobra 4"')
-            self.end_headers()
             return False
+
+        def _authorized(self) -> bool:
+            if self._has_auth():
+                return True
+            if self.path.startswith("/api/"):
+                self._json(401, {"error": "Vuelve a abrir la página y entra con la contraseña"})
+            else:
+                self._login_page(self.path)
+            return False
+
+        def _login_page(self, next_path: str, error: str = ""):
+            next_path = next_path if next_path.startswith("/") and not next_path.startswith("//") else "/"
+            self._send(401 if error else 200, LOGIN_PAGE.replace("__NEXT__", html.escape(next_path))
+                       .replace("__ERR__", f'<div class="e">{html.escape(error)}</div>' if error else ""),
+                       "text/html; charset=utf-8")
+
+        def _redirect(self, location: str, cookie: str = ""):
+            self.send_response(303)
+            self.send_header("Location", location)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _read_body(self, limit: int) -> bytes:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= limit:
+                raise ValueError("Demasiado grande")
+            return self.rfile.read(length)
 
         def _send(self, status, body, ctype="application/json; charset=utf-8"):
             data = body.encode("utf-8") if isinstance(body, str) else body
@@ -532,6 +671,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                 return self._send(200, json.dumps(MANIFEST), "application/manifest+json")
             if self.path == "/icon.svg":
                 return self._send(200, ICON, "image/svg+xml")
+            if self.path == "/sw.js":
+                return self._send(200, SERVICE_WORKER, "text/javascript")
             if not self._authorized():
                 return
             try:
@@ -543,7 +684,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                     self._json(200, slicing.kobra4_catalog(cfg["profiles_dir"]))
                 elif self.path == "/api/printer":
                     self._json(200, jobs.printer_status())
-                elif self.path in ("/", "/index.html"):
+                elif self.path in ("/", "/index.html") or self.path.startswith("/?"):
                     options = "".join(f'<option>{html.escape(r["name"])}</option>' for r in cfg["recipes"])
                     recipes = json.dumps({r["name"]: r for r in cfg["recipes"]}, ensure_ascii=False).replace("</", "<\\/")
                     page = (PAGE.replace("__OPTIONS__", options).replace("__RECIPES__", recipes)
@@ -555,10 +696,22 @@ def make_handler(cfg: dict, jobs: Jobs):
                 self._json(502, {"error": str(e)})
 
         def do_POST(self):
+            if self.path == "/login":
+                form = urllib.parse.parse_qs(self._read_body(10000).decode("utf-8", "replace"))
+                given = (form.get("password") or [""])[0]
+                next_path = (form.get("next") or ["/"])[0]
+                if password and not hmac.compare_digest(given.encode(), password.encode()):
+                    return self._login_page(next_path, "Contraseña incorrecta")
+                return self._redirect(next_path if next_path.startswith("/") and not next_path.startswith("//") else "/",
+                                      f"{COOKIE}={auth_cookie_value(password)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax")
             if not self._authorized():
                 return
             try:
+                if self.path == "/share":
+                    return self._share()
                 parts = self.path.strip("/").split("/")
+                if len(parts) == 3 and parts[:2] == ["api", "printer"]:
+                    return self._json(200, jobs.control(parts[2]))
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     job = jobs.act(urllib.parse.unquote(parts[2]), parts[3])
                     return self._json(200, escape_job(job))
@@ -576,7 +729,13 @@ def make_handler(cfg: dict, jobs: Jobs):
                 inbox = os.path.join(cfg["work_dir"], "entrada")
                 os.makedirs(inbox, exist_ok=True)
                 url = urllib.parse.unquote(self.headers.get("X-Url", ""))
-                if url:
+                pending = self.headers.get("X-Pending", "")
+                if pending:
+                    with lock:
+                        name = shared.pop(pending, "")
+                    if not name or not os.path.isfile(name):
+                        raise ValueError("El archivo compartido ya no está; compártelo otra vez")
+                elif url:
                     name = download(url, inbox)
                 else:
                     name = os.path.basename(urllib.parse.unquote(self.headers.get("X-Filename", "modelo.stl")))
@@ -600,6 +759,27 @@ def make_handler(cfg: dict, jobs: Jobs):
                 self._json(200, escape_job(job))
             except Exception as e:
                 self._json(400, {"error": str(e)})
+
+        def _share(self):
+            """Android's "Share" with the installed page: keep the file and open the page to choose the options."""
+            form = parse_multipart(self.headers.get("Content-Type", ""), self._read_body(MAX_UPLOAD))
+            item = form.get("file")
+            if isinstance(item, tuple) and item[1]:
+                filename = os.path.basename(item[0]) or "modelo.stl"
+                if not filename.lower().endswith(MODEL_EXTENSIONS):
+                    filename += ".stl" if item[1][:5].lower() == b"solid" or len(item[1]) > 84 else ""
+                folder = os.path.join(cfg["work_dir"], "entrada", f"{time.time():.3f}")
+                os.makedirs(folder)
+                path = os.path.join(folder, filename)
+                with open(path, "wb") as f:
+                    f.write(item[1])
+                token = secrets.token_urlsafe(12)
+                with lock:
+                    shared[token] = path
+                return self._redirect("/?" + urllib.parse.urlencode({"pending": token, "name": filename}))
+            text = " ".join(str(form.get(k) or "") for k in ("url", "text"))
+            link = next((w for w in text.split() if w.startswith(("http://", "https://"))), "")
+            return self._redirect("/?" + urllib.parse.urlencode({"url": link}) if link else "/")
 
     return Handler
 

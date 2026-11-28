@@ -122,6 +122,38 @@ class PhoneChoices(unittest.TestCase):
         self.assertTrue(r["auto_leveling"])
 
 
+class Progress(unittest.TestCase):
+    def test_latest_job_and_order(self):
+        projects = [{"id": 1, "printer_id": 7, "print_status": 2},
+                    {"id": 900, "printer_id": 42, "gcode_name": "a.gcode", "print_status": 1, "pause": 1, "progress": 37,
+                     "remain_time": 83, "settings": json.dumps({"curr_layer": 40, "total_layers": 120})}]
+        job = ac.latest_job(projects, "42")
+        self.assertEqual((job["id"], job["paused"], job["progress"], job["layer"], job["total_layers"]),
+                         ("900", True, 37, 40, 120))
+        self.assertIsNone(ac.latest_job(projects, "5"))
+        self.assertEqual(ac.job_order("42", "900", "stop"), {"order_id": 4, "printer_id": 42, "project_id": 900,
+                                                            "data": None, "ams_info": None, "settings": None})
+
+    def test_project_filaments(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.3mf")
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("Metadata/project_settings.config",
+                           json.dumps({"filament_colour": ["#FFFFFF", "#C80000"], "filament_type": ["PLA", "PETG"]}))
+            self.assertEqual(slicing.project_filaments(path), [{"type": "PLA", "colour": "#FFFFFF"},
+                                                               {"type": "PETG", "colour": "#C80000"}])
+            self.assertEqual(slicing.project_filaments(os.path.join(d, "x.stl")), [])
+
+    def test_share_form(self):
+        import k4server
+        body = (b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.stl\"\r\n\r\nsolid x\r\n"
+                b"--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nhola\r\n--B--\r\n")
+        form = k4server.parse_multipart("multipart/form-data; boundary=B", body)
+        self.assertEqual(form["file"], ("a.stl", b"solid x"))
+        self.assertEqual(form["text"], "hola")
+
+
 class AutoDetect(unittest.TestCase):
     def test_token_prefers_kobra4_preset(self):
         import autodetect as ad

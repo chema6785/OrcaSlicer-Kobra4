@@ -76,10 +76,13 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
             if key in recipe:
                 process[key] = recipe[key]
         process = write_flat(process, work, "process.json")
-        filament = flatten_preset(recipe["filament"], index)
-        if recipe.get("color"):
-            filament["filament_colour"] = [recipe["color"]]
-        filament = write_flat(filament, work, "filament.json")
+        filaments = []
+        for i, (name, colour) in enumerate(recipe.get("filaments") or [(recipe["filament"], recipe.get("color"))]):
+            preset = flatten_preset(name, index)
+            if colour:
+                preset["filament_colour"] = [colour]
+            filaments.append(write_flat(preset, work, f"filament{i}.json"))
+        filament = ";".join(filaments)
 
         cmd = [orca_exe, "--slice", "0", "--arrange", "1", "--orient", "1" if recipe.get("orient") else "0",
                "--load-settings", f"{machine};{process}", "--load-filaments", filament,
@@ -164,6 +167,25 @@ def pick_filament(catalog: dict, printer: str, material: str) -> str:
     if not same:
         raise SliceError(f"No hay ningún perfil de filamento {material} para {printer}")
     return same[0]
+
+
+def project_filaments(model: str) -> list:
+    """The filaments (type and colour) of an OrcaSlicer or Bambu Studio 3MF project, from its project settings.
+    Empty for other files, or when the project has none."""
+    if not model.lower().endswith(".3mf"):
+        return []
+    import zipfile
+    try:
+        with zipfile.ZipFile(model) as z:
+            with z.open("Metadata/project_settings.config") as f:
+                settings = json.load(f)
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return []
+    colours = settings.get("filament_colour") or []
+    types = settings.get("filament_type") or []
+    if not isinstance(colours, list) or not isinstance(types, list):
+        return []
+    return [{"type": str(types[i] if i < len(types) else "PLA"), "colour": str(c)} for i, c in enumerate(colours)]
 
 
 def gcode_estimates(lines) -> dict:

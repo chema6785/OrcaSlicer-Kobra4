@@ -50,8 +50,8 @@ Lo que sigue es para usarlo sin el programa, desde la línea de comandos.
    python k4server.py
    ```
 
-   y abre en el móvil `http://IP-del-PC:8765` (la IP sale con `ipconfig`). El navegador pedirá usuario (cualquiera)
-   y la contraseña de `web.password`. Añádela a la pantalla de inicio para tenerla como una app.
+   y abre en el móvil `http://IP-del-PC:8765` (la IP sale con `ipconfig`). La página
+   pide la contraseña de `web.password` la primera vez. Añádela a la pantalla de inicio para tenerla como una app.
 
 ## Uso
 
@@ -62,6 +62,18 @@ escala y el timelapse. Los atajos rellenan todo de una vez con una receta.
 
 - **Laminar y ver:** lamina y te enseña el tiempo y los gramos; luego eliges *Imprimir*, *A la nube* o *Descartar*.
 - **Imprimir ya** y **Solo subir a la nube** hacen todo de una vez.
+
+Con una impresión en marcha, la página muestra el progreso, el tiempo que queda, la capa y las temperaturas, con
+botones para **pausar, reanudar y detener**.
+
+**3MF multicolor:** si el 3MF es un proyecto de OrcaSlicer o Bambu Studio con varios filamentos pintados, cada color
+va a la ranura del ACE con el mismo material y el color más parecido, sin elegir nada.
+
+**Desde fuera de casa y desde "Compartir" de Android:** con [Tailscale](https://tailscale.com) instalado en el PC y en
+el móvil, marca en el programa "Acceso desde fuera de casa". La página queda en una dirección `https://…ts.net` que
+funciona en cualquier sitio (la primera vez puede pedir activar "HTTPS Certificates" en la consola de Tailscale). Abre
+esa dirección en Chrome del móvil y "Añadir a pantalla de inicio": desde entonces, al compartir un STL o 3MF desde
+Drive, el navegador o Descargas, aparece **Kobra 4** en la lista y el archivo llega directo a la página.
 
 La página recuerda tus últimas elecciones. Desde el menú del navegador, "Añadir a pantalla de inicio" la deja como
 una app.

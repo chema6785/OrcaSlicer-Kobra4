@@ -130,7 +130,14 @@ class App:
         ttk.Label(row, text="Contraseña:").pack(side="left")
         self.pw_var = tk.StringVar(value=self.cfg["web"]["password"])
         ttk.Entry(row, textvariable=self.pw_var, width=16).pack(side="left", padx=4)
-        ttk.Label(left, text="(el usuario puede ser cualquiera)", foreground="#666").pack(anchor="w")
+        ttk.Label(left, text="(la pide la página del móvil la primera vez)", foreground="#666").pack(anchor="w")
+        self.ts_var = tk.BooleanVar(value=bool(self.cfg.get("tailscale")))
+        ttk.Checkbutton(left, text="Acceso desde fuera de casa (Tailscale, HTTPS)", variable=self.ts_var,
+                        command=self.toggle_tailscale).pack(anchor="w", pady=(6, 0))
+        self.ts_lbl = tk.Label(left, text="", fg=ACCENT, cursor="hand2")
+        self.ts_lbl.pack(anchor="w")
+        self.ts_lbl.bind("<Button-1>", lambda e: self.ts_url and webbrowser.open(self.ts_url))
+        self.ts_url = ""
         ttk.Button(left, text="Copiar enlace", command=self.copy_url).pack(anchor="w", pady=4)
         self.qr_lbl = ttk.Label(phone)
         self.qr_lbl.pack(side="right", padx=6, pady=4)
@@ -181,8 +188,12 @@ class App:
     def url(self) -> str:
         return f"http://{ad.local_ip()}:{self.cfg['web']['port']}"
 
+    def phone_url(self) -> str:
+        """The address for the QR code: the Tailscale one when on, since it works at home and away."""
+        return self.ts_url or self.url()
+
     def refresh_url(self):
-        url = self.url()
+        url = self.phone_url()
         self.url_lbl.configure(text=url)
         if qrcode:
             qr = qrcode.make(url, box_size=4, border=2)
@@ -272,7 +283,32 @@ class App:
 
     def copy_url(self):
         self.root.clipboard_clear()
-        self.root.clipboard_append(self.url())
+        self.root.clipboard_append(self.phone_url())
+
+    def toggle_tailscale(self):
+        self.cfg["tailscale"] = self.ts_var.get()
+        save_settings(self.cfg)
+        if self.server or not self.ts_var.get():
+            self.apply_tailscale()
+
+    def apply_tailscale(self):
+        port, enable = int(self.cfg["web"]["port"]), self.ts_var.get()
+        k4server.log("Configurando Tailscale…" if enable else "Desactivando Tailscale…")
+
+        def work():
+            url, message = ad.tailscale_serve(port, enable)
+            k4server.log(message)
+
+            def done():
+                self.ts_url = url
+                self.ts_lbl.configure(text=url)
+                if enable and not url:
+                    self.ts_var.set(False)
+                    self.cfg["tailscale"] = False
+                    save_settings(self.cfg)
+                self.refresh_url()
+            self.root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
 
     def toggle_autostart(self):
         try:
@@ -329,6 +365,8 @@ class App:
             k4server.log(f"Vigilando {cfg['watch']['folder']}")
         self.refresh_url()
         k4server.log(f"Servidor en marcha: {self.url()}")
+        if self.ts_var.get():
+            self.apply_tailscale()
         self.status.configure(text="● Funcionando", fg="#15803d")
         self.toggle_btn.configure(text="Detener")
 

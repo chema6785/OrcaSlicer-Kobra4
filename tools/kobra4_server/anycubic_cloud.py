@@ -180,6 +180,44 @@ def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: b
             "ams_info": ams_info, "settings": None}
 
 
+JOB_ACTIVE = {1: "imprimiendo", 4: "descargando", 5: "comprobando", 6: "precalentando"}
+JOB_ORDERS = {"pause": 2, "resume": 3, "stop": 4}
+
+
+def latest_job(projects, printer_id: str):
+    """The printer's newest job in /work/project/getProjects (newest first). Port of AnycubicCloud::latest_job."""
+    for project in projects if isinstance(projects, list) else []:
+        if not isinstance(project, dict) or str(project.get("printer_id")) != str(printer_id):
+            continue
+        job = {"id": str(project.get("id") or ""), "name": str(project.get("gcode_name") or ""),
+               "status": _int(project.get("print_status")), "paused": _int(project.get("pause")) != 0,
+               "progress": _int(project.get("progress"), -1), "remain_minutes": _int(project.get("remain_time"), -1),
+               "layer": -1, "total_layers": -1}
+        settings = project.get("settings")
+        if isinstance(settings, str):
+            try:
+                settings = json.loads(settings)
+            except ValueError:
+                settings = None
+        if isinstance(settings, dict):
+            job["layer"] = _int(settings.get("curr_layer"), -1)
+            job["total_layers"] = _int(settings.get("total_layers"), -1)
+        return job
+    return None
+
+
+def temperatures(printer_info):
+    parameter = printer_info.get("parameter") if isinstance(printer_info, dict) else None
+    if not isinstance(parameter, dict):
+        return None, None
+    return _int(parameter.get("curr_nozzle_temp"), -1), _int(parameter.get("curr_hotbed_temp"), -1)
+
+
+def job_order(printer_id: str, project_id: str, action: str) -> dict:
+    return {"order_id": JOB_ORDERS[action], "printer_id": id_value(printer_id), "project_id": id_value(project_id),
+            "data": None, "ams_info": None, "settings": None}
+
+
 def file_not_ready(error: str) -> bool:
     return error in ("No slicer found", "No file found")
 
@@ -390,6 +428,9 @@ class Client:
                           {"id": id_value(lock_id), "is_delete_cos": 0 if registered else 1})
             except CloudError:
                 pass
+
+    def list_projects(self):
+        return self.call("GET", "/work/project/getProjects?page=1&limit=10")
 
     def send_order(self, order: dict):
         return self.call("POST", "/work/operation/sendOrder", order)

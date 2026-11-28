@@ -139,3 +139,55 @@ def set_autostart(enabled: bool):
                 winreg.DeleteValue(key, APP_NAME)
             except OSError:
                 pass
+
+
+# ---- Access from outside home: Tailscale ----
+
+def find_tailscale() -> str:
+    import shutil
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        path = os.path.join(os.environ.get(env, ""), "Tailscale", "tailscale.exe")
+        if os.environ.get(env) and os.path.isfile(path):
+            return path
+    return ""
+
+
+def _run(args, timeout=30):
+    import subprocess
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, creationflags=flags)
+
+
+def tailscale_url(exe: str) -> str:
+    """https://<this computer>.<tailnet>.ts.net, or "" when Tailscale is not connected."""
+    try:
+        status = json.loads(_run([exe, "status", "--json"]).stdout or "{}")
+    except (OSError, ValueError, Exception):
+        return ""
+    name = str((status.get("Self") or {}).get("DNSName") or "").rstrip(".")
+    return f"https://{name}" if name and status.get("BackendState") == "Running" else ""
+
+
+def tailscale_serve(port: int, enable: bool):
+    """Publishes the page on the tailnet over HTTPS (tailscale serve). Returns (url or "", message)."""
+    exe = find_tailscale()
+    if not exe:
+        return "", "Tailscale no está instalado: descárgalo de tailscale.com e inicia sesión en el PC y en el móvil."
+    try:
+        if not enable:
+            _run([exe, "serve", "--https=443", "off"])
+            return "", "Acceso por Tailscale desactivado"
+        url = tailscale_url(exe)
+        if not url:
+            return "", "Tailscale no está conectado en este PC: ábrelo e inicia sesión."
+        run = _run([exe, "serve", "--bg", "--https=443", f"http://127.0.0.1:{port}"], timeout=60)
+        if run.returncode != 0:
+            out = (run.stdout + run.stderr).strip()
+            return "", ("Tailscale no pudo publicar la página. Si dice que HTTPS no está activado, actívalo en "
+                        "login.tailscale.com/admin/dns («HTTPS Certificates») y vuelve a probar.\n" + out[-400:])
+        return url, f"Accesible desde fuera de casa en {url}"
+    except Exception as e:
+        return "", f"Tailscale falló: {e}"
