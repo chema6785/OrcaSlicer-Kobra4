@@ -3,6 +3,7 @@
   "anycubic_token": "PEGA_AQUI_TU_TOKEN",
   "printer": "",
   "ntfy_topic": "",
+  "auto_leveling": false,
   "web": {
     "port": 8765,
     "password": "cambia-esta-contraseña"

@@ -62,6 +62,8 @@ class CloudHelpers(unittest.TestCase):
         self.assertEqual(o["data"]["task_settings"]["camera_timelapse"], 1)
         self.assertTrue(o["ams_info"]["use_ams"])
         self.assertIsNone(ac.start_print_order("123", 9, [])["ams_info"])
+        self.assertEqual(o["data"]["task_settings"]["auto_leveling"], 0)
+        self.assertEqual(ac.start_print_order("1", 2, [], auto_leveling=True)["data"]["task_settings"]["auto_leveling"], 1)
 
     def test_statistics_block(self):
         gcode = ["; estimated printing time (normal mode) = 1h 2m 3s\n", "; total layers count = 50\n",

@@ -158,11 +158,13 @@ def rgb_from_hex(colour: str) -> list:
         return [0, 0, 0]
 
 
-def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: bool = False) -> dict:
+def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: bool = False,
+                      auto_leveling: bool = False) -> dict:
     """mapping: list of dicts with paint_index, ams_index, material_type, paint_color, ams_color."""
     data = {
         "filetype": 0, "file_key": "", "file_name": "",
-        "task_settings": {"ai_detect": 0, "camera_timelapse": 1 if timelapse else 0},
+        "task_settings": {"ai_detect": 0, "camera_timelapse": 1 if timelapse else 0,
+                          "auto_leveling": 1 if auto_leveling else 0},
         "file_id": file_id, "hollow_param": None,
         "is_delete_file": 1,  # temporary cloud file, removed by the printer once printed
         "matrix": "", "project_type": 1, "punching_param": None, "slice_param": None, "slice_size": None,
@@ -392,8 +394,9 @@ class Client:
     def send_order(self, order: dict):
         return self.call("POST", "/work/operation/sendOrder", order)
 
-    def start_print(self, printer_id: str, file_id: int, mapping: list, timelapse: bool = False):
-        order = start_print_order(printer_id, file_id, mapping, timelapse)
+    def start_print(self, printer_id: str, file_id: int, mapping: list, timelapse: bool = False,
+                    auto_leveling: bool = False):
+        order = start_print_order(printer_id, file_id, mapping, timelapse, auto_leveling)
         for attempt in range(1, FILE_READ_ATTEMPTS + 1):
             try:
                 return self.send_order(order)

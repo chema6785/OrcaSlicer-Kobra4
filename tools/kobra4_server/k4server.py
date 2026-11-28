@@ -145,7 +145,8 @@ class Jobs:
 
         if job["print"]:
             self._set(job, "Enviando a la impresora")
-            self.cloud.start_print(printer.id, file_id, mapping, timelapse=bool(recipe.get("timelapse")))
+            self.cloud.start_print(printer.id, file_id, mapping, timelapse=bool(recipe.get("timelapse")),
+                                   auto_leveling=bool(recipe.get("auto_leveling", cfg.get("auto_leveling"))))
             slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
             self._set(job, "Imprimiendo", f"En {printer.name} ({slots_text})")
             notify(cfg, f"🖨️ {job['file']} imprimiéndose en {printer.name} ({slots_text})")

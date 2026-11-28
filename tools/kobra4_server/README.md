@@ -72,6 +72,7 @@ Cada receta indica los perfiles por su nombre en el fork (o la ruta a un `.json`
 | `sparse_infill_density`, `enable_support`, `support_type`, `brim_type` | Cambios sobre el perfil de proceso |
 | `scale`, `orient` | Escala y orientación automática |
 | `timelapse` | `true` para grabar timelapse |
+| `auto_leveling` | `true` para que la impresora nivele la cama antes de imprimir (también se puede poner en la raíz de `config.json` para todas las recetas) |
 
 Sin `slot` ni `color`, cada filamento va a una ranura cargada con el mismo material. Si no hay ninguna, el trabajo
 falla y te dice qué ranuras hay cargadas.
