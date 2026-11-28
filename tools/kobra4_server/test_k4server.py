@@ -170,6 +170,39 @@ class Progress(unittest.TestCase):
         self.assertEqual(form["text"], "hola")
 
 
+class AllSettings(unittest.TestCase):
+    def test_schema_and_overrides(self):
+        schema = slicing.settings_schema()
+        self.assertGreater(len(schema["options"]), 300)
+        self.assertEqual(schema["options"]["wall_loops"]["kind"], "process")
+        self.assertEqual(schema["options"]["nozzle_temperature"]["kind"], "filament")
+        self.assertTrue(any(v == "aligned" for v, _ in schema["options"]["seam_position"]["enum"]))
+        process, filament = {"wall_loops": "2", "ironing_type": "no ironing"}, {"nozzle_temperature": ["220", "220"]}
+        changes = {"wall_loops": "5", "nozzle_temperature": "230", "ironing_type": "top", "unknown": "1"}
+        slicing.apply_overrides(process, changes, "process")
+        slicing.apply_overrides(filament, changes, "filament")
+        self.assertEqual(process, {"wall_loops": "5", "ironing_type": "top"})
+        self.assertEqual(filament, {"nozzle_temperature": ["230", "230"]})
+
+    def test_zip(self):
+        import zipfile
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            one, two = os.path.join(d, "one.zip"), os.path.join(d, "two.zip")
+            with zipfile.ZipFile(one, "w") as z:
+                z.writestr("dir/part.stl", "solid x")
+                z.writestr("readme.txt", "x")
+            with zipfile.ZipFile(two, "w") as z:
+                z.writestr("a.stl", "solid a")
+                z.writestr("b.3mf", "x")
+                z.writestr("__MACOSX/a.stl", "x")
+            self.assertEqual(os.path.basename(k4server.model_from(one)), "part.stl")
+            with self.assertRaises(k4server.NeedChoice) as ctx:
+                k4server.model_from(two)
+            self.assertEqual(ctx.exception.names, ["a.stl", "b.3mf"])
+            self.assertEqual(os.path.basename(k4server.model_from(two, "b.3mf")), "b.3mf")
+
+
 class AutoDetect(unittest.TestCase):
     def test_token_prefers_kobra4_preset(self):
         import autodetect as ad

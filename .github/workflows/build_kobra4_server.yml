@@ -10,6 +10,8 @@ on:
     paths:
       - 'tools/kobra4_server/**'
       - '.github/workflows/build_kobra4_server.yml'
+      - 'src/libslic3r/PrintConfig.cpp'
+      - 'src/slic3r/GUI/Tab.cpp'
   pull_request:
     paths:
       - 'tools/kobra4_server/**'
@@ -32,6 +34,9 @@ jobs:
             tools/kobra4_server
             resources/profiles/Anycubic
             resources/profiles/Anycubic.json
+            src/libslic3r/PrintConfig.cpp
+            src/slic3r/GUI/Tab.cpp
+            localization/i18n/es
 
       - uses: actions/setup-python@v5
         with:
@@ -39,6 +44,9 @@ jobs:
 
       - name: Install build tools
         run: python -m pip install pyinstaller pystray pillow qrcode
+
+      - name: Generate the settings list from the fork's sources
+        run: python gen_settings_schema.py
 
       - name: Run tests
         run: python test_k4server.py
@@ -48,7 +56,7 @@ jobs:
           python -c "from PIL import Image, ImageDraw; im = Image.new('RGBA', (256, 256), (0, 0, 0, 0)); d = ImageDraw.Draw(im); d.rounded_rectangle((16, 16, 240, 240), 48, fill='#2563eb'); d.rectangle((72, 72, 184, 120), fill='white'); d.rectangle((56, 136, 200, 192), fill='white'); im.save('icon.ico', sizes=[(16, 16), (32, 32), (48, 48), (256, 256)])"
 
       - name: Build Kobra4Server.exe
-        run: python -m PyInstaller --noconfirm --onefile --windowed --name Kobra4Server --icon icon.ico --hidden-import pystray._win32 --add-data "../../resources/profiles/Anycubic;profiles/Anycubic" k4gui.py
+        run: python -m PyInstaller --noconfirm --onefile --windowed --name Kobra4Server --icon icon.ico --hidden-import pystray._win32 --add-data "../../resources/profiles/Anycubic;profiles/Anycubic" --add-data "settings_schema.json;." k4gui.py
 
       - uses: actions/upload-artifact@v4
         with:

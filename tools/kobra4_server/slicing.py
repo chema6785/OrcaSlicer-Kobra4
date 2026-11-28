@@ -14,6 +14,83 @@ import subprocess
 import tempfile
 
 KINDS = ("machine", "process", "filament")
+MODEL_EXTENSIONS = (".stl", ".3mf", ".obj", ".step", ".stp")
+_SCHEMA = None
+
+
+def settings_schema() -> dict:
+    """OrcaSlicer's print and filament settings for the phone page (settings_schema.json, see gen_settings_schema.py)."""
+    global _SCHEMA
+    if _SCHEMA is None:
+        import sys
+        here = os.path.dirname(os.path.abspath(__file__))
+        for folder in (getattr(sys, "_MEIPASS", here), here):
+            try:
+                with open(os.path.join(folder, "settings_schema.json"), encoding="utf-8") as f:
+                    _SCHEMA = json.load(f)
+                break
+            except OSError:
+                continue
+        else:
+            _SCHEMA = {"pages": [], "options": {}}
+    return _SCHEMA
+
+
+def apply_overrides(preset: dict, overrides: dict, kind: str):
+    """Sets the phone's changed settings of one kind (process or filament) in a flattened preset, keeping the shape
+    OrcaSlicer's JSON uses: a list stays a list (one value per extruder or filament), anything else a string."""
+    options = settings_schema()["options"]
+    for key, value in (overrides or {}).items():
+        opt = options.get(key)
+        if not opt or opt["kind"] != kind:
+            continue
+        current = preset.get(key)
+        if isinstance(current, list):
+            preset[key] = [str(value)] * max(1, len(current))
+        elif current is None and opt["type"].endswith("s") and opt["type"] != "coPoints":
+            preset[key] = [str(value)]
+        else:
+            preset[key] = str(value)
+
+
+def preset_values(vendor_dir: str, names: dict) -> dict:
+    """The current value of every phone setting for the chosen process and filament presets, as text."""
+    index = index_presets(vendor_dir)
+    presets = {}
+    for kind, name in names.items():
+        try:
+            presets[kind] = flatten_preset(name, index)
+        except (SliceError, OSError, ValueError):
+            presets[kind] = {}
+    values = {}
+    for key, opt in settings_schema()["options"].items():
+        value = presets.get(opt["kind"], {}).get(key)
+        if isinstance(value, list):
+            value = value[0] if value else ""
+        if value is not None:
+            values[key] = str(value)
+    return values
+
+
+def models_in_zip(path: str) -> list:
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return [n for n in z.namelist() if n.lower().endswith(MODEL_EXTENSIONS) and not n.startswith("__MACOSX")
+                    and not os.path.basename(n).startswith(".")]
+    except (OSError, zipfile.BadZipFile):
+        raise SliceError("El ZIP está dañado o no es un ZIP")
+
+
+def extract_from_zip(path: str, member: str) -> str:
+    """Extracts one model next to the ZIP and returns its path."""
+    import zipfile
+    if member not in models_in_zip(path):
+        raise SliceError("Ese archivo no está en el ZIP")
+    target = os.path.join(os.path.dirname(path), os.path.basename(member))
+    with zipfile.ZipFile(path) as z, z.open(member) as src, open(target, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    return target
 
 
 class SliceError(Exception):
@@ -95,10 +172,12 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
         for key in ("sparse_infill_density", "enable_support", "support_type", "brim_type"):
             if key in recipe:
                 process[key] = recipe[key]
+        apply_overrides(process, recipe.get("overrides"), "process")
         process = write_flat(process, work, "process.json")
         filaments = []
         for i, (name, colour) in enumerate(recipe.get("filaments") or [(recipe["filament"], recipe.get("color"))]):
             preset = flatten_preset(name, index)
+            apply_overrides(preset, recipe.get("overrides"), "filament")
             if colour:
                 preset["filament_colour"] = [colour]
             filaments.append(write_flat(preset, work, f"filament{i}.json"))
