@@ -40,7 +40,19 @@ La configuración se guarda en `%APPDATA%\Kobra4Server`.
 **Impresora:** arriba ves si está libre, ocupada o desconectada, con las temperaturas. Con una impresión en marcha
 aparecen el modelo, el progreso, el tiempo que queda y la capa, con botones para **pausar, reanudar y detener**.
 
-**Ranuras del ACE:** se ven con su color y material. Toca la que quieras usar, o deja **Auto**.
+**Ranuras del ACE:** se ven con su color y material. Toca la que quieras usar, o deja **Auto**. Con **✏️ Editar
+ranuras** cambias el material y el color de una ranura, como en la pantalla de la impresora.
+
+**Secador del ACE:** debajo de las ranuras se ve la humedad y la temperatura de cada ACE. Elige el material (PLA 45 °C,
+TPU 50 °C, PETG 55 °C, ABS/ASA 60 °C) y las horas y pulsa **♨️ Secar**; mientras seca, verás el tiempo que queda y un
+botón para **parar**.
+
+**📷 Cámara:** abre el vídeo en directo de la impresora. Va por la nube de Anycubic, así que necesita internet, y el
+navegador solo lo permite por **HTTPS**: ábrela desde la dirección `https://….ts.net` de Tailscale (en la dirección
+`http://192.168…` de casa la página avisa de ello).
+
+**Historial de la impresora:** las últimas impresiones con su resultado (terminada o cancelada), la fecha y la
+duración.
 
 **Enviar un modelo:**
 - Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo.
@@ -112,7 +124,9 @@ Los modelos terminados pasan a `procesados/` o `fallidos/`.
 
 ## Avisos en el móvil (ntfy)
 
-Te llega una notificación cuando un modelo termina de laminar, empieza a imprimirse, se sube a la nube o falla.
+Te llega una notificación cuando un modelo termina de laminar, empieza a imprimirse, se sube a la nube o falla, y
+cuando **la impresión termina** o se cancela (lo comprueba cada minuto, también con impresiones lanzadas desde otro
+sitio).
 Funciona también fuera de casa, sin Tailscale.
 
 1. Instala la app **ntfy** desde Google Play (es gratis).

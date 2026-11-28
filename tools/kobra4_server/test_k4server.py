@@ -134,6 +134,22 @@ class Progress(unittest.TestCase):
         self.assertEqual(ac.job_order("42", "900", "stop"), {"order_id": 4, "printer_id": 42, "project_id": 900,
                                                             "data": None, "ams_info": None, "settings": None})
 
+    def test_ace_orders_and_camera(self):
+        info = {"multi_color_box": [{"id": 0, "temp": 31, "humidity": 38,
+                                     "drying_status": {"status": 1, "target_temp": 45, "duration": 240, "remain_time": 95}}]}
+        unit = ac.parse_ace_units(info)[0]
+        self.assertEqual((unit["humidity"], unit["drying"], unit["dry_temp"], unit["dry_remain"]), (38, True, 45, 95))
+        self.assertEqual(ac.ace_drying_order("42", 0, 55, 240)["data"]["multi_color_box"][0]["drying_status"],
+                         {"duration": 240, "remain_time": None, "status": 1, "target_temp": 55})
+        self.assertEqual(ac.ace_slot_order("42", 0, 2, "PETG", [255, 136, 0])["data"]["multi_color_box"][0]["slots"],
+                         [{"index": 2, "type": "PETG", "color": [255, 136, 0]}])
+        self.assertEqual(ac.camera_open_order("42"), {"order_id": 1001, "printer_id": 42, "shengwang_rtc_support": True})
+        agora = {"appid": "a", "channel": "c", "rtc_token": "t", "client_uid": 1, "encryption_mode": "m",
+                 "encryption_key": "k", "encryption_kdf_salt": "s"}
+        self.assertEqual(ac.camera_session({"shengwang": agora}), agora)
+        self.assertIsNone(ac.camera_session({"shengwang": dict(agora, rtc_token=None)}))
+        self.assertEqual(ac.project_summary({"gcode_name": "a.gcode", "print_status": 2, "print_time": 42})["name"], "a")
+
     def test_project_filaments(self):
         import zipfile
         with tempfile.TemporaryDirectory() as d:
