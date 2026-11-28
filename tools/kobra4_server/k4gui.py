@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Kobra 4 Server: a window for the server mode, so nobody needs a command line.
+
+It finds OrcaSlicer and the Anycubic token by itself, starts and stops the server, shows the address and a QR code to
+open on the phone, checks the printer and its ACE slots, and can keep running next to the clock and start with Windows.
+Built into Kobra4Server.exe by .github/workflows/build_kobra4_server.yml.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import secrets
+import sys
+import threading
+import tkinter as tk
+import webbrowser
+from tkinter import filedialog, messagebox, ttk
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import anycubic_cloud as ac  # noqa: E402
+import autodetect as ad  # noqa: E402
+import k4server  # noqa: E402
+
+try:  # optional: QR code and tray icon (bundled in the .exe)
+    import qrcode
+    from PIL import Image, ImageDraw, ImageTk
+except ImportError:
+    qrcode = None
+try:
+    import pystray
+except ImportError:
+    pystray = None
+
+CONFIG_PATH = os.path.join(ad.config_dir(), "config.json")
+ACCENT = "#2563eb"
+
+
+def load_settings() -> dict:
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    cfg.setdefault("recipes", ad.DEFAULT_RECIPES)
+    cfg.setdefault("web", {})
+    cfg["web"].setdefault("port", 8765)
+    if not cfg["web"].get("password"):
+        cfg["web"]["password"] = f"{secrets.randbelow(10**6):06d}"
+    cfg.setdefault("watch", {"folder": "", "mode": "upload"})
+    cfg.setdefault("auto_leveling", False)
+    cfg.setdefault("start_on_open", True)
+    return cfg
+
+
+def save_settings(cfg: dict):
+    os.makedirs(ad.config_dir(), exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, CONFIG_PATH)
+
+
+def tray_image():
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((4, 4, 60, 60), 12, fill=ACCENT)
+    d.rectangle((18, 18, 46, 30), fill="white")
+    d.rectangle((14, 34, 50, 48), fill="white")
+    return img
+
+
+class App:
+    def __init__(self, root: tk.Tk, minimized: bool):
+        self.root = root
+        self.cfg = load_settings()
+        self.server = None
+        self.stop_watch = None
+        self.log_queue: queue.Queue = queue.Queue()
+        self.tray = None
+        self.qr_photo = None
+        k4server.LOG_HOOKS.append(self.log_queue.put)
+
+        root.title("Kobra 4 Server")
+        root.minsize(560, 640)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.build()
+        self.detect(initial=True)
+        self.root.after(200, self.drain_log)
+        if self.cfg.get("start_on_open") and self.cfg.get("anycubic_token") and self.cfg.get("orca_path"):
+            self.root.after(300, self.start)
+        if minimized and pystray:
+            self.root.after(500, self.hide_to_tray)
+
+    # ---- Layout ----
+
+    def build(self):
+        pad = {"padx": 10, "pady": 4}
+        top = ttk.Frame(self.root)
+        top.pack(fill="x", **pad)
+        self.status = tk.Label(top, text="● Detenido", fg="#b91c1c", font=("Segoe UI", 13, "bold"))
+        self.status.pack(side="left")
+        self.toggle_btn = ttk.Button(top, text="Iniciar", command=self.toggle)
+        self.toggle_btn.pack(side="right")
+        ttk.Button(top, text="Comprobar impresora", command=self.check).pack(side="right", padx=6)
+
+        conn = ttk.LabelFrame(self.root, text="Conexión")
+        conn.pack(fill="x", **pad)
+        self.token_lbl = ttk.Label(conn, text="")
+        self.token_lbl.grid(row=0, column=0, sticky="w", padx=6, pady=3)
+        ttk.Button(conn, text="Leer del fork", command=self.detect).grid(row=0, column=1, padx=3)
+        ttk.Button(conn, text="Pegar token…", command=self.paste_token).grid(row=0, column=2, padx=3)
+        self.orca_lbl = ttk.Label(conn, text="")
+        self.orca_lbl.grid(row=1, column=0, sticky="w", padx=6, pady=3)
+        ttk.Button(conn, text="Cambiar…", command=self.pick_orca).grid(row=1, column=1, padx=3)
+        conn.columnconfigure(0, weight=1)
+
+        phone = ttk.LabelFrame(self.root, text="Móvil")
+        phone.pack(fill="x", **pad)
+        left = ttk.Frame(phone)
+        left.pack(side="left", fill="both", expand=True, padx=6, pady=4)
+        ttk.Label(left, text="Abre en el móvil (mismo wifi):").pack(anchor="w")
+        self.url_lbl = tk.Label(left, text="", fg=ACCENT, cursor="hand2", font=("Segoe UI", 12, "underline"))
+        self.url_lbl.pack(anchor="w", pady=2)
+        self.url_lbl.bind("<Button-1>", lambda e: webbrowser.open(self.url()))
+        row = ttk.Frame(left)
+        row.pack(anchor="w", pady=2)
+        ttk.Label(row, text="Contraseña:").pack(side="left")
+        self.pw_var = tk.StringVar(value=self.cfg["web"]["password"])
+        ttk.Entry(row, textvariable=self.pw_var, width=16).pack(side="left", padx=4)
+        ttk.Label(left, text="(el usuario puede ser cualquiera)", foreground="#666").pack(anchor="w")
+        ttk.Button(left, text="Copiar enlace", command=self.copy_url).pack(anchor="w", pady=4)
+        self.qr_lbl = ttk.Label(phone)
+        self.qr_lbl.pack(side="right", padx=6, pady=4)
+
+        opts = ttk.LabelFrame(self.root, text="Opciones")
+        opts.pack(fill="x", **pad)
+        self.level_var = tk.BooleanVar(value=bool(self.cfg.get("auto_leveling")))
+        ttk.Checkbutton(opts, text="Nivelar la cama antes de cada impresión", variable=self.level_var,
+                        command=self.save).grid(row=0, column=0, columnspan=3, sticky="w", padx=6)
+        self.watch_var = tk.BooleanVar(value=bool(self.cfg["watch"].get("folder")))
+        ttk.Checkbutton(opts, text="Vigilar una carpeta (p. ej. de Google Drive):", variable=self.watch_var,
+                        command=self.save).grid(row=1, column=0, sticky="w", padx=6)
+        self.folder_lbl = ttk.Label(opts, text=self.cfg["watch"].get("folder_choice") or self.cfg["watch"].get("folder") or "—",
+                                    foreground="#444")
+        self.folder_lbl.grid(row=1, column=1, sticky="w")
+        ttk.Button(opts, text="Elegir…", command=self.pick_folder).grid(row=1, column=2, padx=3)
+        self.mode_var = tk.StringVar(value=self.cfg["watch"].get("mode", "upload"))
+        mrow = ttk.Frame(opts)
+        mrow.grid(row=2, column=0, columnspan=3, sticky="w", padx=24)
+        ttk.Radiobutton(mrow, text="Solo subir a la nube", value="upload", variable=self.mode_var,
+                        command=self.save).pack(side="left")
+        ttk.Radiobutton(mrow, text="Imprimir directamente", value="print", variable=self.mode_var,
+                        command=self.save).pack(side="left", padx=8)
+        self.ntfy_var = tk.StringVar(value=self.cfg.get("ntfy_topic", ""))
+        nrow = ttk.Frame(opts)
+        nrow.grid(row=3, column=0, columnspan=3, sticky="w", padx=6, pady=2)
+        ttk.Label(nrow, text="Avisos en el móvil (tema de ntfy, opcional):").pack(side="left")
+        ttk.Entry(nrow, textvariable=self.ntfy_var, width=22).pack(side="left", padx=4)
+        self.auto_var = tk.BooleanVar(value=ad.get_autostart())
+        ttk.Checkbutton(opts, text="Arrancar con Windows (junto al reloj)", variable=self.auto_var,
+                        command=self.toggle_autostart).grid(row=4, column=0, columnspan=3, sticky="w", padx=6)
+        self.open_var = tk.BooleanVar(value=bool(self.cfg.get("start_on_open")))
+        ttk.Checkbutton(opts, text="Iniciar el servidor al abrir el programa", variable=self.open_var,
+                        command=self.save).grid(row=5, column=0, columnspan=3, sticky="w", padx=6)
+        opts.columnconfigure(1, weight=1)
+
+        logf = ttk.LabelFrame(self.root, text="Actividad")
+        logf.pack(fill="both", expand=True, **pad)
+        self.log_txt = tk.Text(logf, height=10, state="disabled", wrap="word", font=("Consolas", 9))
+        sb = ttk.Scrollbar(logf, command=self.log_txt.yview)
+        self.log_txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.log_txt.pack(fill="both", expand=True)
+        self.refresh_url()
+
+    # ---- Helpers ----
+
+    def url(self) -> str:
+        return f"http://{ad.local_ip()}:{self.cfg['web']['port']}"
+
+    def refresh_url(self):
+        url = self.url()
+        self.url_lbl.configure(text=url)
+        if qrcode:
+            qr = qrcode.make(url, box_size=4, border=2)
+            img = (qr.get_image() if hasattr(qr, "get_image") else qr._img).convert("RGB").resize((150, 150), Image.NEAREST)
+            self.qr_photo = ImageTk.PhotoImage(img)
+            self.qr_lbl.configure(image=self.qr_photo)
+
+    def write_log(self, line: str):
+        self.log_txt.configure(state="normal")
+        self.log_txt.insert("end", line + "\n")
+        self.log_txt.see("end")
+        self.log_txt.configure(state="disabled")
+
+    def drain_log(self):
+        try:
+            while True:
+                self.write_log(self.log_queue.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(300, self.drain_log)
+
+    def save(self):
+        self.cfg["web"]["password"] = self.pw_var.get().strip()
+        self.cfg["auto_leveling"] = self.level_var.get()
+        self.cfg["watch"]["mode"] = self.mode_var.get()
+        self.cfg["watch"]["folder"] = self.cfg["watch"].get("folder_choice", "") if self.watch_var.get() else ""
+        self.cfg["ntfy_topic"] = self.ntfy_var.get().strip()
+        self.cfg["start_on_open"] = self.open_var.get()
+        save_settings(self.cfg)
+
+    def update_labels(self):
+        token = self.cfg.get("anycubic_token")
+        self.token_lbl.configure(text="Cuenta de Anycubic: " + ("conectada ✔" if token else "falta el token ✖"))
+        orca = self.cfg.get("orca_path")
+        self.orca_lbl.configure(text="OrcaSlicer: " + (orca if orca else "no encontrado ✖"))
+
+    # ---- Actions ----
+
+    def detect(self, initial=False):
+        token, host = ad.find_token()
+        if token:
+            self.cfg["anycubic_token"] = token
+        if not self.cfg.get("orca_path") or not os.path.isfile(self.cfg["orca_path"]):
+            self.cfg["orca_path"] = ad.find_orca()
+        self.cfg.setdefault("watch", {}).setdefault("folder_choice", self.cfg["watch"].get("folder", ""))
+        save_settings(self.cfg)
+        self.update_labels()
+        if not initial:
+            k4server.log("Token leído del fork ✔" if token else
+                         "No encuentro el token: en el fork, inicia sesión con «Log in to Anycubic» y vuelve a probar.")
+        elif not self.cfg.get("anycubic_token"):
+            k4server.log("Falta el token: en el fork, abre la impresora física, pulsa «Log in to Anycubic» "
+                         "y luego «Leer del fork».")
+
+    def paste_token(self):
+        win = tk.Toplevel(self.root)
+        win.title("Token de Anycubic")
+        ttk.Label(win, text="Pega el valor del campo «API key» de la impresora en el fork:").pack(padx=10, pady=6)
+        txt = tk.Text(win, height=5, width=60)
+        txt.pack(padx=10)
+
+        def ok():
+            value = txt.get("1.0", "end").strip()
+            if value:
+                self.cfg["anycubic_token"] = value
+                save_settings(self.cfg)
+                self.update_labels()
+            win.destroy()
+        ttk.Button(win, text="Guardar", command=ok).pack(pady=8)
+
+    def pick_orca(self):
+        path = filedialog.askopenfilename(title="Busca orca-slicer.exe", filetypes=[("OrcaSlicer", "orca-slicer.exe"),
+                                                                                    ("Programas", "*.exe")])
+        if path:
+            self.cfg["orca_path"] = os.path.normpath(path)
+            self.cfg.pop("profiles_dir", None)
+            save_settings(self.cfg)
+            self.update_labels()
+
+    def pick_folder(self):
+        path = filedialog.askdirectory(title="Carpeta donde dejarás los modelos")
+        if path:
+            self.cfg["watch"]["folder_choice"] = os.path.normpath(path)
+            self.folder_lbl.configure(text=self.cfg["watch"]["folder_choice"])
+            self.watch_var.set(True)
+            self.save()
+
+    def copy_url(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.url())
+
+    def toggle_autostart(self):
+        try:
+            ad.set_autostart(self.auto_var.get())
+        except OSError as e:
+            messagebox.showerror("Kobra 4 Server", f"No se pudo cambiar el inicio con Windows: {e}")
+            self.auto_var.set(ad.get_autostart())
+
+    def run_cfg(self) -> dict:
+        self.save()
+        cfg = json.loads(json.dumps(self.cfg))
+        return k4server.normalize_config(cfg, ad.work_dir())
+
+    def check(self):
+        try:
+            cfg = self.run_cfg()
+        except ValueError as e:
+            return messagebox.showerror("Kobra 4 Server", str(e))
+        k4server.log("Comprobando…")
+
+        def work():
+            try:
+                for line in k4server.check_report(cfg):
+                    k4server.log(line)
+            except ac.CloudError as e:
+                k4server.log(f"Error: {e}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def toggle(self):
+        self.stop() if self.server else self.start()
+
+    def start(self):
+        if self.server:
+            return
+        if not self.cfg.get("anycubic_token"):
+            return messagebox.showwarning("Kobra 4 Server", "Falta el token de Anycubic. Inicia sesión en el fork "
+                                          "(«Log in to Anycubic») y pulsa «Leer del fork».")
+        if not self.cfg.get("orca_path") or not os.path.isfile(self.cfg["orca_path"]):
+            return messagebox.showwarning("Kobra 4 Server", "No encuentro OrcaSlicer. Pulsa «Cambiar…» y busca "
+                                          "orca-slicer.exe.")
+        if not self.pw_var.get().strip():
+            return messagebox.showwarning("Kobra 4 Server", "Pon una contraseña para la página del móvil.")
+        try:
+            cfg = self.run_cfg()
+            jobs = k4server.Jobs(cfg)
+            self.server = k4server.make_server(cfg, jobs)
+        except (OSError, ValueError) as e:
+            self.server = None
+            return messagebox.showerror("Kobra 4 Server", f"No se pudo iniciar: {e}")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        if cfg["watch"].get("folder"):
+            self.stop_watch = threading.Event()
+            threading.Thread(target=k4server.watch_folder, args=(cfg, jobs, self.stop_watch), daemon=True).start()
+            k4server.log(f"Vigilando {cfg['watch']['folder']}")
+        self.refresh_url()
+        k4server.log(f"Servidor en marcha: {self.url()}")
+        self.status.configure(text="● Funcionando", fg="#15803d")
+        self.toggle_btn.configure(text="Detener")
+
+    def stop(self):
+        if self.stop_watch:
+            self.stop_watch.set()
+            self.stop_watch = None
+        if self.server:
+            server, self.server = self.server, None
+            threading.Thread(target=lambda: (server.shutdown(), server.server_close()), daemon=True).start()
+            k4server.log("Servidor detenido")
+        self.status.configure(text="● Detenido", fg="#b91c1c")
+        self.toggle_btn.configure(text="Iniciar")
+
+    # ---- Tray ----
+
+    def hide_to_tray(self):
+        self.root.withdraw()
+        if self.tray:
+            return
+        menu = pystray.Menu(pystray.MenuItem("Abrir", lambda: self.root.after(0, self.show), default=True),
+                            pystray.MenuItem("Salir", lambda: self.root.after(0, self.quit)))
+        self.tray = pystray.Icon("Kobra4Server", tray_image(), "Kobra 4 Server", menu)
+        threading.Thread(target=self.tray.run, daemon=True).start()
+
+    def show(self):
+        if self.tray:
+            self.tray.stop()
+            self.tray = None
+        self.root.deiconify()
+        self.root.lift()
+
+    def on_close(self):
+        self.save()
+        if self.server and pystray:
+            self.hide_to_tray()
+            k4server.log("Sigue funcionando junto al reloj")
+            return
+        if self.server and not messagebox.askyesno("Kobra 4 Server", "¿Detener el servidor y salir?"):
+            return
+        self.quit()
+
+    def quit(self):
+        self.stop()
+        if self.tray:
+            self.tray.stop()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista")
+    except tk.TclError:
+        pass
+    App(root, minimized="--minimized" in sys.argv)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

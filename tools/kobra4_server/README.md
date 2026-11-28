@@ -11,6 +11,22 @@ Usa el ejecutable del fork para laminar (con su cabecera del ACE) y un puerto en
 del fork (`src/slic3r/Utils/AnycubicCloud.cpp`), con el mismo protocolo, la misma firma y el mismo bloque de
 estadísticas. Solo necesita Python 3.9 o superior, sin librerías extra.
 
+## Lo más fácil: el programa para Windows
+
+1. Descarga `Kobra4Server.exe`: en GitHub, pestaña **Actions → Build Kobra 4 Server → la última ejecución → Artifacts**.
+   No necesita instalar Python.
+2. En el fork, inicia sesión en la impresora física de la Kobra 4 con **Log in to Anycubic**.
+3. Abre `Kobra4Server.exe`. Encuentra solo OrcaSlicer y el token de Anycubic, y arranca el servidor.
+4. En el móvil, escanea el **código QR** de la ventana (con el mismo wifi) y entra con la contraseña que muestra.
+
+En la ventana también puedes comprobar la impresora y las ranuras del ACE, activar la nivelación antes de cada
+impresión, elegir una carpeta vigilada, poner avisos de ntfy y hacer que arranque con Windows. Al cerrarla con el
+servidor en marcha, sigue funcionando junto al reloj. La configuración se guarda en `%APPDATA%\Kobra4Server`.
+
+Windows puede avisar al abrirlo porque no está firmado: "Más información → Ejecutar de todas formas".
+
+Lo que sigue es para usarlo sin el programa, desde la línea de comandos.
+
 ## Puesta en marcha
 
 1. Instala el fork y Python (en Windows, marca "Add Python to PATH").

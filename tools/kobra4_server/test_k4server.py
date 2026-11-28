@@ -98,6 +98,26 @@ class Presets(unittest.TestCase):
                 slicing.flatten_preset("missing", {})
 
 
+class AutoDetect(unittest.TestCase):
+    def test_token_prefers_kobra4_preset(self):
+        import autodetect as ad
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "uid", "machine"))
+            for name, data in {"other": {"name": "x", "inherits": "Bambu", "printhost_apikey": "o" * 30},
+                               "k4": {"name": "y", "inherits": "Anycubic Kobra 4 0.4 nozzle",
+                                      "printhost_apikey": "k" * 30, "print_host": "anycubic"},
+                               "empty": {"name": "z", "inherits": "Anycubic Kobra 4 0.4 nozzle"}}.items():
+                with open(os.path.join(d, "uid", "machine", name + ".json"), "w") as f:
+                    json.dump(data, f)
+            self.assertEqual(ad.token_from_presets(d), ("k" * 30, "anycubic"))
+            self.assertEqual(ad.token_from_presets(os.path.join(d, "none")), ("", ""))
+
+    def test_default_recipes_match_example(self):
+        import autodetect as ad
+        with open(os.path.join(os.path.dirname(__file__), "config.example.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["recipes"], ad.DEFAULT_RECIPES)
+
+
 REPO_PROFILES = os.path.join(os.path.dirname(__file__), "..", "..", "resources", "profiles", "Anycubic")
 
 

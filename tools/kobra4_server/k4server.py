@@ -42,22 +42,31 @@ MAX_UPLOAD = 300 * 1024 * 1024
 
 # ---- Configuration ----
 
-def load_config(path: str) -> dict:
-    if not os.path.isfile(path):
-        sys.exit(f"Falta {path}. Copia config.example.json a config.json y rellénalo.")
-    with open(path, encoding="utf-8") as f:
-        cfg = json.load(f)
+def normalize_config(cfg: dict, work_dir: str = "") -> dict:
+    """Fills in the defaults. Raises ValueError when something essential is missing."""
     orca = cfg.get("orca_path") or r"C:\Program Files\OrcaSlicer\orca-slicer.exe"
     cfg["orca_path"] = orca
-    cfg.setdefault("profiles_dir", os.path.join(os.path.dirname(orca), "resources", "profiles", "Anycubic"))
-    cfg.setdefault("work_dir", os.path.join(HERE, "trabajo"))
+    if not cfg.get("profiles_dir"):
+        cfg["profiles_dir"] = os.path.join(os.path.dirname(orca), "resources", "profiles", "Anycubic")
+    cfg.setdefault("work_dir", work_dir or os.path.join(HERE, "trabajo"))
     cfg.setdefault("web", {})
     cfg["web"].setdefault("port", 8765)
     cfg.setdefault("watch", {})
     cfg["watch"].setdefault("mode", "upload")
     if not cfg.get("recipes"):
-        sys.exit("config.json no tiene ninguna receta en \"recipes\".")
+        raise ValueError("La configuración no tiene ninguna receta en \"recipes\".")
     return cfg
+
+
+def load_config(path: str) -> dict:
+    if not os.path.isfile(path):
+        sys.exit(f"Falta {path}. Copia config.example.json a config.json y rellénalo.")
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    try:
+        return normalize_config(cfg)
+    except ValueError as e:
+        sys.exit(str(e))
 
 
 def find_recipe(cfg: dict, name: str) -> dict:
@@ -183,8 +192,22 @@ def move_done(cfg: dict, model: str, ok: bool):
         pass
 
 
+LOG_HOOKS: list = []  # the window adds a function here to show the messages
+
+
+def log(text: str):
+    line = f"[{datetime.now():%H:%M:%S}] {text}"
+    if sys.stdout:
+        print(line, flush=True)
+    for hook in list(LOG_HOOKS):
+        try:
+            hook(line)
+        except Exception:
+            pass
+
+
 def notify(cfg: dict, text: str):
-    print(f"[{datetime.now():%H:%M:%S}] {text}", flush=True)
+    log(text)
     topic = cfg.get("ntfy_topic")
     if not topic:
         return
@@ -193,12 +216,12 @@ def notify(cfg: dict, text: str):
                                      headers={"Title": "Kobra 4"}, method="POST")
         urllib.request.urlopen(req, timeout=10).read()
     except Exception as e:
-        print(f"  (no se pudo enviar el aviso: {e})", flush=True)
+        log(f"  (no se pudo enviar el aviso: {e})")
 
 
 # ---- Watched folder ----
 
-def watch_folder(cfg: dict, jobs: Jobs):
+def watch_folder(cfg: dict, jobs: Jobs, stop: threading.Event = None):
     """Each recipe has a subfolder (its "folder"); a model dropped in it is sliced with that recipe."""
     base = cfg["watch"]["folder"]
     print_now = cfg["watch"]["mode"] == "print"
@@ -206,7 +229,8 @@ def watch_folder(cfg: dict, jobs: Jobs):
         os.makedirs(os.path.join(base, recipe.get("folder") or recipe["name"]), exist_ok=True)
     sizes: dict = {}
     seen: set = set()
-    while True:
+    stop = stop or threading.Event()
+    while not stop.is_set():
         for recipe in cfg["recipes"]:
             folder = os.path.join(base, recipe.get("folder") or recipe["name"])
             try:
@@ -224,7 +248,7 @@ def watch_folder(cfg: dict, jobs: Jobs):
                 seen.add(path)
                 sizes.pop(path, None)
                 jobs.add(path, recipe["name"], print_now, "carpeta")
-        time.sleep(5)
+        stop.wait(5)
 
 
 # ---- Web page ----
@@ -388,21 +412,33 @@ def download(url: str, folder: str) -> str:
 
 # ---- Entry point ----
 
-def check(cfg: dict):
+def check_report(cfg: dict) -> list:
+    """Lines describing the token, the printers with their ACE slots and the recipes. Raises CloudError."""
+    out = []
     cloud = ac.Client(cfg.get("anycubic_token", ""))
     cloud.login()
-    print("Token correcto ✔")
-    printers = cloud.list_printers()
-    for p in printers:
+    out.append("Token correcto ✔")
+    for p in cloud.list_printers():
         state = ("conectada" if p.online else "desconectada") + (", imprimiendo" if p.busy else "")
-        print(f"- {p.name} ({p.model}, id {p.id}): {state}")
+        out.append(f"{p.name} ({p.model}): {state}")
         for s in ac.parse_ace_slots(cloud.printer_info(p.id)):
-            print(f"    ranura {s.index + 1}: " + (f"{s.material_type} #{''.join(f'{c:02X}' for c in s.rgb)}" if s.loaded else "vacía"))
-    print("Perfiles en", cfg["profiles_dir"])
+            out.append(f"    ranura {s.index + 1}: " + (f"{s.material_type} #{''.join(f'{c:02X}' for c in s.rgb)}" if s.loaded else "vacía"))
     index = slicing.index_presets(cfg["profiles_dir"])
+    if not index:
+        out.append(f"No encuentro los perfiles del fork en {cfg['profiles_dir']}")
     for r in cfg["recipes"]:
         missing = [r[k] for k in ("printer", "process", "filament") if r[k] not in index and not os.path.isfile(r[k])]
-        print(f"- Receta «{r['name']}»: " + ("OK" if not missing else "no encuentro " + ", ".join(missing)))
+        out.append(f"Receta «{r['name']}»: " + ("OK" if not missing else "no encuentro " + ", ".join(missing)))
+    return out
+
+
+def check(cfg: dict):
+    for line in check_report(cfg):
+        print(line)
+
+
+def make_server(cfg: dict, jobs: Jobs) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((cfg["web"].get("host", "0.0.0.0"), int(cfg["web"]["port"])), make_handler(cfg, jobs))
 
 
 def main():
@@ -440,7 +476,7 @@ def main():
     port = int(cfg["web"]["port"])
     if not cfg["web"].get("password"):
         print("Aviso: la página web no tiene contraseña; pon una en web.password")
-    server = ThreadingHTTPServer((cfg["web"].get("host", "0.0.0.0"), port), make_handler(cfg, jobs))
+    server = make_server(cfg, jobs)
     print(f"Página para el móvil: http://<IP de este PC>:{port}  (Ctrl+C para salir)")
     try:
         server.serve_forever()

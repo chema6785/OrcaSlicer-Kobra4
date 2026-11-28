@@ -1,0 +1,56 @@
+name: Build Kobra 4 Server
+
+# Builds tools/kobra4_server into Kobra4Server.exe, a window that runs the server mode without Python or a
+# command line. A few minutes, independent of the OrcaSlicer build.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tools/kobra4_server/**'
+      - '.github/workflows/build_kobra4_server.yml'
+  pull_request:
+    paths:
+      - 'tools/kobra4_server/**'
+      - '.github/workflows/build_kobra4_server.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tools/kobra4_server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/kobra4_server
+            resources/profiles/Anycubic
+            resources/profiles/Anycubic.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: python -m pip install pyinstaller pystray pillow qrcode
+
+      - name: Run tests
+        run: python test_k4server.py
+
+      - name: Make the icon
+        run: |
+          python -c "from PIL import Image, ImageDraw; im = Image.new('RGBA', (256, 256), (0, 0, 0, 0)); d = ImageDraw.Draw(im); d.rounded_rectangle((16, 16, 240, 240), 48, fill='#2563eb'); d.rectangle((72, 72, 184, 120), fill='white'); d.rectangle((56, 136, 200, 192), fill='white'); im.save('icon.ico', sizes=[(16, 16), (32, 32), (48, 48), (256, 256)])"
+
+      - name: Build Kobra4Server.exe
+        run: python -m PyInstaller --noconfirm --onefile --windowed --name Kobra4Server --icon icon.ico --hidden-import pystray._win32 k4gui.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kobra4Server
+          path: tools/kobra4_server/dist/Kobra4Server.exe
