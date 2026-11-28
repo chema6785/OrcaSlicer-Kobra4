@@ -83,7 +83,7 @@ class App:
         self.qr_photo = None
         k4server.LOG_HOOKS.append(self.log_queue.put)
 
-        root.title("Kobra 4 Server")
+        root.title(f"Kobra 4 Server v{k4server.VERSION}")
         root.minsize(560, 640)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.build()
@@ -174,6 +174,8 @@ class App:
                         command=self.save).grid(row=5, column=0, columnspan=3, sticky="w", padx=6)
         opts.columnconfigure(1, weight=1)
 
+        ttk.Label(self.root, text=f"Kobra 4 Server v{k4server.VERSION} · creado por {k4server.CREATOR}",
+                  foreground="#666").pack(side="bottom", pady=(0, 6))
         logf = ttk.LabelFrame(self.root, text="Actividad")
         logf.pack(fill="both", expand=True, **pad)
         self.log_txt = tk.Text(logf, height=10, state="disabled", wrap="word", font=("Consolas", 9))

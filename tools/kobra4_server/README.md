@@ -1,5 +1,7 @@
 # Kobra 4 Server: imprime desde el móvil
 
+*Versión 10 · creado por **chema6785**.*
+
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
 
@@ -72,7 +74,10 @@ duración.
   se puede borrar con **🗑️ Borrar atajo**. Se guardan en `%LOCALAPPDATA%\Kobra4Server\atajos.json`.
 
 Y luego:
-- **Laminar y ver:** lamina y enseña el **tiempo y los gramos**; después eliges *Imprimir*, *A la nube* o *Descartar*.
+- **Laminar y ver:** lamina y enseña una **imagen del modelo laminado**, el **tiempo y los gramos**; después eliges
+  *Imprimir*, *A la nube* o *Descartar*. El laminado se hace por debajo, sin abrir ninguna ventana en el PC; lo que
+  pasa se ve en *Actividad*. La misma imagen va dentro del G-code como miniatura, para la app de Anycubic y la
+  pantalla de la impresora.
 - **Imprimir ya:** lamina e imprime (pide confirmar que la cama está libre).
 - **Solo subir a la nube:** lamina y lo deja en tu nube de Anycubic.
 
@@ -218,7 +223,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `slicing.py`: lamina con la línea de comandos del fork (con su cabecera del ACE) y lista sus perfiles de la Kobra 4.
 - `gen_settings_schema.py`: genera `settings_schema.json` (todos los ajustes, en español) a partir de
   `PrintConfig.cpp`, `Tab.cpp` y la traducción de OrcaSlicer.
-- `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada.
+- `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada (la versión está en `VERSION`).
+- `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
 - `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `build_kobra4_server.yml` lo compila en
   `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.
 - Tests: `python test_k4server.py`

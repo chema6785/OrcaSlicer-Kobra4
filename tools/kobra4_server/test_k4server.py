@@ -210,6 +210,32 @@ class AllSettings(unittest.TestCase):
             self.assertEqual(os.path.basename(k4server.model_from(two, "b.3mf")), "b.3mf")
 
 
+class Preview(unittest.TestCase):
+    GCODE = ["; HEADER_BLOCK_START", "; HEADER_BLOCK_END", "", "M83", "G1 Z0.2", "G1 X0 Y0", "G1 X20 Y0 E1",
+             "G1 X20 Y20 E1", "G1 Z0.4", "G1 X0 Y20 E1", "; filament_colour = #C80000"]
+
+    def test_segments_and_colour(self):
+        import preview
+        self.assertEqual(len(preview._segments(self.GCODE)), 3)
+        self.assertEqual(preview._colours(self.GCODE), [(200, 0, 0)])
+
+    def test_thumbnail_goes_after_header(self):
+        import preview
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.gcode")
+            with open(path, "w") as f:
+                f.write("\n".join(self.GCODE) + "\n")
+            self.assertTrue(preview.add_to_gcode(path, self.GCODE))
+            text = open(path).read()
+            self.assertLess(text.index("; HEADER_BLOCK_END"), text.index("; thumbnail begin 230x110"))
+            self.assertLess(text.index("; THUMBNAIL_BLOCK_END"), text.index("M83"))
+            self.assertFalse(preview.add_to_gcode(path, text.splitlines()))
+
+
 class AutoDetect(unittest.TestCase):
     def test_token_prefers_kobra4_preset(self):
         import autodetect as ad
