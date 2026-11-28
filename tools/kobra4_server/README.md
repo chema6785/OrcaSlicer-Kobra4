@@ -61,16 +61,35 @@ solo a la ranura del ACE con el mismo material y el color más parecido. El trab
 
 La página recuerda tus últimas elecciones.
 
-## Desde fuera de casa y "Compartir" de Android
+## Desde fuera de casa y "Compartir" de Android (Tailscale)
 
-Con [Tailscale](https://tailscale.com) (gratis) instalado en el PC y en el móvil con la misma cuenta:
+[Tailscale](https://tailscale.com) es una VPN gratuita para uso personal que conecta tu móvil con tu PC estés donde
+estés, sin abrir puertos en el router. Con ella, la página funciona fuera de casa y aparece en el menú "Compartir" de
+Android.
 
-1. En el programa, marca **"Acceso desde fuera de casa (Tailscale, HTTPS)"**. El QR pasa a una dirección
-   `https://….ts.net` que funciona en casa y fuera. La primera vez puede pedir activar *HTTPS Certificates* en
-   login.tailscale.com/admin/dns; el aviso sale en *Actividad*.
-2. Abre esa dirección en Chrome del móvil y **"Añadir a pantalla de inicio"**.
-3. Desde entonces, al **compartir** un STL o 3MF desde Drive, Descargas o el navegador, aparece **Kobra 4** en la lista
-   y el archivo llega directo a la página para elegir las opciones. Compartir un enlace lo pone en "enlace directo".
+**1. En el PC**
+- Descarga Tailscale de **tailscale.com/download** (Windows) e instálalo.
+- Inicia sesión (vale tu cuenta de Google). Su icono junto al reloj debe poner "Connected".
+
+**2. En el móvil**
+- Instala **Tailscale** desde Google Play.
+- Inicia sesión **con la misma cuenta** que en el PC y acepta crear la VPN.
+
+**3. En Kobra 4 Server**
+- Con el servidor en marcha, marca **"Acceso desde fuera de casa (Tailscale, HTTPS)"**.
+- En *Actividad* debe salir "Accesible desde fuera de casa en https://….ts.net", y el QR cambia a esa dirección.
+- Si sale un aviso de **HTTPS**, entra en **login.tailscale.com/admin/dns**, activa **MagicDNS** y **HTTPS
+  Certificates** y vuelve a marcar la casilla.
+
+**4. En el móvil, una sola vez**
+- Abre la dirección `https://….ts.net` en **Chrome** (escaneando el QR). La primera vez puede tardar unos segundos
+  mientras se crea el certificado.
+- Entra con la contraseña y, en el menú ⋮, pulsa **"Añadir a pantalla de inicio"** o **"Instalar app"**.
+
+Desde entonces:
+- La app **Kobra 4** funciona en casa y fuera, siempre que Tailscale esté activo en el móvil y el PC encendido.
+- Al **compartir** un STL o 3MF desde Drive, Descargas o el navegador, aparece **Kobra 4** en la lista y el archivo
+  llega directo a la página para elegir las opciones. Compartir un enlace lo pone en "enlace directo".
 
 No abras puertos en el router para esto: la página quedaría expuesta a todo internet.
 
@@ -83,10 +102,20 @@ Elige una carpeta (por ejemplo, dentro de Google Drive). Se crea una subcarpeta 
 
 Los modelos terminados pasan a `procesados/` o `fallidos/`.
 
-## Avisos en el móvil
+## Avisos en el móvil (ntfy)
 
-Instala la app **ntfy**, suscríbete a un tema con un nombre difícil de adivinar y ponlo en el programa (o en
-`ntfy_topic`). Te avisa cuando un trabajo termina de laminar, empieza a imprimir o falla.
+Te llega una notificación cuando un modelo termina de laminar, empieza a imprimirse, se sube a la nube o falla.
+Funciona también fuera de casa, sin Tailscale.
+
+1. Instala la app **ntfy** desde Google Play (es gratis).
+2. En la app, pulsa **+** y escribe un **tema** con un nombre que nadie pueda adivinar, por ejemplo
+   `kobra4-chema-x7k29q` (quien lo sepa podría leer tus avisos). Deja el servidor por defecto (ntfy.sh) y pulsa
+   **Suscribirse**.
+3. En Kobra 4 Server, en *Opciones*, escribe ese mismo nombre en **"Avisos en el móvil (tema de ntfy)"** (o en
+   `ntfy_topic` de `config.json`).
+4. Reinicia el servidor (**Detener → Iniciar**) para que lo use.
+
+En la app de ntfy puedes cambiar el sonido y la prioridad de ese tema.
 
 ## Recetas (atajos)
 
