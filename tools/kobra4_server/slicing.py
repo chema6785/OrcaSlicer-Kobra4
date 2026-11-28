@@ -101,3 +101,77 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
         raise SliceError("El laminado tardó demasiado")
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# ---- Catalogue of the Kobra 4 presets, for the phone page ----
+
+_CATALOG_CACHE: dict = {}
+
+
+def _layer(name: str) -> float:
+    try:
+        return float(name.split("mm")[0])
+    except ValueError:
+        return 9.0
+
+
+def kobra4_catalog(vendor_dir: str) -> dict:
+    """The Kobra 4 printer presets (one per nozzle) with the process and filament presets made for each.
+
+    {"printers": [{"name", "nozzle"}], "process": {printer: [names]}, "filament": {printer: [{"name", "type"}]}}"""
+    if vendor_dir in _CATALOG_CACHE:
+        return _CATALOG_CACHE[vendor_dir]
+    index = index_presets(vendor_dir)
+    flat = {}
+    for name, path in index.items():
+        try:
+            flat[name] = (os.path.basename(os.path.dirname(path)), flatten_preset(name, index))
+        except (SliceError, OSError, ValueError):
+            continue
+    printers = []
+    for name, (kind, p) in flat.items():
+        if kind == "machine" and p.get("printer_model") == "Anycubic Kobra 4" and str(p.get("instantiation")) == "true":
+            nozzle = (p.get("nozzle_diameter") or [""])[0]
+            printers.append({"name": name, "nozzle": str(nozzle)})
+    printers.sort(key=lambda p: float(p["nozzle"] or 0))
+    process, filament = {}, {}
+    for printer in printers:
+        pname = printer["name"]
+        process[pname] = sorted((n for n, (k, p) in flat.items() if k == "process" and str(p.get("instantiation")) == "true"
+                                 and pname in (p.get("compatible_printers") or [])),
+                                key=lambda n: (_layer(n), "Standard" not in n, n))
+        filament[pname] = sorted(({"name": n, "type": str((p.get("filament_type") or [""])[0])}
+                                  for n, (k, p) in flat.items() if k == "filament" and str(p.get("instantiation")) == "true"
+                                  and pname in (p.get("compatible_printers") or [])),
+                                 key=lambda f: (not f["name"].startswith("Anycubic"), f["type"], f["name"]))
+    catalog = {"printers": printers, "process": process, "filament": filament}
+    _CATALOG_CACHE[vendor_dir] = catalog
+    return catalog
+
+
+def pick_filament(catalog: dict, printer: str, material: str) -> str:
+    """The filament preset for an ACE slot's material: Anycubic's own, then the generic one, then any of that type."""
+    material = (material or "").strip()
+    options = catalog.get("filament", {}).get(printer, [])
+    suffix = f" @{printer}"
+    for name in (f"Anycubic {material}{suffix}", f"Generic {material}{suffix}"):
+        if any(f["name"] == name for f in options):
+            return name
+    same = [f["name"] for f in options if f["type"].upper() == material.upper()]
+    if not same and material:
+        base = material.upper().split()[0].split("+")[0]
+        same = [f["name"] for f in options if f["type"].upper() == base]
+    if not same:
+        raise SliceError(f"No hay ningún perfil de filamento {material} para {printer}")
+    return same[0]
+
+
+def gcode_estimates(lines) -> dict:
+    """Print time and filament weight from the G-code comments, for showing before printing."""
+    out = {}
+    for line in lines:
+        if line.startswith("; estimated printing time (normal mode) = "):
+            out["time"] = line.split("=", 1)[1].strip()
+        elif line.startswith("; total filament used [g] = "):
+            out["grams"] = line.split("=", 1)[1].strip()
+    return out

@@ -98,6 +98,30 @@ class Presets(unittest.TestCase):
                 slicing.flatten_preset("missing", {})
 
 
+class PhoneChoices(unittest.TestCase):
+    def setUp(self):
+        import k4server
+        import autodetect as ad
+        self.k = k4server
+        self.cfg = {"recipes": ad.DEFAULT_RECIPES, "auto_leveling": True}
+
+    def test_custom_choices(self):
+        r = self.k.resolve_recipe(self.cfg, {"printer": "Anycubic Kobra 4 0.6 nozzle", "slot": "3", "supports": "tree",
+                                             "infill": "35", "brim": "no", "scale": "150", "level": False})
+        self.assertEqual(r["process"], "0.20mm Standard @Anycubic Kobra 4 0.6 nozzle")
+        self.assertEqual((r["filament"], r["slot"], r["enable_support"], r["support_type"]), ("auto", 3, "1", "tree(auto)"))
+        self.assertEqual((r["sparse_infill_density"], r["brim_type"], r["scale"], r["auto_leveling"]),
+                         ("35%", "no_brim", 1.5, False))
+
+    def test_recipe_shortcut_keeps_its_presets(self):
+        r = self.k.resolve_recipe(self.cfg, {"recipe": "PETG 0.4 resistente", "slot": "auto", "scale": "100"})
+        self.assertEqual(r["filament"], "Anycubic PETG @Anycubic Kobra 4 0.4 nozzle")
+        self.assertEqual(r["sparse_infill_density"], "40%")
+        self.assertNotIn("slot", r)
+        self.assertNotIn("scale", r)
+        self.assertTrue(r["auto_leveling"])
+
+
 class AutoDetect(unittest.TestCase):
     def test_token_prefers_kobra4_preset(self):
         import autodetect as ad
@@ -123,6 +147,16 @@ REPO_PROFILES = os.path.join(os.path.dirname(__file__), "..", "..", "resources",
 
 @unittest.skipUnless(os.path.isdir(os.path.join(REPO_PROFILES, "machine")), "repo profiles not checked out")
 class RepoProfiles(unittest.TestCase):
+    def test_catalog_and_filament_for_slot(self):
+        c = slicing.kobra4_catalog(REPO_PROFILES)
+        self.assertEqual([p["nozzle"] for p in c["printers"]], ["0.25", "0.4", "0.6", "0.8"])
+        p = "Anycubic Kobra 4 0.4 nozzle"
+        self.assertIn("0.20mm Standard @" + p, c["process"][p])
+        self.assertEqual(slicing.pick_filament(c, p, "PETG"), "Anycubic PETG @" + p)
+        self.assertEqual(slicing.pick_filament(c, p, "PLA Silk"), "Anycubic PLA Silk @" + p)
+        with self.assertRaises(slicing.SliceError):
+            slicing.pick_filament(c, p, "NYLON")
+
     def test_example_recipes_resolve(self):
         index = slicing.index_presets(REPO_PROFILES)
         with open(os.path.join(os.path.dirname(__file__), "config.example.json"), encoding="utf-8") as f:

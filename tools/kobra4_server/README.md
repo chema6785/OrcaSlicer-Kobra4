@@ -55,8 +55,16 @@ Lo que sigue es para usarlo sin el programa, desde la línea de comandos.
 
 ## Uso
 
-**Página web:** eliges el archivo (o pegas un enlace directo a un `.stl`/`.3mf`), la receta y si quieres
-imprimir ya. La lista de trabajos muestra en qué paso está cada uno.
+**Página web:** arriba ves la impresora y las ranuras del ACE con su color; toca la que quieras usar. Eliges el
+archivo (o pegas un enlace directo a un `.stl`/`.3mf`), la boquilla, la calidad y el filamento ("Según la ranura
+elegida" escoge el perfil del material de esa ranura). En "Más opciones" están los soportes, el borde, el relleno, la
+escala y el timelapse. Los atajos rellenan todo de una vez con una receta.
+
+- **Laminar y ver:** lamina y te enseña el tiempo y los gramos; luego eliges *Imprimir*, *A la nube* o *Descartar*.
+- **Imprimir ya** y **Solo subir a la nube** hacen todo de una vez.
+
+La página recuerda tus últimas elecciones. Desde el menú del navegador, "Añadir a pantalla de inicio" la deja como
+una app.
 
 **Carpeta vigilada:** pon en `watch.folder` una carpeta (por ejemplo, dentro de Google Drive). Se crea una subcarpeta
 por receta (`PLA-estandar`, `PETG`…); lo que dejes en una se lamina con esa receta. Con `watch.mode`:

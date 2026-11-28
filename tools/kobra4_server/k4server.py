@@ -78,96 +78,231 @@ def find_recipe(cfg: dict, name: str) -> dict:
 
 # ---- Jobs ----
 
+DEFAULT_PRINTER = "Anycubic Kobra 4 0.4 nozzle"
+SUPPORTS = {"no": {"enable_support": "0"}, "tree": {"enable_support": "1", "support_type": "tree(auto)"},
+            "normal": {"enable_support": "1", "support_type": "normal(auto)"}}
+BRIMS = {"no": "no_brim", "auto": "auto_brim", "outer": "outer_only"}
+
+
+def resolve_recipe(cfg: dict, options: dict) -> dict:
+    """The slicing recipe for a job: a saved recipe (a shortcut) with the choices made on the phone on top.
+
+    options: recipe, printer, process, filament ("auto" = from the chosen ACE slot), slot (1-8), supports
+    (no/tree/normal), infill (%), brim (no/auto/outer), scale (%), level, timelapse. Empty values keep the recipe's."""
+    recipe = dict(find_recipe(cfg, options["recipe"])) if options.get("recipe") else {}
+    for key in ("printer", "process", "filament"):
+        if options.get(key):
+            recipe[key] = options[key]
+    recipe.setdefault("printer", DEFAULT_PRINTER)
+    if not recipe.get("process"):
+        recipe["process"] = f"0.20mm Standard @{recipe['printer']}"
+    if not recipe.get("filament"):
+        recipe["filament"] = "auto"
+    if options.get("slot") not in (None, "", "auto"):
+        recipe["slot"] = int(options["slot"])
+    if options.get("supports") in SUPPORTS:
+        recipe.update(SUPPORTS[options["supports"]])
+    if str(options.get("infill") or "").strip():
+        recipe["sparse_infill_density"] = f"{int(float(options['infill']))}%"
+    if options.get("brim") in BRIMS:
+        recipe["brim_type"] = BRIMS[options["brim"]]
+    if str(options.get("scale") or "").strip() and float(options["scale"]) != 100:
+        recipe["scale"] = float(options["scale"]) / 100
+    for key, cfg_key in (("level", "auto_leveling"), ("timelapse", "timelapse")):
+        if options.get(key) is not None:
+            recipe[cfg_key] = bool(options[key])
+    recipe.setdefault("auto_leveling", bool(cfg.get("auto_leveling")))
+    return recipe
+
+
+def recipe_label(recipe: dict) -> str:
+    parts = [recipe["process"].split(" @")[0], recipe["filament"].split(" @")[0] if recipe["filament"] != "auto"
+             else "filamento de la ranura"]
+    if recipe.get("slot"):
+        parts.append(f"ranura {recipe['slot']}")
+    nozzle = recipe["printer"].replace("Anycubic Kobra 4", "").replace("nozzle", "").strip()
+    if nozzle:
+        parts.insert(0, f"boquilla {nozzle}")
+    return " · ".join(parts)
+
+
 class Jobs:
+    """Jobs run one at a time. action: "print" (slice and print), "upload" (slice and leave in the cloud) or
+    "preview" (slice and wait: the phone then shows time and filament and offers to print, upload or discard)."""
+
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.cloud = ac.Client(cfg.get("anycubic_token", ""))
         self.queue: queue.Queue = queue.Queue()
         self.history: list = []
         self.lock = threading.Lock()
+        self._printer_cache = (0.0, None)
         threading.Thread(target=self._worker, daemon=True).start()
 
-    def add(self, model_path: str, recipe_name: str, print_now: bool, source: str) -> dict:
-        job = {"id": f"{time.time():.3f}", "file": os.path.basename(model_path), "recipe": recipe_name,
-               "print": print_now, "source": source, "state": "En cola", "detail": "",
-               "time": datetime.now().strftime("%H:%M")}
+    def add(self, model_path: str, options, action: str, source: str) -> dict:
+        """options: a recipe name, or a dict of phone choices (see resolve_recipe)."""
+        options = {"recipe": options} if isinstance(options, str) else dict(options)
+        recipe = resolve_recipe(self.cfg, options)
+        job = {"id": f"{time.time():.3f}", "file": os.path.basename(model_path),
+               "recipe": options.get("recipe") or recipe_label(recipe), "action": action, "source": source,
+               "state": "En cola", "detail": "", "time": datetime.now().strftime("%H:%M"), "ready": False,
+               "_recipe": recipe, "_model": model_path, "_gcode": "", "_named": bool(options.get("recipe"))}
         with self.lock:
             self.history.insert(0, job)
+            for old in self.history[30:]:
+                self._drop_gcode(old)
             del self.history[30:]
-        self.queue.put((job, model_path))
+        self.queue.put(("run", job))
         return job
 
-    def _set(self, job, state, detail=""):
+    def find(self, job_id: str):
         with self.lock:
-            job["state"], job["detail"] = state, detail
+            return next((j for j in self.history if j["id"] == job_id), None)
+
+    def act(self, job_id: str, action: str):
+        """The phone's answer to a sliced preview: print, upload or discard."""
+        job = self.find(job_id)
+        if job is None or not job["ready"]:
+            raise ValueError("Ese trabajo ya no está esperando")
+        with self.lock:
+            job["ready"] = False
+        if action == "discard":
+            self._drop_gcode(job)
+            self._set(job, "Descartado")
+            return job
+        if action not in ("print", "upload"):
+            raise ValueError("Acción desconocida")
+        job["action"] = action
+        self._set(job, "En cola")
+        self.queue.put(("send", job))
+        return job
+
+    def _set(self, job, state, detail=None):
+        with self.lock:
+            job["state"] = state
+            if detail is not None:
+                job["detail"] = detail
+
+    def _drop_gcode(self, job):
+        if job.get("_gcode") and not self.cfg.get("keep_gcode", False):
+            try:
+                os.remove(job["_gcode"])
+            except OSError:
+                pass
+        job["_gcode"] = ""
 
     def _worker(self):
         while True:
-            job, model = self.queue.get()
+            kind, job = self.queue.get()
             try:
-                self.process(job, model)
+                if kind == "run":
+                    self.run(job)
+                else:
+                    self.send(job)
             except Exception as e:  # keep the worker alive whatever happens
                 self._set(job, "Error", str(e))
                 notify(self.cfg, f"❌ {job['file']}: {e}")
                 if not isinstance(e, (ac.CloudError, slicing.SliceError, ValueError)):
                     traceback.print_exc()
-                move_done(self.cfg, model, ok=False)
+                self._drop_gcode(job)
+                move_done(self.cfg, job["_model"], ok=False)
 
-    def process(self, job, model):
-        cfg = self.cfg
-        recipe = find_recipe(cfg, job["recipe"])
+    def printer_status(self, max_age: float = 8.0) -> dict:
+        """The printer and its ACE slots, cached briefly so that the phone page can poll it."""
+        stamp, cached = self._printer_cache
+        if cached is not None and time.time() - stamp < max_age:
+            return cached
+        printer = resolve_printer(self.cloud, self.cfg)
+        slots = ac.parse_ace_slots(self.cloud.printer_info(printer.id))
+        status = {"id": printer.id, "name": printer.name, "online": printer.online, "busy": printer.busy,
+                  "slots": [{"slot": s.index + 1, "loaded": s.loaded, "type": s.material_type,
+                             "color": "#" + "".join(f"{c:02X}" for c in s.rgb)} for s in slots]}
+        self._printer_cache = (time.time(), status)
+        return status
 
-        printer = None
-        if job["print"]:
+    def run(self, job):
+        cfg, recipe = self.cfg, job["_recipe"]
+        slots = None
+        if job["action"] == "print" or recipe.get("filament") == "auto" or recipe.get("slot"):
             self._set(job, "Comprobando impresora")
-            printer = resolve_printer(self.cloud, cfg)
-            if not printer.online:
-                raise ac.CloudError(f"La impresora «{printer.name}» no está conectada")
-            if printer.busy:
-                raise ac.CloudError(f"La impresora «{printer.name}» está ocupada con otra impresión")
+            status = self.printer_status(max_age=0)
+            slots = status["slots"]
+            if job["action"] == "print":
+                check_printer_free(status)
+        if recipe.get("filament") == "auto":
+            loaded = [s for s in (slots or []) if s["loaded"]]
+            chosen = next((s for s in loaded if s["slot"] == recipe.get("slot")), None) if recipe.get("slot") else \
+                (loaded[0] if loaded else None)
+            if chosen is None:
+                raise ValueError("Elige un filamento: no hay ninguna ranura del ACE cargada" if not recipe.get("slot")
+                                 else f"La ranura {recipe['slot']} del ACE está vacía")
+            catalog = slicing.kobra4_catalog(cfg["profiles_dir"])
+            recipe["filament"] = slicing.pick_filament(catalog, recipe["printer"], chosen["type"])
+            recipe["slot"] = chosen["slot"]
+            recipe["color"] = chosen["color"]
+            if not job.get("_named"):
+                with self.lock:
+                    job["recipe"] = recipe_label(recipe)
 
         self._set(job, "Laminando")
-        gcode = slicing.slice_model(cfg["orca_path"], cfg["profiles_dir"], model, recipe,
-                                    os.path.join(cfg["work_dir"], "gcode"))
-
+        gcode = slicing.slice_model(cfg["orca_path"], cfg["profiles_dir"], job["_model"], recipe,
+                                    os.path.join(cfg["work_dir"], "gcode", job["id"]))
+        job["_gcode"] = gcode
         with open(gcode, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
         block = ac.statistics_block(lines)
         if block:
             with open(gcode, "a", encoding="utf-8") as f:
                 f.write(block)
-        paint_info = ac.read_paint_info(lines)
+        est = slicing.gcode_estimates(lines)
+        summary = " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "") if x)
+        job["_paint"] = ac.read_paint_info(lines)
+        move_done(cfg, job["_model"], ok=True)
+        if job["action"] == "preview":
+            with self.lock:
+                job["ready"] = True
+            self._set(job, "Listo", summary)
+            notify(cfg, f"✅ {job['file']} laminado ({summary}). Elige en el móvil si imprimirlo.")
+            return
+        self._set(job, "Laminado", summary)
+        self.send(job)
 
-        mapping = []
-        if job["print"] and paint_info:
-            info = self.cloud.printer_info(printer.id)
-            slots = ac.parse_ace_slots(info)
-            if slots:
+    def send(self, job):
+        cfg, recipe = self.cfg, job["_recipe"]
+        printing = job["action"] == "print"
+        printer, mapping = None, []
+        if printing:
+            self._set(job, "Comprobando impresora")
+            status = self.printer_status(max_age=0)
+            check_printer_free(status)
+            printer = status
+            slots = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in status["slots"]]
+            if job.get("_paint") and slots:
                 slot = recipe.get("slot")
-                mapping = ac.auto_slot_mapping(paint_info, slots,
-                                               prefer_slot=int(slot) - 1 if slot else None,
+                mapping = ac.auto_slot_mapping(job["_paint"], slots, prefer_slot=int(slot) - 1 if slot else None,
                                                prefer_colour=ac.rgb_from_hex(recipe["color"]) if recipe.get("color") else None)
-
         self._set(job, "Subiendo a Anycubic Cloud")
-        name = os.path.basename(gcode)
-        file_id = self.cloud.upload_file(gcode, name, temporary=job["print"])
-
-        if job["print"]:
+        gcode = job["_gcode"]
+        file_id = self.cloud.upload_file(gcode, os.path.basename(gcode), temporary=printing)
+        summary = job["detail"]
+        if printing:
             self._set(job, "Enviando a la impresora")
-            self.cloud.start_print(printer.id, file_id, mapping, timelapse=bool(recipe.get("timelapse")),
-                                   auto_leveling=bool(recipe.get("auto_leveling", cfg.get("auto_leveling"))))
+            self.cloud.start_print(printer["id"], file_id, mapping, timelapse=bool(recipe.get("timelapse")),
+                                   auto_leveling=bool(recipe.get("auto_leveling")))
             slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
-            self._set(job, "Imprimiendo", f"En {printer.name} ({slots_text})")
-            notify(cfg, f"🖨️ {job['file']} imprimiéndose en {printer.name} ({slots_text})")
+            self._set(job, "Imprimiendo", " · ".join(x for x in (summary, slots_text) if x))
+            notify(cfg, f"🖨️ {job['file']} imprimiéndose en {printer['name']} ({slots_text})")
         else:
-            self._set(job, "En la nube", "Lánzalo desde la app de Anycubic")
+            self._set(job, "En la nube", " · ".join(x for x in (summary, "lánzalo desde la app de Anycubic") if x))
             notify(cfg, f"☁️ {job['file']} laminado y subido a Anycubic Cloud")
-        move_done(cfg, model, ok=True)
-        if not cfg.get("keep_gcode", False):
-            try:
-                os.remove(gcode)
-            except OSError:
-                pass
+        self._drop_gcode(job)
+
+
+def check_printer_free(status: dict):
+    if not status["online"]:
+        raise ac.CloudError(f"La impresora «{status['name']}» no está conectada")
+    if status["busy"]:
+        raise ac.CloudError(f"La impresora «{status['name']}» está ocupada con otra impresión")
 
 
 def resolve_printer(cloud: ac.Client, cfg: dict) -> ac.Printer:
@@ -224,7 +359,7 @@ def notify(cfg: dict, text: str):
 def watch_folder(cfg: dict, jobs: Jobs, stop: threading.Event = None):
     """Each recipe has a subfolder (its "folder"); a model dropped in it is sliced with that recipe."""
     base = cfg["watch"]["folder"]
-    print_now = cfg["watch"]["mode"] == "print"
+    action = "print" if cfg["watch"]["mode"] == "print" else "upload"
     for recipe in cfg["recipes"]:
         os.makedirs(os.path.join(base, recipe.get("folder") or recipe["name"]), exist_ok=True)
     sizes: dict = {}
@@ -247,57 +382,114 @@ def watch_folder(cfg: dict, jobs: Jobs, stop: threading.Event = None):
                     continue
                 seen.add(path)
                 sizes.pop(path, None)
-                jobs.add(path, recipe["name"], print_now, "carpeta")
+                jobs.add(path, recipe["name"], action, "carpeta")
         stop.wait(5)
 
 
 # ---- Web page ----
 
-PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
+PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Kobra 4</title>
+<link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg"><meta name="theme-color" content="#2563eb">
 <style>
-body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#f4f4f6;color:#222;max-width:560px;margin:auto}
-h1{font-size:1.3em}.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:14px;box-shadow:0 1px 3px #0002}
-label{display:block;margin:10px 0 4px;font-weight:600}select,input[type=file],input[type=url]{width:100%;font-size:1em;padding:8px;box-sizing:border-box}
-button{width:100%;padding:14px;font-size:1.1em;border:0;border-radius:10px;background:#2563eb;color:#fff;margin-top:14px}
-button:disabled{background:#999}.row{display:flex;gap:8px;align-items:center;margin-top:10px}
-.job{border-top:1px solid #eee;padding:8px 0}.job b{display:block}.st{font-size:.9em;color:#555}
-.err{color:#b91c1c}.ok{color:#15803d}#msg{margin-top:10px}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0 auto;padding:12px;background:#f4f4f6;color:#222;max-width:560px}
+h1{font-size:1.25em;margin:4px 0 12px}.card{background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+label{display:block;margin:10px 0 4px;font-weight:600;font-size:.95em}
+select,input[type=file],input[type=url],input[type=number]{width:100%;font-size:1em;padding:9px;border:1px solid #ccc;border-radius:8px;background:#fff}
+.row{display:flex;gap:8px}.row>div{flex:1}.chk{display:flex;align-items:center;gap:8px;margin-top:10px;font-weight:500}
+.chk input{width:20px;height:20px}
+button{padding:13px;font-size:1em;border:0;border-radius:10px;background:#2563eb;color:#fff;font-weight:600}
+button.sec{background:#e5e7eb;color:#111}button.ok{background:#15803d}button.bad{background:#b91c1c}button:disabled{opacity:.5}
+.btns{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}.btns button{flex:1;min-width:30%}
+.slots{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.slot{border:2px solid #ddd;border-radius:10px;padding:6px 8px;text-align:center;min-width:62px;cursor:pointer;font-size:.85em;background:#fff}
+.slot.sel{border-color:#2563eb;box-shadow:0 0 0 2px #2563eb55}.slot.empty{opacity:.4;cursor:default}
+.dot{width:26px;height:26px;border-radius:50%;margin:0 auto 3px;border:1px solid #0003}
+.st{font-size:.9em;color:#555}.err{color:#b91c1c}.okc{color:#15803d}
+details summary{cursor:pointer;font-weight:600;margin-top:10px}
+.job{border-top:1px solid #eee;padding:9px 0}.job b{display:block;word-break:break-all}
+.job .btns button{padding:9px;min-width:0}
 </style></head><body>
 <h1>🖨️ Kobra 4</h1>
+<div class="card"><div id="pst" class="st">Consultando impresora…</div><div class="slots" id="slots"></div></div>
 <div class="card">
 <label>Modelo (STL, 3MF, OBJ, STEP)</label><input type="file" id="file" accept=".stl,.3mf,.obj,.step,.stp">
 <label>…o enlace directo al archivo</label><input type="url" id="url" placeholder="https://…/modelo.stl">
-<label>Receta</label><select id="recipe">__OPTIONS__</select>
-<div class="row"><input type="checkbox" id="print" checked><label for="print" style="margin:0">Imprimir ahora (la cama debe estar libre)</label></div>
-<button id="go">Enviar</button><div id="msg"></div></div>
+<label>Atajo</label><select id="recipe"><option value="">Personalizado</option>__OPTIONS__</select>
+<div class="row"><div><label>Boquilla</label><select id="printer"></select></div>
+<div><label>Calidad</label><select id="process"></select></div></div>
+<label>Filamento</label><select id="filament"></select>
+<details><summary>Más opciones</summary>
+<div class="row"><div><label>Soportes</label><select id="supports"><option value="">Del perfil</option>
+<option value="no">Sin soportes</option><option value="tree">Árbol (auto)</option><option value="normal">Normales (auto)</option></select></div>
+<div><label>Borde (brim)</label><select id="brim"><option value="">Del perfil</option><option value="no">Sin borde</option>
+<option value="auto">Automático</option><option value="outer">Exterior</option></select></div></div>
+<div class="row"><div><label>Relleno %</label><input type="number" id="infill" min="0" max="100" placeholder="Del perfil"></div>
+<div><label>Escala %</label><input type="number" id="scale" min="1" max="1000" value="100"></div></div>
+<label class="chk"><input type="checkbox" id="timelapse">Grabar timelapse</label>
+</details>
+<label class="chk"><input type="checkbox" id="level" __LEVEL__>Nivelar la cama antes de imprimir</label>
+<div class="btns"><button id="bprev">Laminar y ver</button><button class="ok" id="bprint">Imprimir ya</button>
+<button class="sec" id="bup">Solo subir a la nube</button></div>
+<div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
 <script>
-const $=id=>document.getElementById(id);
-$('go').onclick=async()=>{
-  const f=$('file').files[0],url=$('url').value.trim();
-  if(!f&&!url){$('msg').textContent='Elige un archivo o pega un enlace';return}
-  $('go').disabled=true;$('msg').textContent='Enviando…';
-  const h={'X-Recipe':encodeURIComponent($('recipe').value),'X-Print':$('print').checked?'1':'0'};
-  let r;
-  try{
-    if(f){h['X-Filename']=encodeURIComponent(f.name);r=await fetch('/api/upload',{method:'POST',headers:h,body:f})}
-    else{h['X-Url']=encodeURIComponent(url);r=await fetch('/api/upload',{method:'POST',headers:h})}
-    const t=await r.json();$('msg').innerHTML=r.ok?'<span class=ok>Recibido ✔</span>':'<span class=err>'+t.error+'</span>';
-    if(r.ok){$('file').value='';$('url').value=''}
-  }catch(e){$('msg').innerHTML='<span class=err>'+e+'</span>'}
-  $('go').disabled=false;load();
-};
-async function load(){
-  try{const j=await (await fetch('/api/jobs')).json();
-  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b><span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe} · ${x.state}${x.detail?' — '+x.detail:''}</span></div>`).join(''):'Ninguno todavía'}catch(e){}
-}
-load();setInterval(load,4000);
+const $=id=>document.getElementById(id);let cat=null,slot='auto',slotsData=[];
+const LS={get(k){try{return JSON.parse(localStorage.getItem('k4_'+k))}catch(e){return null}},set(k,v){try{localStorage.setItem('k4_'+k,JSON.stringify(v))}catch(e){}}};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function opts(sel,items,val){sel.innerHTML=items.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('');if(val&&items.some(i=>i[0]==val))sel.value=val}
+function fillPrinter(){const p=$('printer').value;
+ opts($('process'),cat.process[p].map(n=>[n,n.split(' @')[0]]),LS.get('process')||'0.20mm Standard @'+p);
+ const fl=[['auto','Según la ranura elegida']].concat(cat.filament[p].map(f=>[f.name,f.name.split(' @')[0]]));
+ opts($('filament'),fl,LS.get('filament')||'auto')}
+async function loadCat(){cat=await (await fetch('/api/catalog')).json();
+ opts($('printer'),cat.printers.map(p=>[p.name,p.nozzle+' mm']),LS.get('printer')||'Anycubic Kobra 4 0.4 nozzle');fillPrinter();
+ for(const k of ['supports','brim','infill']){const v=LS.get(k);if(v!==null)$(k).value=v}}
+$('printer').onchange=()=>{LS.set('printer',$('printer').value);fillPrinter()};
+for(const k of ['process','filament','supports','brim','infill'])$(k).onchange=()=>LS.set(k,$(k).value);
+$('recipe').onchange=()=>{const r=RECIPES[$('recipe').value];if(!r)return;
+ if(r.printer){$('printer').value=r.printer;fillPrinter()}if(r.process)$('process').value=r.process;if(r.filament)$('filament').value=r.filament;
+ $('supports').value=r.enable_support==='1'?(String(r.support_type||'').startsWith('tree')?'tree':'normal'):(r.enable_support==='0'?'no':'');
+ $('infill').value=r.sparse_infill_density?parseInt(r.sparse_infill_density):''};
+function drawSlots(){$('slots').innerHTML=[`<div class="slot ${slot=='auto'?'sel':''}" data-s="auto"><div class="dot" style="background:conic-gradient(red,orange,yellow,lime,cyan,blue,magenta,red)"></div>Auto</div>`]
+ .concat(slotsData.map(s=>`<div class="slot ${s.loaded?'':'empty'} ${slot==s.slot?'sel':''}" data-s="${s.slot}"><div class="dot" style="background:${s.loaded?esc(s.color):'#eee'}"></div>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</div>`)).join('');
+ document.querySelectorAll('.slot').forEach(el=>el.onclick=()=>{const v=el.dataset.s;const s=slotsData.find(x=>x.slot==v);if(s&&!s.loaded)return;slot=v;drawSlots()})}
+async function loadPrinter(){try{const r=await fetch('/api/printer');const p=await r.json();
+ if(!r.ok)throw new Error(p.error);slotsData=p.slots;
+ $('pst').innerHTML=`<b>${esc(p.name)}</b> · `+(p.online?(p.busy?'<span class=err>imprimiendo</span>':'<span class=okc>libre</span>'):'<span class=err>desconectada</span>')+(p.slots.length?' · elige ranura del ACE:':'');
+ drawSlots()}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+async function send(action){const f=$('file').files[0],url=$('url').value.trim();
+ if(!f&&!url){$('msg').textContent='Elige un archivo o pega un enlace';return}
+ const o={recipe:$('recipe').value,printer:$('printer').value,process:$('process').value,filament:$('filament').value,slot:slot,
+  supports:$('supports').value,brim:$('brim').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked};
+ if(action=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
+ document.querySelectorAll('.btns button').forEach(b=>b.disabled=true);$('msg').textContent='Enviando…';
+ const h={'X-Options':encodeURIComponent(JSON.stringify(o)),'X-Action':action};let r;
+ try{if(f){h['X-Filename']=encodeURIComponent(f.name);r=await fetch('/api/upload',{method:'POST',headers:h,body:f})}
+  else{h['X-Url']=encodeURIComponent(url);r=await fetch('/api/upload',{method:'POST',headers:h})}
+  const t=await r.json();$('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
+  if(r.ok){$('file').value='';$('url').value=''}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
+ document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);loadJobs()}
+$('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
+async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
+ const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST'});if(!r.ok)alert((await r.json()).error);loadJobs()}
+async function loadJobs(){try{const j=await (await fetch('/api/jobs')).json();
+ $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b><span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
+ (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
+const RECIPES=__RECIPES__;
+loadCat();loadPrinter();loadJobs();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);
 </script></body></html>"""
+
+MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
+            "background_color": "#f4f4f6", "theme_color": "#2563eb",
+            "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}
+ICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="12" '
+        'fill="#2563eb"/><rect x="18" y="18" width="28" height="12" fill="#fff"/><rect x="14" y="34" width="36" '
+        'height="14" fill="#fff"/></svg>')
 
 
 def escape_job(job: dict) -> dict:
-    return {k: html.escape(str(v)) if isinstance(v, str) else v for k, v in job.items()}
+    return {k: html.escape(str(v)) if isinstance(v, str) else v for k, v in job.items() if not k.startswith("_")}
 
 
 def make_handler(cfg: dict, jobs: Jobs):
@@ -328,31 +520,59 @@ def make_handler(cfg: dict, jobs: Jobs):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
 
+        def _json(self, status, obj):
+            self._send(status, json.dumps(obj, ensure_ascii=False))
+
         def do_GET(self):
+            if self.path == "/manifest.json":  # the browser fetches these without credentials
+                return self._send(200, json.dumps(MANIFEST), "application/manifest+json")
+            if self.path == "/icon.svg":
+                return self._send(200, ICON, "image/svg+xml")
             if not self._authorized():
                 return
-            if self.path == "/api/jobs":
-                with jobs.lock:
-                    data = [escape_job(j) for j in jobs.history]
-                self._send(200, json.dumps(data, ensure_ascii=False))
-            elif self.path in ("/", "/index.html"):
-                options = "".join(f'<option>{html.escape(r["name"])}</option>' for r in cfg["recipes"])
-                self._send(200, PAGE.replace("__OPTIONS__", options), "text/html; charset=utf-8")
-            else:
-                self._send(404, json.dumps({"error": "no existe"}))
+            try:
+                if self.path == "/api/jobs":
+                    with jobs.lock:
+                        data = [escape_job(j) for j in jobs.history]
+                    self._json(200, data)
+                elif self.path == "/api/catalog":
+                    self._json(200, slicing.kobra4_catalog(cfg["profiles_dir"]))
+                elif self.path == "/api/printer":
+                    self._json(200, jobs.printer_status())
+                elif self.path in ("/", "/index.html"):
+                    options = "".join(f'<option>{html.escape(r["name"])}</option>' for r in cfg["recipes"])
+                    recipes = json.dumps({r["name"]: r for r in cfg["recipes"]}, ensure_ascii=False).replace("</", "<\\/")
+                    page = (PAGE.replace("__OPTIONS__", options).replace("__RECIPES__", recipes)
+                            .replace("__LEVEL__", "checked" if cfg.get("auto_leveling") else ""))
+                    self._send(200, page, "text/html; charset=utf-8")
+                else:
+                    self._json(404, {"error": "no existe"})
+            except (ac.CloudError, slicing.SliceError, ValueError) as e:
+                self._json(502, {"error": str(e)})
 
         def do_POST(self):
             if not self._authorized():
                 return
-            if self.path != "/api/upload":
-                return self._send(404, json.dumps({"error": "no existe"}))
             try:
-                recipe = urllib.parse.unquote(self.headers.get("X-Recipe", ""))
-                find_recipe(cfg, recipe)
-                print_now = self.headers.get("X-Print") == "1"
+                parts = self.path.strip("/").split("/")
+                if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
+                    job = jobs.act(urllib.parse.unquote(parts[2]), parts[3])
+                    return self._json(200, escape_job(job))
+                if self.path != "/api/upload":
+                    return self._json(404, {"error": "no existe"})
+                options = json.loads(urllib.parse.unquote(self.headers.get("X-Options", "")) or "{}")
+                if not isinstance(options, dict):
+                    raise ValueError("Opciones no válidas")
+                if "X-Recipe" in self.headers:  # older page
+                    options["recipe"] = urllib.parse.unquote(self.headers["X-Recipe"])
+                action = self.headers.get("X-Action") or ("print" if self.headers.get("X-Print") == "1" else "upload")
+                if action not in ("print", "upload", "preview"):
+                    raise ValueError("Acción desconocida")
+                resolve_recipe(cfg, options)  # reject bad choices before receiving the file
                 inbox = os.path.join(cfg["work_dir"], "entrada")
                 os.makedirs(inbox, exist_ok=True)
                 url = urllib.parse.unquote(self.headers.get("X-Url", ""))
@@ -376,10 +596,10 @@ def make_handler(cfg: dict, jobs: Jobs):
                                 raise ValueError("La subida se cortó")
                             f.write(chunk)
                             remaining -= len(chunk)
-                job = jobs.add(name, recipe, print_now, "web")
-                self._send(200, json.dumps(escape_job(job), ensure_ascii=False))
+                job = jobs.add(name, options, action, "web")
+                self._json(200, escape_job(job))
             except Exception as e:
-                self._send(400, json.dumps({"error": html.escape(str(e))}, ensure_ascii=False))
+                self._json(400, {"error": str(e)})
 
     return Handler
 
@@ -461,10 +681,11 @@ def main():
     jobs = Jobs(cfg)
     if args.model:
         recipe = args.recipe or cfg["recipes"][0]["name"]
-        job = {"id": "cli", "file": os.path.basename(args.model), "recipe": recipe, "print": args.print,
-               "source": "cli", "state": "", "detail": "", "time": ""}
+        job = {"id": "cli", "file": os.path.basename(args.model), "recipe": recipe,
+               "action": "print" if args.print else "upload", "state": "", "detail": "", "ready": False,
+               "_recipe": resolve_recipe(cfg, {"recipe": recipe}), "_model": os.path.abspath(args.model), "_gcode": ""}
         try:
-            jobs.process(job, os.path.abspath(args.model))
+            jobs.run(job)
         except (ac.CloudError, slicing.SliceError, ValueError) as e:
             sys.exit(f"Error: {e}")
         print(f"{job['state']}. {job['detail']}")
