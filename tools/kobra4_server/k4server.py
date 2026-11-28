@@ -109,7 +109,7 @@ def save_user_recipe(cfg: dict, name: str, options: dict, delete: bool = False) 
         raise ValueError("Ponle un nombre al atajo")
     if not delete and any(r.get("name") == name for r in cfg["recipes"]):
         raise ValueError("Ya hay un atajo de serie con ese nombre")
-    keep = {k: options.get(k) for k in ("printer", "process", "filament", "slot", "supports", "infill", "brim", "scale",
+    keep = {k: options.get(k) for k in ("printer", "process", "filament", "slot", "supports", "infill", "brim", "bed", "scale",
                                         "level", "timelapse", "overrides") if options.get(k) not in (None, "", {})}
     recipes = [r for r in load_user_recipes(cfg) if r["name"] != name]
     if not delete:
@@ -141,6 +141,8 @@ DEFAULT_PRINTER = "Anycubic Kobra 4 0.4 nozzle"
 SUPPORTS = {"no": {"enable_support": "0"}, "tree": {"enable_support": "1", "support_type": "tree(auto)"},
             "normal": {"enable_support": "1", "support_type": "normal(auto)"}}
 BRIMS = {"no": "no_brim", "auto": "auto_brim", "outer": "outer_only"}
+BED_TYPES = ["Textured PEI Plate", "High Temp Plate", "Cool Plate", "Engineering Plate", "Textured Cool Plate",
+             "Supertack Plate"]
 
 
 def resolve_recipe(cfg: dict, options: dict) -> dict:
@@ -163,6 +165,9 @@ def resolve_recipe(cfg: dict, options: dict) -> dict:
         recipe.update(SUPPORTS[options["supports"]])
     if str(options.get("infill") or "").strip():
         recipe["sparse_infill_density"] = f"{int(float(options['infill']))}%"
+    if options.get("bed") in BED_TYPES:
+        recipe["curr_bed_type"] = options["bed"]
+    recipe.setdefault("curr_bed_type", cfg.get("bed_type") if cfg.get("bed_type") in BED_TYPES else BED_TYPES[0])
     if options.get("brim") in BRIMS:
         recipe["brim_type"] = BRIMS[options["brim"]]
     if str(options.get("scale") or "").strip() and float(options["scale"]) != 100:
@@ -651,6 +656,10 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <option value="no">Sin soportes</option><option value="tree">Árbol (auto)</option><option value="normal">Normales (auto)</option></select></div>
 <div><label>Borde (brim)</label><select id="brim"><option value="">Del perfil</option><option value="no">Sin borde</option>
 <option value="auto">Automático</option><option value="outer">Exterior</option></select></div></div>
+<label>Placa de la cama</label><select id="bed"><option value="Textured PEI Plate">PEI texturizada</option>
+<option value="High Temp Plate">PEI lisa / alta temperatura</option><option value="Cool Plate">Placa fría (Cool Plate)</option>
+<option value="Engineering Plate">Placa de ingeniería</option><option value="Textured Cool Plate">Placa fría texturizada</option>
+<option value="Supertack Plate">Supertack</option></select>
 <div class="row"><div><label>Relleno %</label><input type="number" id="infill" min="0" max="100" placeholder="Del perfil"></div>
 <div><label>Escala %</label><input type="number" id="scale" min="1" max="1000" value="100"></div></div>
 <label class="chk"><input type="checkbox" id="timelapse">Grabar timelapse</label>
@@ -677,11 +686,11 @@ function fillPrinter(){const p=$('printer').value;
  opts($('filament'),fl,LS.get('filament')||'auto')}
 async function loadCat(){cat=await jget(await fetch('/api/catalog'));
  opts($('printer'),cat.printers.map(p=>[p.name,p.nozzle+' mm']),LS.get('printer')||'Anycubic Kobra 4 0.4 nozzle');fillPrinter();
- for(const k of ['supports','brim','infill']){const v=LS.get(k);if(v!==null)$(k).value=v}}
+ for(const k of ['supports','brim','infill','bed']){const v=LS.get(k);if(v!==null)$(k).value=v}}
 $('printer').onchange=()=>{LS.set('printer',$('printer').value);fillPrinter()};
-for(const k of ['process','filament','supports','brim','infill'])$(k).onchange=()=>LS.set(k,$(k).value);
+for(const k of ['process','filament','supports','brim','infill','bed'])$(k).onchange=()=>LS.set(k,$(k).value);
 function curOpts(){return {printer:$('printer').value,process:$('process').value,filament:$('filament').value,slot:slot,
- supports:$('supports').value,brim:$('brim').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked,
+ supports:$('supports').value,brim:$('brim').value,bed:$('bed').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked,
  overrides:Object.assign({},ovr)}}
 async function saveRecipe(){const n=prompt('Nombre del atajo (guarda boquilla, calidad, filamento, ranura y opciones):');if(!n)return;
  const r=await fetch('/api/recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,options:curOpts()})});
@@ -690,7 +699,7 @@ async function delRecipe(){const n=$('recipe').value;if(!n||!USER[n]||!confirm('
  const r=await fetch('/api/recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,delete:true})});
  if(!r.ok){alert((await jget(r)).error);return}location.href='/'}
 function applyUser(o){if(o.printer){$('printer').value=o.printer;fillPrinter()}if(o.process)$('process').value=o.process;if(o.filament)$('filament').value=o.filament;
- for(const k of ['supports','brim','infill','scale'])$(k).value=o[k]||(k=='scale'?'100':'');$('level').checked=!!o.level;$('timelapse').checked=!!o.timelapse;
+ for(const k of ['supports','brim','infill','scale'])$(k).value=o[k]||(k=='scale'?'100':'');if(o.bed)$('bed').value=o.bed;$('level').checked=!!o.level;$('timelapse').checked=!!o.timelapse;
  slot=o.slot?String(o.slot):'auto';drawSlots();ovr=Object.assign({},o.overrides||{});refreshAll()}
 $('recipe').onchange=()=>{$('bdel').style.display=USER[$('recipe').value]?'':'none';const u=USER[$('recipe').value];if(u){applyUser(u);return}
  const r=RECIPES[$('recipe').value];if(!r)return;

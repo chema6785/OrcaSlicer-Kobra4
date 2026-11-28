@@ -148,8 +148,8 @@ def parse_definitions(print_config_cpp: str) -> dict:
             d["gui_type"] = gui.strip()
         if "def->multiline = true" in body or re.search(r"def->height\s*=", body):
             d["multiline"] = True
-        values = re.findall(r'def->enum_values\.push_back\(' + STRING + r'\)', body)
-        labels = [l_strings(x) for x in re.findall(r'def->enum_labels\.push_back\((.*?)\);', body)]
+        values = re.findall(r'def->enum_values\.(?:push|emplace)_back\(' + STRING + r'\)', body)
+        labels = [l_strings(x) for x in re.findall(r'def->enum_labels\.(?:push|emplace)_back\((.*?)\);', body)]
         block = re.search(r'def->enum_values\s*=\s*\{(.*?)\};', body, re.S)
         if block:
             values = [unescape(s) for s in re.findall(STRING, block.group(1))]
@@ -198,7 +198,9 @@ def build(root: str) -> dict:
                 name = tr(page["name"])
                 pages.append({"kind": kind, "name": name if kind == "process" else f"Filamento: {name}",
                               "groups": groups})
-    return {"pages": pages, "options": options}
+    # Limits of every option (also printer ones), so values the command line would refuse can be left out
+    ranges = {k: [d.get("min"), d.get("max")] for k, d in defs.items() if "min" in d or "max" in d}
+    return {"pages": pages, "options": options, "ranges": ranges}
 
 
 def main():
