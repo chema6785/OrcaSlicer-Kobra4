@@ -187,6 +187,10 @@ El programa de Windows es `k4gui.py` con esto mismo por debajo; también se pued
 
 ## Si algo falla
 
+Solo debe haber **un Kobra 4 Server abierto**. Al abrir una versión nueva, el programa busca otras copias abiertas
+(aunque estén ocultas junto al reloj) y ofrece cerrarlas; si no, el móvil podría seguir viendo la versión antigua.
+"Arrancar con Windows" pasa a abrir siempre la última copia que hayas abierto.
+
 La página muestra el motivo del error. Si dice "Sin respuesta del PC", comprueba que Kobra 4 Server está abierto (por
 ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se guardan con todos los detalles en
 `%LOCALAPPDATA%\Kobra4Server\trabajo\errores.log`, que es lo que hay que mirar para arreglarlos.

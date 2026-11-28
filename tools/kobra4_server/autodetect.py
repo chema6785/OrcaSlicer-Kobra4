@@ -115,6 +115,12 @@ def autostart_command() -> str:
     return f'"{pythonw if os.path.isfile(pythonw) else sys.executable}" "{os.path.abspath(sys.argv[0])}" --minimized'
 
 
+def refresh_autostart():
+    """When starting with Windows is on, point it at this copy of the program (the newest one opened)."""
+    if get_autostart():
+        set_autostart(True)
+
+
 def get_autostart() -> bool:
     if sys.platform != "win32":
         return False
@@ -191,3 +197,32 @@ def tailscale_serve(port: int, enable: bool):
         return url, f"Accesible desde fuera de casa en {url}"
     except Exception as e:
         return "", f"Tailscale falló: {e}"
+
+
+# ---- Only one copy running ----
+
+def other_instances() -> list:
+    """(name, pid) of other Kobra 4 Server programs running on Windows, whatever their file is called
+    (Kobra4Server.exe, Kobra4Server-v7.exe...). This program's own processes (the .exe starts two) are left out."""
+    if sys.platform != "win32":
+        return []
+    import csv
+    import io
+    mine = {os.getpid(), os.getppid()}
+    try:
+        out = _run(["tasklist", "/FO", "CSV", "/NH"]).stdout
+    except Exception:
+        return []
+    found = []
+    for row in csv.reader(io.StringIO(out)):
+        if len(row) >= 2 and row[0].lower().startswith("kobra4server") and row[1].isdigit() and int(row[1]) not in mine:
+            found.append((row[0], int(row[1])))
+    return found
+
+
+def close_instances(instances: list):
+    for _, pid in instances:
+        try:
+            _run(["taskkill", "/F", "/PID", str(pid)])
+        except Exception:
+            pass
