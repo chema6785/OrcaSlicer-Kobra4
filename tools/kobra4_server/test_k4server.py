@@ -184,6 +184,13 @@ class AllSettings(unittest.TestCase):
         self.assertEqual(process, {"wall_loops": "5", "ironing_type": "top"})
         self.assertEqual(filament, {"nozzle_temperature": ["230", "230"]})
 
+    def test_sanitize(self):
+        preset = {"filament_flush_temp": ["nil"], "filament_z_hop": ["nil", "0.4"], "retraction_distances_when_cut": ["0"],
+                  "layer_height": "0.2", "sparse_infill_density": "15%"}
+        dropped = slicing.sanitize(preset)
+        self.assertEqual(sorted(dropped), ["filament_flush_temp", "retraction_distances_when_cut"])
+        self.assertEqual(preset, {"filament_z_hop": ["0.4", "0.4"], "layer_height": "0.2", "sparse_infill_density": "15%"})
+
     def test_zip(self):
         import zipfile
         import k4server

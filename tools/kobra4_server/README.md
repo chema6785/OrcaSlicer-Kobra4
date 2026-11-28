@@ -59,7 +59,8 @@ duración.
   de Thingiverse): si tiene un solo modelo se usa ese, y si tiene varios la página te deja elegir cuál.
 - **Boquilla, calidad y filamento**, con los perfiles de la Kobra 4 del fork. "Según la ranura elegida" pone el perfil
   del material de esa ranura (PLA, PETG, Silk…).
-- **Más opciones:** soportes (árbol o normales), borde, relleno, escala y timelapse.
+- **Más opciones:** soportes (árbol o normales), borde, **placa de la cama** (PEI texturizada por defecto; el ABS, por
+  ejemplo, no se puede laminar con la placa fría), relleno, escala y timelapse.
 - **⚙️ Todos los ajustes de OrcaSlicer:** más de 400 ajustes de impresión y de filamento, en las mismas pestañas que en
   Orca (Calidad, Fuerza, Velocidad, Soportes, Multimaterial, Otros y las de Filamento), con sus nombres y su ayuda (ⓘ)
   en español y el valor del perfil elegido. Arriba hay un **buscador** ("costura", "retracción", "ventilador"…). Lo

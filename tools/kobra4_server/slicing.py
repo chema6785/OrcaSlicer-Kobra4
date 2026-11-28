@@ -53,6 +53,44 @@ def apply_overrides(preset: dict, overrides: dict, kind: str):
             preset[key] = str(value)
 
 
+def _out_of_range(value, limits) -> bool:
+    low, high = limits
+    for item in value if isinstance(value, list) else [value]:
+        text = str(item).strip()
+        if text.endswith("%"):
+            continue
+        try:
+            number = float(text)
+        except ValueError:
+            continue
+        if (low is not None and number < low) or (high is not None and number > high):
+            return True
+    return False
+
+
+def sanitize(preset: dict) -> list:
+    """Leaves out the values OrcaSlicer's command line refuses but its window tolerates: "nil" (meaning "use the
+    printer's value", which the window fills in) and values outside the option's limits in options the profile does
+    not use (such as cut retractions on the Kobra 4). The command line then uses the option's default. Returns the
+    keys left out."""
+    ranges = settings_schema().get("ranges", {})
+    dropped = []
+    for key in list(preset):
+        value = preset[key]
+        if value == "nil" or (isinstance(value, list) and value and all(v == "nil" for v in value)):
+            dropped.append(key)
+        elif isinstance(value, list) and "nil" in value:
+            fill = next(v for v in value if v != "nil")
+            preset[key] = [fill if v == "nil" else v for v in value]
+            continue
+        elif key in ranges and _out_of_range(value, ranges[key]):
+            dropped.append(key)
+        else:
+            continue
+        del preset[key]
+    return dropped
+
+
 def preset_values(vendor_dir: str, names: dict) -> dict:
     """The current value of every phone setting for the chosen process and filament presets, as text."""
     index = index_presets(vendor_dir)
@@ -167,16 +205,20 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
     index = index_presets(vendor_dir)
     work = tempfile.mkdtemp(prefix="k4-slice-")
     try:
-        machine = write_flat(flatten_preset(recipe["printer"], index), work, "machine.json")
+        machine = flatten_preset(recipe["printer"], index)
+        sanitize(machine)
+        machine = write_flat(machine, work, "machine.json")
         process = flatten_preset(recipe["process"], index)
-        for key in ("sparse_infill_density", "enable_support", "support_type", "brim_type"):
+        for key in ("sparse_infill_density", "enable_support", "support_type", "brim_type", "curr_bed_type"):
             if key in recipe:
                 process[key] = recipe[key]
         apply_overrides(process, recipe.get("overrides"), "process")
+        sanitize(process)
         process = write_flat(process, work, "process.json")
         filaments = []
         for i, (name, colour) in enumerate(recipe.get("filaments") or [(recipe["filament"], recipe.get("color"))]):
             preset = flatten_preset(name, index)
+            sanitize(preset)
             apply_overrides(preset, recipe.get("overrides"), "filament")
             if colour:
                 preset["filament_colour"] = [colour]
@@ -192,7 +234,12 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
         gcode = os.path.join(work, "plate_1.gcode")
         if not os.path.isfile(gcode):
-            tail = "\n".join((run.stdout + "\n" + run.stderr).strip().splitlines()[-15:])
+            output = (run.stdout + "\n" + run.stderr).strip()
+            tail = "\n".join(output.splitlines()[-15:])
+            if "Loading of a model file failed" in output:
+                raise SliceError("OrcaSlicer no pudo abrir el modelo: el archivo está dañado o no es un modelo válido.")
+            if "does not support filament" in output:
+                raise SliceError("La placa elegida no admite ese filamento: cambia la placa en «Más opciones».")
             raise SliceError(f"OrcaSlicer no generó G-code (código {run.returncode}).\n{tail}")
         os.makedirs(out_dir, exist_ok=True)
         base = os.path.splitext(os.path.basename(model))[0]
