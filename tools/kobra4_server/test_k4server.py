@@ -150,6 +150,13 @@ class Progress(unittest.TestCase):
         self.assertIsNone(ac.camera_session({"shengwang": dict(agora, rtc_token=None)}))
         self.assertEqual(ac.project_summary({"gcode_name": "a.gcode", "print_status": 2, "print_time": 42})["name"], "a")
 
+    def test_cloud_files(self):
+        f = ac.file_summary({"id": 5, "old_filename": "a.gcode", "size": 10, "thumbnail": "https://t", "url": "http://x"})
+        self.assertEqual((f["id"], f["name"], f["printable"], f["thumbnail"]), (5, "a", True, "https://t") if False else (5, "a.gcode", True, "https://t"))
+        self.assertNotIn("url", f)
+        self.assertFalse(ac.file_summary({"id": 6, "old_filename": "b.stl"})["printable"])
+        self.assertEqual(ac.start_print_order("1", 5, [], delete_after=False)["data"]["is_delete_file"], 0)
+
     def test_project_filaments(self):
         import zipfile
         with tempfile.TemporaryDirectory() as d:

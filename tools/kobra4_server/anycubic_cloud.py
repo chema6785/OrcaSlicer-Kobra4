@@ -159,14 +159,15 @@ def rgb_from_hex(colour: str) -> list:
 
 
 def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: bool = False,
-                      auto_leveling: bool = False) -> dict:
+                      auto_leveling: bool = False, delete_after: bool = True) -> dict:
     """mapping: list of dicts with paint_index, ams_index, material_type, paint_color, ams_color."""
     data = {
         "filetype": 0, "file_key": "", "file_name": "",
         "task_settings": {"ai_detect": 0, "camera_timelapse": 1 if timelapse else 0,
                           "auto_leveling": 1 if auto_leveling else 0},
         "file_id": file_id, "hollow_param": None,
-        "is_delete_file": 1,  # temporary cloud file, removed by the printer once printed
+        # A temporary cloud file is removed once printed; one from the user's cloud files stays
+        "is_delete_file": 1 if delete_after else 0,
         "matrix": "", "project_type": 1, "punching_param": None, "slice_param": None, "slice_size": None,
         "template_id": 0,
     }
@@ -282,6 +283,20 @@ def temperatures(printer_info):
 def job_order(printer_id: str, project_id: str, action: str) -> dict:
     return {"order_id": JOB_ORDERS[action], "printer_id": id_value(printer_id), "project_id": id_value(project_id),
             "data": None, "ams_info": None, "settings": None}
+
+
+def file_summary(d: dict) -> dict:
+    """A file in the user's Anycubic cloud (/work/index/files), as the phone lists it."""
+    name = str(d.get("old_filename") or d.get("filename") or "")
+    out = {"id": _int(d.get("id")), "name": name, "size": _int(d.get("size")), "time": _int(d.get("time")),
+           "printable": name.lower().endswith((".gcode", ".pwmb")) or bool(d.get("gcode_id"))}
+    for key in ("thumbnail", "url"):
+        if isinstance(d.get(key), str) and d[key].startswith("https://"):
+            out[key] = d[key]
+    for key in ("material_name", "layer_height", "supplies_usage", "estimate"):
+        if d.get(key) not in (None, "", 0, "0"):
+            out[key] = d[key]
+    return out
 
 
 def file_not_ready(error: str) -> bool:
@@ -498,12 +513,23 @@ class Client:
     def list_projects(self):
         return self.call("GET", "/work/project/getProjects?page=1&limit=10")
 
+    def list_files(self, page: int = 1, limit: int = 20) -> list:
+        data = self.call("POST", "/work/index/files", {"page": page, "limit": limit})
+        return [file_summary(d) for d in (data if isinstance(data, list) else []) if isinstance(d, dict)]
+
+    def delete_files(self, ids: list):
+        return self.call("POST", "/work/index/delFiles", {"idArr": [int(i) for i in ids]})
+
+    def user_store(self) -> dict:
+        data = self.call("POST", "/work/index/getUserStore", {})
+        return {"used": str(data.get("used") or ""), "total": str(data.get("total") or "")} if isinstance(data, dict) else {}
+
     def send_order(self, order: dict):
         return self.call("POST", "/work/operation/sendOrder", order)
 
     def start_print(self, printer_id: str, file_id: int, mapping: list, timelapse: bool = False,
-                    auto_leveling: bool = False):
-        order = start_print_order(printer_id, file_id, mapping, timelapse, auto_leveling)
+                    auto_leveling: bool = False, delete_after: bool = True):
+        order = start_print_order(printer_id, file_id, mapping, timelapse, auto_leveling, delete_after)
         for attempt in range(1, FILE_READ_ATTEMPTS + 1):
             try:
                 return self.send_order(order)
@@ -528,3 +554,14 @@ def _put_file(url: str, path: str, size: int):
                 raise CloudError(f"La subida falló (HTTP {resp.status})")
     finally:
         conn.close()
+
+
+def remote_paint_info(url: str) -> list:
+    """The ACE header of a G-code in the cloud, read from its first bytes only."""
+    try:
+        req = urllib.request.Request(url, headers={"Range": "bytes=0-262143"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            head = resp.read(262144).decode("utf-8", "replace")
+    except Exception:
+        return []
+    return read_paint_info(head.splitlines())
