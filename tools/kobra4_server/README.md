@@ -75,13 +75,21 @@ Android.
 - Instala **Tailscale** desde Google Play.
 - Inicia sesión **con la misma cuenta** que en el PC y acepta crear la VPN.
 
-**3. En Kobra 4 Server**
-- Con el servidor en marcha, marca **"Acceso desde fuera de casa (Tailscale, HTTPS)"**.
-- En *Actividad* debe salir "Accesible desde fuera de casa en https://….ts.net", y el QR cambia a esa dirección.
-- Si sale un aviso de **HTTPS**, entra en **login.tailscale.com/admin/dns**, activa **MagicDNS** y **HTTPS
-  Certificates** y vuelve a marcar la casilla.
+**3. Activa HTTPS en Tailscale (imprescindible, una sola vez)**
 
-**4. En el móvil, una sola vez**
+Sin esto, el programa se queda en "Configurando Tailscale…" y no llega a dar la dirección.
+- Entra en **login.tailscale.com/admin/dns** (o, en la ventana de Tailscale del PC, **Open admin console → DNS**).
+- Comprueba que **MagicDNS** está activado.
+- Más abajo, en **HTTPS Certificates**, pulsa **Enable HTTPS** y confirma.
+
+**4. En Kobra 4 Server**
+- Con el servidor en marcha, marca **"Acceso desde fuera de casa (Tailscale, HTTPS)"**. La primera vez puede tardar
+  hasta un minuto.
+- En *Actividad* debe salir "Accesible desde fuera de casa en https://….ts.net", y el QR cambia a esa dirección.
+- Si se queda en "Configurando Tailscale…" o sale un aviso de HTTPS, revisa el paso 3, desmarca la casilla y vuelve
+  a marcarla.
+
+**5. En el móvil, una sola vez**
 - Abre la dirección `https://….ts.net` en **Chrome** (escaneando el QR). La primera vez puede tardar unos segundos
   mientras se crea el certificado.
 - Entra con la contraseña y, en el menú ⋮, pulsa **"Añadir a pantalla de inicio"** o **"Instalar app"**.
