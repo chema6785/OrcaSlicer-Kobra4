@@ -420,8 +420,30 @@ class App:
         self.root.destroy()
 
 
+def close_other_copies(root):
+    """Another Kobra 4 Server (an older version, maybe running hidden next to the clock) would keep answering the
+    phone, so offer to close it before starting."""
+    others = ad.other_instances()
+    if not others:
+        return
+    names = ", ".join(sorted({name for name, _ in others}))
+    if messagebox.askyesno("Kobra 4 Server", f"Hay otro Kobra 4 Server abierto ({names}).\n\n"
+                           "Si sigue abierto, el móvil puede seguir viendo esa versión. ¿Lo cierro para usar esta?",
+                           parent=root):
+        ad.close_instances(others)
+        import time
+        time.sleep(1.5)
+
+
 def main():
     root = tk.Tk()
+    root.withdraw()
+    close_other_copies(root)
+    try:
+        ad.refresh_autostart()
+    except OSError:
+        pass
+    root.deiconify()
     try:
         ttk.Style().theme_use("vista")
     except tk.TclError:

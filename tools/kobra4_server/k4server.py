@@ -1171,8 +1171,19 @@ def check(cfg: dict):
         print(line)
 
 
+class _Server(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second program listen on a port already in use, and the phone may then keep
+    # talking to an older copy of this server. Without it, starting fails clearly instead.
+    allow_reuse_address = sys.platform != "win32"
+
+
 def make_server(cfg: dict, jobs: Jobs) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((cfg["web"].get("host", "0.0.0.0"), int(cfg["web"]["port"])), make_handler(cfg, jobs))
+    try:
+        return _Server((cfg["web"].get("host", "0.0.0.0"), int(cfg["web"]["port"])), make_handler(cfg, jobs))
+    except OSError as e:
+        if getattr(e, "winerror", None) == 10048 or e.errno in (98, 48, 10048):
+            raise OSError(f"El puerto {cfg['web']['port']} ya lo usa otro programa (¿otro Kobra 4 Server abierto?)")
+        raise
 
 
 def main():
