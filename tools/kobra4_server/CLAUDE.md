@@ -39,6 +39,9 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 
 ## Cómo trabajar
 
+En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (por ejemplo `py test_k4server.py`,
+`py k4gui.py`, `py -m pip install …`).
+
 1. Cambios en esta carpeta. Sube `VERSION` en `k4server.py` en cada versión que se entregue, y actualiza `README.md`
    (versión arriba y la función nueva en su sitio).
 2. Tests: `python test_k4server.py` (con `pip install pillow qrcode` también corren los de la vista previa).
