@@ -20,6 +20,26 @@ class SliceError(Exception):
     pass
 
 
+def has_json_presets(vendor_dir: str) -> bool:
+    return bool(vendor_dir) and bool(glob.glob(os.path.join(vendor_dir, "machine", "*.json")))
+
+
+def find_profiles_dir(orca_exe: str, configured: str = "") -> str:
+    """The Anycubic profiles as JSON files. Recent builds of the fork ship them only packed into a binary cache
+    (resources/profiles/Anycubic.opc), which the command line still reads but this tool cannot list, so it falls back
+    to the copy bundled with Kobra4Server.exe, or to the repository's when run from a checkout."""
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [configured,
+                  os.path.join(os.path.dirname(orca_exe or ""), "resources", "profiles", "Anycubic"),
+                  os.path.join(getattr(sys, "_MEIPASS", here), "profiles", "Anycubic"),
+                  os.path.join(here, "..", "..", "resources", "profiles", "Anycubic")]
+    for path in candidates:
+        if path and has_json_presets(path):
+            return os.path.normpath(path)
+    return configured or candidates[1]
+
+
 def index_presets(vendor_dir: str) -> dict:
     """name -> path of every preset JSON in a vendor folder (machine, process and filament)."""
     index = {}

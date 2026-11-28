@@ -48,7 +48,7 @@ jobs:
           python -c "from PIL import Image, ImageDraw; im = Image.new('RGBA', (256, 256), (0, 0, 0, 0)); d = ImageDraw.Draw(im); d.rounded_rectangle((16, 16, 240, 240), 48, fill='#2563eb'); d.rectangle((72, 72, 184, 120), fill='white'); d.rectangle((56, 136, 200, 192), fill='white'); im.save('icon.ico', sizes=[(16, 16), (32, 32), (48, 48), (256, 256)])"
 
       - name: Build Kobra4Server.exe
-        run: python -m PyInstaller --noconfirm --onefile --windowed --name Kobra4Server --icon icon.ico --hidden-import pystray._win32 k4gui.py
+        run: python -m PyInstaller --noconfirm --onefile --windowed --name Kobra4Server --icon icon.ico --hidden-import pystray._win32 --add-data "../../resources/profiles/Anycubic;profiles/Anycubic" k4gui.py
 
       - uses: actions/upload-artifact@v4
         with:
