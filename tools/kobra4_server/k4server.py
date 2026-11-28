@@ -49,6 +49,9 @@ def normalize_config(cfg: dict, work_dir: str = "") -> dict:
     cfg["orca_path"] = orca
     cfg["profiles_dir"] = slicing.find_profiles_dir(orca, cfg.get("profiles_dir", ""))
     cfg.setdefault("work_dir", work_dir or os.path.join(HERE, "trabajo"))
+    global ERROR_LOG
+    ERROR_LOG = os.path.join(cfg["work_dir"], "errores.log")
+    cfg.setdefault("user_recipes_path", os.path.join(os.path.dirname(cfg["work_dir"]), "atajos.json"))
     cfg.setdefault("web", {})
     cfg["web"].setdefault("port", 8765)
     cfg.setdefault("watch", {})
@@ -69,7 +72,42 @@ def load_config(path: str) -> dict:
         sys.exit(str(e))
 
 
+def load_user_recipes(cfg: dict) -> list:
+    """Shortcuts saved from the phone page, kept in their own file so the window never overwrites them."""
+    try:
+        with open(cfg.get("user_recipes_path", ""), encoding="utf-8") as f:
+            data = json.load(f)
+        return [r for r in data if isinstance(r, dict) and r.get("name") and isinstance(r.get("options"), dict)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def save_user_recipe(cfg: dict, name: str, options: dict, delete: bool = False) -> list:
+    name = (name or "").strip()[:40]
+    if not name:
+        raise ValueError("Ponle un nombre al atajo")
+    if not delete and any(r.get("name") == name for r in cfg["recipes"]):
+        raise ValueError("Ya hay un atajo de serie con ese nombre")
+    keep = {k: options.get(k) for k in ("printer", "process", "filament", "slot", "supports", "infill", "brim", "scale",
+                                        "level", "timelapse") if options.get(k) not in (None, "")}
+    recipes = [r for r in load_user_recipes(cfg) if r["name"] != name]
+    if not delete:
+        if keep.get("slot") == "auto":
+            keep.pop("slot")
+        resolve_recipe(cfg, keep)  # refuse choices that would not slice
+        recipes.append({"name": name, "options": keep})
+    path = cfg["user_recipes_path"]
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(recipes, f, indent=2, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+    return recipes
+
+
 def find_recipe(cfg: dict, name: str) -> dict:
+    for recipe in load_user_recipes(cfg):
+        if recipe["name"] == name:
+            return resolve_recipe(cfg, recipe["options"])
     for recipe in cfg["recipes"]:
         if name in (recipe.get("name"), recipe.get("folder")):
             return recipe
@@ -231,7 +269,7 @@ class Jobs:
                 self._set(job, "Error", str(e))
                 notify(self.cfg, f"❌ {job['file']}: {e}")
                 if not isinstance(e, (ac.CloudError, slicing.SliceError, ValueError)):
-                    traceback.print_exc()
+                    log_exception(f"trabajo {job['file']}", e)
                 self._drop_gcode(job)
                 move_done(self.cfg, job["_model"], ok=False)
 
@@ -469,6 +507,21 @@ def log(text: str):
             pass
 
 
+ERROR_LOG = ""  # set by normalize_config: a file where unexpected errors are written with their traceback
+
+
+def log_exception(where: str, error: Exception):
+    """An unexpected error: a short line in the activity log, and the whole traceback in the error log file."""
+    log(f"⚠️ Error inesperado en {where}: {type(error).__name__}: {error}")
+    if ERROR_LOG:
+        try:
+            os.makedirs(os.path.dirname(ERROR_LOG), exist_ok=True)
+            with open(ERROR_LOG, "a", encoding="utf-8") as f:
+                f.write(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] {where}\n{traceback.format_exc()}")
+        except OSError:
+            pass
+
+
 def notify(cfg: dict, text: str):
     log(text)
     topic = cfg.get("ntfy_topic")
@@ -552,6 +605,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <label>Modelo (STL, 3MF, OBJ, STEP)</label><input type="file" id="file" accept=".stl,.3mf,.obj,.step,.stp">
 <label>…o enlace directo al archivo</label><input type="url" id="url" placeholder="https://…/modelo.stl">
 <label>Atajo</label><select id="recipe"><option value="">Personalizado</option>__OPTIONS__</select>
+<div class="form"><button class="sec" onclick="saveRecipe()">💾 Guardar como atajo</button>
+<button class="sec" id="bdel" style="display:none" onclick="delRecipe()">🗑️ Borrar atajo</button></div>
 <div class="row"><div><label>Boquilla</label><select id="printer"></select></div>
 <div><label>Calidad</label><select id="process"></select></div></div>
 <label>Filamento</label><select id="filament"></select>
@@ -571,7 +626,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
 <div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div></div>
 <script>
-const $=id=>document.getElementById(id);let cat=null,slot='auto',slotsData=[];
+const $=id=>document.getElementById(id);
+async function jget(r){const t=await r.text();try{return JSON.parse(t)}catch(e){throw new Error(r.status==401?'Vuelve a entrar con la contraseña':'Sin respuesta del PC: comprueba que Kobra 4 Server está abierto y vuelve a intentarlo')}}let cat=null,slot='auto',slotsData=[];
 const LS={get(k){try{return JSON.parse(localStorage.getItem('k4_'+k))}catch(e){return null}},set(k,v){try{localStorage.setItem('k4_'+k,JSON.stringify(v))}catch(e){}}};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function opts(sel,items,val){sel.innerHTML=items.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('');if(val&&items.some(i=>i[0]==val))sel.value=val}
@@ -579,12 +635,24 @@ function fillPrinter(){const p=$('printer').value;
  opts($('process'),cat.process[p].map(n=>[n,n.split(' @')[0]]),LS.get('process')||'0.20mm Standard @'+p);
  const fl=[['auto','Según la ranura elegida']].concat(cat.filament[p].map(f=>[f.name,f.name.split(' @')[0]]));
  opts($('filament'),fl,LS.get('filament')||'auto')}
-async function loadCat(){cat=await (await fetch('/api/catalog')).json();
+async function loadCat(){cat=await jget(await fetch('/api/catalog'));
  opts($('printer'),cat.printers.map(p=>[p.name,p.nozzle+' mm']),LS.get('printer')||'Anycubic Kobra 4 0.4 nozzle');fillPrinter();
  for(const k of ['supports','brim','infill']){const v=LS.get(k);if(v!==null)$(k).value=v}}
 $('printer').onchange=()=>{LS.set('printer',$('printer').value);fillPrinter()};
 for(const k of ['process','filament','supports','brim','infill'])$(k).onchange=()=>LS.set(k,$(k).value);
-$('recipe').onchange=()=>{const r=RECIPES[$('recipe').value];if(!r)return;
+function curOpts(){return {printer:$('printer').value,process:$('process').value,filament:$('filament').value,slot:slot,
+ supports:$('supports').value,brim:$('brim').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked}}
+async function saveRecipe(){const n=prompt('Nombre del atajo (guarda boquilla, calidad, filamento, ranura y opciones):');if(!n)return;
+ const r=await fetch('/api/recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,options:curOpts()})});
+ const t=await jget(r);if(!r.ok){alert(t.error);return}location.href='/?atajo='+encodeURIComponent(n)}
+async function delRecipe(){const n=$('recipe').value;if(!n||!USER[n]||!confirm('¿Borrar el atajo «'+n+'»?'))return;
+ const r=await fetch('/api/recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,delete:true})});
+ if(!r.ok){alert((await jget(r)).error);return}location.href='/'}
+function applyUser(o){if(o.printer){$('printer').value=o.printer;fillPrinter()}if(o.process)$('process').value=o.process;if(o.filament)$('filament').value=o.filament;
+ for(const k of ['supports','brim','infill','scale'])$(k).value=o[k]||(k=='scale'?'100':'');$('level').checked=!!o.level;$('timelapse').checked=!!o.timelapse;
+ slot=o.slot?String(o.slot):'auto';drawSlots()}
+$('recipe').onchange=()=>{$('bdel').style.display=USER[$('recipe').value]?'':'none';const u=USER[$('recipe').value];if(u){applyUser(u);return}
+ const r=RECIPES[$('recipe').value];if(!r)return;
  if(r.printer){$('printer').value=r.printer;fillPrinter()}if(r.process)$('process').value=r.process;if(r.filament)$('filament').value=r.filament;
  $('supports').value=r.enable_support==='1'?(String(r.support_type||'').startsWith('tree')?'tree':'normal'):(r.enable_support==='0'?'no':'');
  $('infill').value=r.sparse_infill_density?parseInt(r.sparse_infill_density):''};
@@ -598,21 +666,21 @@ function toggleEdit(){editing=!editing;$('bedit').textContent=editing?'✔ Termi
 function editSlot(s){$('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot}:</b><select id=emat>${MATS.map(m=>`<option ${m==s.type?'selected':''}>${m}</option>`).join('')}</select>
  <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${s.slot})">Guardar</button></div>`}
 async function saveSlot(n){const r=await fetch('/api/ace/slot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,type:$('emat').value,color:$('ecol').value})});
- if(!r.ok){alert((await r.json()).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Guardado ✔ (tarda unos segundos en verse)</div>';setTimeout(loadPrinter,4000)}
+ if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Guardado ✔ (tarda unos segundos en verse)</div>';setTimeout(loadPrinter,4000)}
 function drawAce(units){$('ace').innerHTML=units.map(u=>`<div class=ace><b>ACE ${u.index+1}</b> · 💧 ${u.humidity>=0?u.humidity+' %':'—'}${u.temp>=0?' · '+u.temp+' °C':''}<br>`+
  (u.drying?`<span class=okc>Secando a ${u.dry_temp} °C${u.dry_remain>0?' · quedan '+hm(u.dry_remain):''}</span> <button class=bad style="padding:6px 10px" onclick="dry(${u.index},0)">Parar</button>`:
  `<div class=form><select id=dt${u.index}><option value=45>PLA 45 °C</option><option value=50>TPU 50 °C</option><option value=55>PETG 55 °C</option><option value=60>ABS/ASA 60 °C</option></select>
  <select id=dh${u.index}>${[2,4,6,8,12].map(h=>`<option value=${h} ${h==4?'selected':''}>${h} h</option>`).join('')}</select><button class=sec onclick="dry(${u.index},1)">♨️ Secar</button></div>`)+'</div>').join('')}
 async function dry(i,on){const body=on?{unit:i,temp:+$('dt'+i).value,minutes:+$('dh'+i).value*60}:{unit:i,temp:0,minutes:0};
  const r=await fetch('/api/ace/dry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
- if(!r.ok)alert((await r.json()).error);setTimeout(loadPrinter,3000)}
+ if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,3000)}
 const ST={1:'⏳ imprimiendo',2:'✅ terminada',3:'⏹️ cancelada',4:'⏳ descargando',5:'⏳ comprobando',6:'⏳ precalentando'};
-async function loadHist(){try{const r=await fetch('/api/history');const h=await r.json();if(!r.ok)throw new Error(h.error);
+async function loadHist(){try{const r=await fetch('/api/history');const h=await jget(r);if(!r.ok)throw new Error(h.error);
  $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:''}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'estado '+x.status}`+
  `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}</div></div>`).join(''):'Sin impresiones'}
  catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
-async function loadPrinter(){try{const r=await fetch('/api/printer');const p=await r.json();
+async function loadPrinter(){try{const r=await fetch('/api/printer');const p=await jget(r);
  if(!r.ok)throw new Error(p.error);slotsData=p.slots;
  const t=(p.nozzle>=0?` · 🔥 ${p.nozzle}° / ${p.bed}°`:'');
  $('pst').innerHTML=`<b>${esc(p.name)}</b> · `+(p.online?(p.busy?'<span class=err>ocupada</span>':'<span class=okc>libre</span>'):'<span class=err>desconectada</span>')+t;
@@ -622,7 +690,7 @@ async function loadPrinter(){try{const r=await fetch('/api/printer');const p=awa
   `<div class=btns>${j.paused?'<button class=ok onclick="ctl(\'resume\')">Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">Pausar</button>'}<button class=bad onclick="ctl(\'stop\')">Detener</button></div>`:'';
  drawSlots();drawAce(p.ace||[])}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
- const r=await fetch('/api/printer/'+a,{method:'POST'});if(!r.ok)alert((await r.json()).error);setTimeout(loadPrinter,1500)}
+ const r=await fetch('/api/printer/'+a,{method:'POST'});if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,1500)}
 const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
 if(pending){$('shared').style.display='';$('shared').innerHTML='📎 Archivo compartido: <b>'+esc(qs.get('name')||'')+'</b><br><span class=st>Elige las opciones y pulsa un botón.</span>'}
 if(qs.get('url'))$('url').value=qs.get('url');
@@ -636,18 +704,18 @@ async function send(action){const f=$('file').files[0],url=$('url').value.trim()
  try{if(pending&&!f&&!url){h['X-Pending']=pending;r=await fetch('/api/upload',{method:'POST',headers:h})}
   else if(f){h['X-Filename']=encodeURIComponent(f.name);r=await fetch('/api/upload',{method:'POST',headers:h,body:f})}
   else{h['X-Url']=encodeURIComponent(url);r=await fetch('/api/upload',{method:'POST',headers:h})}
-  const t=await r.json();$('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
+  const t=await jget(r);$('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
   if(r.ok){$('file').value='';$('url').value='';if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);loadJobs()}
 $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
- const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST'});if(!r.ok)alert((await r.json()).error);loadJobs()}
-async function loadJobs(){try{const j=await (await fetch('/api/jobs')).json();
+ const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST'});if(!r.ok)alert((await jget(r)).error);loadJobs()}
+async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b><span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
-const RECIPES=__RECIPES__;
+const RECIPES=__RECIPES__;const USER=__USER__;
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-loadCat();loadPrinter();loadJobs();loadHist();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
+loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
@@ -682,7 +750,7 @@ async function play(u){const t=await client.subscribe(u,'video');t.play(document
 async function start(){
  if(!isSecureContext){show('La cámara solo funciona por HTTPS: ábrela desde la dirección https://…ts.net de Tailscale (o en el propio PC).');return}
  let A;try{A=await sdk(0)}catch(e){show('No se pudo cargar el reproductor de vídeo. Comprueba la conexión a internet.');return}
- let s;try{const r=await fetch('/api/camera',{method:'POST'});s=await r.json();if(!r.ok)throw new Error(s.error)}catch(e){show('No se pudo abrir la cámara: '+(e.message||e));return}
+ let s;try{const r=await fetch('/api/camera',{method:'POST'});const t=await r.text();try{s=JSON.parse(t)}catch(x){throw new Error('sin respuesta del PC')}if(!r.ok)throw new Error(s.error)}catch(e){show('No se pudo abrir la cámara: '+(e.message||e));return}
  A.setLogLevel(3);client=A.createClient({mode:'live',codec:'h264',role:'host'});
  client.on('user-published',(u,m)=>{if(m==='video')play(u)});const end=()=>show('La emisión ha terminado. Vuelve a abrir la cámara.');
  client.on('user-unpublished',end);client.on('user-left',end);client.on('token-privilege-did-expire',end);
@@ -824,15 +892,23 @@ def make_handler(cfg: dict, jobs: Jobs):
                 elif self.path == "/camera":
                     self._send(200, CAMERA_PAGE, "text/html; charset=utf-8")
                 elif self.path in ("/", "/index.html") or self.path.startswith("/?"):
+                    user = load_user_recipes(cfg)
                     options = "".join(f'<option>{html.escape(r["name"])}</option>' for r in cfg["recipes"])
+                    if user:
+                        options += '<optgroup label="Mis atajos">' + "".join(
+                            f'<option>{html.escape(r["name"])}</option>' for r in user) + "</optgroup>"
                     recipes = json.dumps({r["name"]: r for r in cfg["recipes"]}, ensure_ascii=False).replace("</", "<\\/")
-                    page = (PAGE.replace("__OPTIONS__", options).replace("__RECIPES__", recipes)
+                    users = json.dumps({r["name"]: r["options"] for r in user}, ensure_ascii=False).replace("</", "<\\/")
+                    page = (PAGE.replace("__OPTIONS__", options).replace("__RECIPES__", recipes).replace("__USER__", users)
                             .replace("__LEVEL__", "checked" if cfg.get("auto_leveling") else ""))
                     self._send(200, page, "text/html; charset=utf-8")
                 else:
                     self._json(404, {"error": "no existe"})
             except (ac.CloudError, slicing.SliceError, ValueError) as e:
                 self._json(502, {"error": str(e)})
+            except Exception as e:  # never leave the phone with an empty answer
+                log_exception(self.path, e)
+                self._json(500, {"error": f"Error inesperado ({type(e).__name__}: {e}). Detalles en errores.log"})
 
         def do_POST(self):
             if self.path == "/login":
@@ -851,6 +927,10 @@ def make_handler(cfg: dict, jobs: Jobs):
                 parts = self.path.strip("/").split("/")
                 if len(parts) == 3 and parts[:2] == ["api", "printer"]:
                     return self._json(200, jobs.control(parts[2]))
+                if self.path == "/api/recipes":
+                    body = json.loads(self._read_body(20000) or b"{}")
+                    save_user_recipe(cfg, str(body.get("name") or ""), body.get("options") or {}, bool(body.get("delete")))
+                    return self._json(200, {"ok": True})
                 if self.path == "/api/camera":
                     return self._json(200, jobs.camera())
                 if self.path in ("/api/ace/dry", "/api/ace/slot"):
@@ -904,8 +984,11 @@ def make_handler(cfg: dict, jobs: Jobs):
                             remaining -= len(chunk)
                 job = jobs.add(name, options, action, "web")
                 self._json(200, escape_job(job))
-            except Exception as e:
+            except (ac.CloudError, slicing.SliceError, ValueError, KeyError) as e:
                 self._json(400, {"error": str(e)})
+            except Exception as e:
+                log_exception(self.path, e)
+                self._json(500, {"error": f"Error inesperado ({type(e).__name__}: {e}). Detalles en errores.log"})
 
         def _share(self):
             """Android's "Share" with the installed page: keep the file and open the page to choose the options."""

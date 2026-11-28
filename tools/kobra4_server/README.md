@@ -60,7 +60,9 @@ duración.
   del material de esa ranura (PLA, PETG, Silk…).
 - **Más opciones:** soportes (árbol o normales), borde, relleno, escala y timelapse.
 - **Nivelar la cama antes de imprimir.**
-- **Atajos:** rellenan todo de una vez con una receta (ver más abajo).
+- **Atajos:** rellenan todo de una vez. Además de los cuatro de serie, con **💾 Guardar como atajo** guardas lo que
+  tengas elegido (boquilla, calidad, filamento, ranura y opciones) con el nombre que quieras; aparece en "Mis atajos" y
+  se puede borrar con **🗑️ Borrar atajo**. Se guardan en `%LOCALAPPDATA%\Kobra4Server\atajos.json`.
 
 Y luego:
 - **Laminar y ver:** lamina y enseña el **tiempo y los gramos**; después eliges *Imprimir*, *A la nube* o *Descartar*.
@@ -175,6 +177,12 @@ Un solo modelo, sin servidor: `python k4server.py modelo.stl -r "PLA 0.4 estánd
 
 El programa de Windows es `k4gui.py` con esto mismo por debajo; también se puede abrir con `python k4gui.py`
 (el QR y el icono junto al reloj necesitan `pip install qrcode pillow pystray`).
+
+## Si algo falla
+
+La página muestra el motivo del error. Si dice "Sin respuesta del PC", comprueba que Kobra 4 Server está abierto (por
+ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se guardan con todos los detalles en
+`%LOCALAPPDATA%\Kobra4Server\trabajo\errores.log`, que es lo que hay que mirar para arreglarlos.
 
 ## Seguridad
 
