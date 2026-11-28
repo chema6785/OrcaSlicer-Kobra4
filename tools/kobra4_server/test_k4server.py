@@ -263,6 +263,26 @@ class AutoDetect(unittest.TestCase):
             self.assertEqual(json.load(f)["recipes"], ad.DEFAULT_RECIPES)
 
 
+class BambuProjects(unittest.TestCase):
+    def test_invalid_keys_and_project_copy(self):
+        import zipfile
+        out = ("Param values in 3mf/config error: \nretraction_distances_when_cut: 0 not in range [10, 18]\n"
+               "  z_hop: -1 not in range [0, 5]\nother line\n")
+        self.assertEqual(slicing.invalid_project_keys(out), {"retraction_distances_when_cut", "z_hop"})
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "pieza.3mf")
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("3D/3dmodel.model", "<model/>")
+                z.writestr("Metadata/project_settings.config",
+                           json.dumps({"retraction_distances_when_cut": ["0"], "layer_height": "0.2"}))
+            copy = slicing.project_without_keys(src, {"retraction_distances_when_cut"}, d)
+            self.assertEqual(os.path.basename(copy), "pieza.3mf")
+            self.assertNotEqual(copy, src)
+            with zipfile.ZipFile(copy) as z:
+                self.assertEqual(json.loads(z.read("Metadata/project_settings.config")), {"layer_height": "0.2"})
+                self.assertEqual(z.read("3D/3dmodel.model"), b"<model/>")
+
+
 def write(path, data: bytes):
     with open(path, "wb") as f:
         f.write(data)

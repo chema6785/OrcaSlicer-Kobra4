@@ -39,7 +39,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "14"
+VERSION = "15"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))

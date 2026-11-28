@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 14 · creado por **chema6785**.*
+*Versión 15 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -115,6 +115,12 @@ Y luego:
 **3MF multicolor:** si el 3MF es un proyecto de OrcaSlicer o Bambu Studio con varios filamentos pintados, cada color va
 solo a la ranura del ACE con el mismo material y el color más parecido. El trabajo lo indica ("3 colores → ranuras 1,
 4, 2").
+
+**3MF de Bambu Studio y MakerWorld:** se laminan aunque los haya guardado una versión de Bambu Studio más nueva que
+OrcaSlicer, o para otra impresora (P1S, P2S, A1…). Se usan siempre los perfiles de la Kobra 4, no los del proyecto. Si
+el proyecto trae algún ajuste que OrcaSlicer no acepta, el servidor lo quita y vuelve a intentarlo solo; y si un
+proyecto no deja etiquetar los objetos en el G-code, se lamina sin etiquetas (lo único que se pierde es poder saltarse
+un objeto a mitad de impresión).
 
 La página recuerda tus últimas elecciones.
 

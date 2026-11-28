@@ -198,6 +198,32 @@ def write_flat(preset: dict, folder: str, filename: str) -> str:
     return path
 
 
+def invalid_project_keys(output: str) -> set:
+    """The settings the command line found out of range in a 3MF ("key: value not in range [a, b]")."""
+    import re
+    return set(re.findall(r"^\s*(\w+): .* not in range", output or "", re.M))
+
+
+def project_without_keys(model: str, keys: set, folder: str) -> str:
+    """A copy of a 3MF project (same file name, in `folder`) whose own settings lack `keys`."""
+    import zipfile
+    target = os.path.join(folder, "sin-ajustes", os.path.basename(model))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with zipfile.ZipFile(model) as src, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item)
+            if item.filename.lower() == "metadata/project_settings.config":
+                try:
+                    settings = json.loads(data.decode("utf-8"))
+                    for key in keys:
+                        settings.pop(key, None)
+                    data = json.dumps(settings, indent=4, ensure_ascii=False).encode("utf-8")
+                except (ValueError, AttributeError):
+                    pass
+            dst.writestr(item, data)
+    return target
+
+
 def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_dir: str, timeout_s: int = 1800) -> str:
     """Slices `model` (STL, 3MF, STEP, OBJ) with a recipe and returns the path of the G-code of plate 1."""
     if not os.path.isfile(orca_exe):
@@ -225,19 +251,49 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
             filaments.append(write_flat(preset, work, f"filament{i}.json"))
         filament = ";".join(filaments)
 
-        cmd = [orca_exe, "--slice", "0", "--arrange", "1", "--orient", "1" if recipe.get("orient") else "0",
-               "--load-settings", f"{machine};{process}", "--load-filaments", filament,
-               "--outputdir", work]
-        if recipe.get("scale"):
-            cmd += ["--scale", str(recipe["scale"])]
-        cmd.append(model)
-        run = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        def run_orca(process_json, model_file):
+            # --allow-newer-file: 3MF projects saved by a newer Bambu Studio than the fork's version are refused
+            # otherwise (error -24); the presets loaded here replace the project's settings anyway
+            cmd = [orca_exe, "--allow-newer-file", "--slice", "0", "--arrange", "1",
+                   "--orient", "1" if recipe.get("orient") else "0",
+                   "--load-settings", f"{machine};{process_json}", "--load-filaments", filament, "--outputdir", work]
+            if recipe.get("scale"):
+                cmd += ["--scale", str(recipe["scale"])]
+            cmd.append(model_file)
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+
         gcode = os.path.join(work, "plate_1.gcode")
+        process_json, model_file, dropped = process, model, set()
+        for _ in range(4):
+            run = run_orca(process_json, model_file)
+            if os.path.isfile(gcode):
+                break
+            output = (run.stdout or "") + "\n" + (run.stderr or "")
+            if "Unknown label object id" in output and process_json == process:
+                # Some Bambu Studio projects (e.g. made for the P2S) carry object ids the command line cannot label
+                # in the G-code; without the labels (only used to skip one object mid-print) they slice fine
+                with open(process, encoding="utf-8") as f:
+                    unlabelled = json.load(f)
+                unlabelled["gcode_label_objects"] = "0"
+                unlabelled["exclude_object"] = "0"
+                process_json = write_flat(unlabelled, work, "process_unlabelled.json")
+                continue
+            bad = invalid_project_keys(output) - dropped
+            if bad and model.lower().endswith(".3mf"):
+                # A value of the project's own settings out of the command line's range (e.g. a Bambu printer's
+                # retraction_distances_when_cut = 0): the Kobra 4 presets replace them anyway, so drop them
+                dropped |= bad
+                model_file = project_without_keys(model, dropped, work)
+                continue
+            break
         if not os.path.isfile(gcode):
             output = (run.stdout + "\n" + run.stderr).strip()
             tail = "\n".join(output.splitlines()[-15:])
             if "Loading of a model file failed" in output:
                 raise SliceError("OrcaSlicer no pudo abrir el modelo: el archivo está dañado o no es un modelo válido.")
+            if run.returncode in (-24, 2**32 - 24):
+                raise SliceError("Este 3MF es de una versión de Bambu Studio más nueva que OrcaSlicer y no se puede "
+                                 "abrir. Exporta el modelo como STL desde Bambu Studio y envía ese.")
             if "does not support filament" in output:
                 raise SliceError("La placa elegida no admite ese filamento: cambia la placa en «Más opciones».")
             raise SliceError(f"OrcaSlicer no generó G-code (código {run.returncode}).\n{tail}")
