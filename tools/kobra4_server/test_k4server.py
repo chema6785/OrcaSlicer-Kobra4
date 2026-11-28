@@ -292,6 +292,7 @@ class SavedPrints(unittest.TestCase):
             first = lib.add("pieza.stl", g, "", {"printer": "p"}, "PLA", "1h", [{"type": "PLA", "grams": 5}], [])
             lib.pin(first, True)
             ids = [lib.add(f"m{i}.stl", g, "", {}, "", "", [], []) for i in range(3)]
+            self.assertEqual(len(set(ids)), 3)  # even when saved within the same millisecond
             kept = [e["id"] for e in lib.entries()]
             self.assertIn(first, kept)
             self.assertEqual(sorted(kept), sorted([first] + ids[1:]))

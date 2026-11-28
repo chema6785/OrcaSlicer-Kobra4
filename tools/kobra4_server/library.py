@@ -100,9 +100,16 @@ class Library:
 
     def add(self, name: str, gcode: str, preview: str, recipe: dict, label: str, summary: str, usage: list,
             paint: list) -> str:
-        entry_id = f"{time.time():.3f}"
-        folder = self._dir(entry_id)
-        os.makedirs(folder)
+        os.makedirs(self.folder, exist_ok=True)
+        stamp = time.time()
+        while True:  # two prints saved within the same millisecond get different folders
+            entry_id = f"{stamp:.3f}"
+            folder = self._dir(entry_id)
+            try:
+                os.mkdir(folder)
+                break
+            except FileExistsError:
+                stamp += 0.001
         shutil.copyfile(gcode, os.path.join(folder, os.path.basename(gcode)))
         has_preview = bool(preview) and os.path.isfile(preview)
         if has_preview:
