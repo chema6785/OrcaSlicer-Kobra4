@@ -9,13 +9,13 @@ on:
       - main
     paths:
       - 'tools/kobra4_server/**'
-      - '.github/workflows/build_kobra4_server.yml'
+      - '.github/workflows/kobra4_server_exe.yml'
       - 'src/libslic3r/PrintConfig.cpp'
       - 'src/slic3r/GUI/Tab.cpp'
   pull_request:
     paths:
       - 'tools/kobra4_server/**'
-      - '.github/workflows/build_kobra4_server.yml'
+      - '.github/workflows/kobra4_server_exe.yml'
   workflow_dispatch:
 
 permissions:

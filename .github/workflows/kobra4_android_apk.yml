@@ -10,11 +10,11 @@ on:
       - main
     paths:
       - 'tools/kobra4_android/**'
-      - '.github/workflows/build_kobra4_android.yml'
+      - '.github/workflows/kobra4_android_apk.yml'
   pull_request:
     paths:
       - 'tools/kobra4_android/**'
-      - '.github/workflows/build_kobra4_android.yml'
+      - '.github/workflows/kobra4_android_apk.yml'
   workflow_dispatch:
 
 permissions:

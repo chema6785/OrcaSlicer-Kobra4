@@ -302,10 +302,10 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
 - `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
 - `viewer.py`: el visor 3D de la página (WebGL, sin librerías), que lee STL, OBJ, 3MF y ZIP en el propio móvil.
-- `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `build_kobra4_server.yml` lo compila en
+- `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `kobra4_server_exe.yml` lo compila en
   `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.
 - `../kobra4_android`: la app de Android (Java, sin librerías). Usa la página del servidor, `/api/pending` para
   "Compartir", `/api/events` para los avisos, `/api/printer` para el progreso y el puerto UDP 8764 para encontrar el
-  PC. El workflow `build_kobra4_android.yml` la compila en `Kobra4.apk`, firmada con la clave del
+  PC. El workflow `kobra4_android_apk.yml` la compila en `Kobra4.apk`, firmada con la clave del
   secreto `KOBRA4_KEYSTORE` de GitHub (nunca está en el repositorio).
 - Tests: `python test_k4server.py`

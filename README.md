@@ -44,7 +44,7 @@ Este fork permite a OrcaSlicer laminar para la **Anycubic Kobra 4** con la unida
 - Ver **tus archivos de la nube de Anycubic** (imprimirlos, laminarlos o borrarlos) y **todo el historial** de la impresora.
 - Recibir **avisos en el móvil** (ntfy) y usarlo **fuera de casa** con Tailscale.
 
-Descarga `Kobra4Server.exe` de los *Artifacts* del workflow [Build Kobra 4 Server](../../actions/workflows/build_kobra4_server.yml); encuentra solo OrcaSlicer y tu sesión de Anycubic. Su [README](tools/kobra4_server/README.md) lo explica todo, incluido cómo usarlo con Python en Linux o macOS.
+Descarga `Kobra4Server.exe` de los *Artifacts* del workflow [Build Kobra 4 Server](../../actions/workflows/kobra4_server_exe.yml); encuentra solo OrcaSlicer y tu sesión de Anycubic. Su [README](tools/kobra4_server/README.md) lo explica todo, incluido cómo usarlo con Python en Linux o macOS.
 
 ## Limitaciones
 

@@ -3,7 +3,7 @@
 
 It finds OrcaSlicer and the Anycubic token by itself, starts and stops the server, shows the address and a QR code to
 open on the phone, checks the printer and its ACE slots, and can keep running next to the clock and start with Windows.
-Built into Kobra4Server.exe by .github/workflows/build_kobra4_server.yml.
+Built into Kobra4Server.exe by .github/workflows/kobra4_server_exe.yml.
 """
 
 from __future__ import annotations

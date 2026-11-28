@@ -31,7 +31,7 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 - `../kobra4_android/` — app de Android (Java puro, sin AndroidX, sin Kotlin): WebView de la página con la cookie de
   la contraseña, "Compartir" (`/api/pending`), avisos (`/api/events`), progreso y widget (`/api/printer`), búsqueda
   del PC por UDP 8764 (`Discovery`). No hay SDK de Android en el PC: se compila solo en GitHub
-  (`build_kobra4_android.yml`, artefacto `Kobra4-apk`). Sube su `versionName` y `BuildConfigInfo.VERSION` con
+  (`kobra4_android_apk.yml`, artefacto `Kobra4-apk`). Sube su `versionName` y `BuildConfigInfo.VERSION` con
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
@@ -56,7 +56,7 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
    (versión arriba y la función nueva en su sitio).
 2. Tests: `python test_k4server.py` (con `pip install pillow qrcode` también corren los de la vista previa).
 3. Si cambias ajustes de Orca o su traducción: `python gen_settings_schema.py` (necesita el código del fork).
-4. Commit y push a `main` de `chema6785/OrcaSlicer-Kobra4`. El workflow `.github/workflows/build_kobra4_server.yml`
+4. Commit y push a `main` de `chema6785/OrcaSlicer-Kobra4`. El workflow `.github/workflows/kobra4_server_exe.yml`
    compila `Kobra4Server.exe` (unos 3 min): Actions → *Build Kobra 4 Server* → Artifacts. Comprueba que la ejecución
    es la de **tu** commit antes de descargarla.
 5. Los cambios para el fork de JeyciHouses1986 van por PR desde la rama `feature/kobra4-server-mode`, cuyo README
