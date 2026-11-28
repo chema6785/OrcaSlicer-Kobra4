@@ -22,7 +22,7 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   arrancar con Windows, cierra otras copias abiertas.
 - `preview.py` — dibuja la vista previa del modelo desde el G-code y la mete como miniatura.
 - `library.py` — impresiones guardadas (G-code + imagen + receta) para reimprimir sin laminar, precios por material
-  y gasto mensual (sale del historial de la nube: `material` = mm de filamento gastados de verdad, `project_usage`) (`%LOCALAPPDATA%\Kobra4Server\guardados`).
+  y gasto mensual sacado del historial de la nube (`project_usage`). Guarda en `%LOCALAPPDATA%\Kobra4Server\guardados`.
 - `viewer.py` — `VIEWER_JS`, el visor 3D WebGL de la página (STL/OBJ/3MF/ZIP), servido en `/viewer.js`. Compruébalo
   también con `node --check`.
 - `gen_settings_schema.py` → `settings_schema.json` — los ~420 ajustes de Orca en español, sacados de
@@ -46,6 +46,19 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 - La página del móvil es una cadena dentro de `k4server.py`: tras tocarla, comprueba el JavaScript (por ejemplo
   extrayendo el `<script>` y pasando `node --check`).
 - Nunca se imprime sin confirmar en el móvil que la cama está libre.
+- **3MF de Bambu Studio / MakerWorld** (`slice_model` reintenta solo): siempre `--allow-newer-file` (si no, error -24
+  con 3MF de un Bambu Studio más nuevo); "Unknown label object id!" → se relamina con `gcode_label_objects=0` y
+  `exclude_object=0`; "`clave: valor not in range`" → se lamina una copia del 3MF sin esa clave en
+  `Metadata/project_settings.config` (`project_without_keys`). Probado con 8 3MF reales.
+- Los códigos de salida de Orca en Windows salen como 4294967xxx = -n (2³² − n); la lista está en
+  `src/libslic3r/Utils.hpp` (`CLI_…`) y los textos en `src/OrcaSlicer.cpp` (`cli_errors`). La salida de la línea de
+  comandos solo dice "found error": para ver la causa, reproduce con el Orca real (`C:\Program Files\OrcaSlicer`).
+- El historial de la nube no permite reimprimir: lo impreso desde Slicer Next, la app o "Imprimir" es un archivo
+  **temporal** que se borra al terminar (`gcode_id` ya no existe). Por eso existe "Mis impresiones" (`library.py`).
+- En cada trabajo del historial, `material` son los mm de filamento gastados de verdad (también canceladas y USB) y
+  `slice_result` los gramos previstos por ranura: el gasto sale de ahí (`library.project_usage`).
+- La cámara es WebRTC de Agora: el PC no puede sacar una foto fija, solo un navegador con el vídeo abierto. Los avisos
+  llevan la imagen del modelo y un botón para abrir la cámara (necesita HTTPS: Tailscale).
 
 ## Cómo trabajar
 
@@ -54,13 +67,38 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
 
 1. Cambios en esta carpeta. Sube `VERSION` en `k4server.py` en cada versión que se entregue, y actualiza `README.md`
    (versión arriba y la función nueva en su sitio).
-2. Tests: `python test_k4server.py` (con `pip install pillow qrcode` también corren los de la vista previa).
-3. Si cambias ajustes de Orca o su traducción: `python gen_settings_schema.py` (necesita el código del fork).
+2. Tests: `py test_k4server.py` y `py -3.12 test_k4server.py` (con `pip install pillow qrcode` también corren los
+   de la vista previa).
+3. Si cambias ajustes de Orca o su traducción: `py gen_settings_schema.py` (necesita el código del fork).
 4. Commit y push a `main` de `chema6785/OrcaSlicer-Kobra4`. El workflow `.github/workflows/kobra4_server_exe.yml`
    compila `Kobra4Server.exe` (unos 3 min): Actions → *Build Kobra 4 Server* → Artifacts. Comprueba que la ejecución
    es la de **tu** commit antes de descargarla.
 5. Los cambios para el fork de JeyciHouses1986 van por PR desde la rama `feature/kobra4-server-mode`, cuyo README
    principal está en inglés (el de `main` de chema6785 está en español).
+6. Al entregar, chema6785 quiere el resultado en su carpeta Descargas como `Kobra4Server-vN.exe` (y la app como
+   `Kobra4-vN.apk`). Los artefactos de Actions solo se bajan con sesión de GitHub: se descargan con su Chrome
+   (Claude in Chrome); a veces Chrome los deja como `….tmp` del tamaño exacto, y entonces se saca el archivo de ese ZIP.
+
+### GitHub Actions
+
+- **Los workflows de Kobra 4 no pueden llamarse `build_*.yml`**: "Build all" (OrcaSlicer entero, horas) se lanza con
+  cualquier cambio en `.github/workflows/build_*.yml`. Por eso son `kobra4_server_exe.yml` y `kobra4_android_apk.yml`.
+  Si alguna vez hay que borrar o renombrar un `build_*.yml`, el commit lleva `[skip ci]`.
+- No hay `gh` en el PC. El estado de las ejecuciones y sus artefactos se leen con la API pública
+  (`curl https://api.github.com/repos/chema6785/OrcaSlicer-Kobra4/actions/...`, también `check-runs/<job>/annotations`).
+  El log completo de un paso que falla solo se ve en la página del job, con su Chrome.
+- Los tests corren en GitHub con **Python 3.12, consola cp1252 y una máquina rápida**: antes de subir, pasa también
+  `py -3.12 test_k4server.py` (ya fallaron por un emoji en `print` y por dos ids iguales en el mismo milisegundo).
+
+### Trampas del entorno
+
+- El repositorio es un clon parcial (`blob:none`) con sparse checkout: `git grep` sobre `src` descarga blobs y tarda
+  minutos (no lo uses; `git show HEAD:ruta` de un archivo suelto sí va bien). Para añadir carpetas o workflows nuevos:
+  `git sparse-checkout add <ruta>`.
+- Los archivos tienen finales CRLF, y los heredocs del Bash de Claude Code estropean las barras invertidas (`\x03`,
+  `\n` dentro de cadenas): para cambios con barras usa la herramienta Edit o un script `.py` aparte.
+- Para probar con la cuenta real (solo lectura): `config.json` está en `%APPDATA%\Kobra4Server`. Usa un `work_dir`
+  temporal para no tocar sus precios, guardados ni trabajos.
 
 ## Probar
 
