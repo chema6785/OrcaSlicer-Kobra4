@@ -37,7 +37,28 @@ import anycubic_cloud as ac  # noqa: E402
 import slicing  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODEL_EXTENSIONS = (".stl", ".3mf", ".obj", ".step", ".stp")
+MODEL_EXTENSIONS = slicing.MODEL_EXTENSIONS
+UPLOAD_EXTENSIONS = MODEL_EXTENSIONS + (".zip",)
+
+
+class NeedChoice(Exception):
+    """A ZIP with several models: the phone has to say which one to print."""
+
+    def __init__(self, path: str, names: list):
+        super().__init__("Elige qué modelo del ZIP imprimir")
+        self.path, self.names = path, names
+
+
+def model_from(path: str, pick: str = "") -> str:
+    """The model to slice: the file itself, or the one model in a ZIP (or the one picked)."""
+    if not path.lower().endswith(".zip"):
+        return path
+    names = slicing.models_in_zip(path)
+    if not names:
+        raise ValueError("El ZIP no tiene ningún STL, 3MF, OBJ o STEP")
+    if pick or len(names) == 1:
+        return slicing.extract_from_zip(path, pick or names[0])
+    raise NeedChoice(path, names)
 MAX_UPLOAD = 300 * 1024 * 1024
 
 
@@ -89,7 +110,7 @@ def save_user_recipe(cfg: dict, name: str, options: dict, delete: bool = False) 
     if not delete and any(r.get("name") == name for r in cfg["recipes"]):
         raise ValueError("Ya hay un atajo de serie con ese nombre")
     keep = {k: options.get(k) for k in ("printer", "process", "filament", "slot", "supports", "infill", "brim", "scale",
-                                        "level", "timelapse") if options.get(k) not in (None, "")}
+                                        "level", "timelapse", "overrides") if options.get(k) not in (None, "", {})}
     recipes = [r for r in load_user_recipes(cfg) if r["name"] != name]
     if not delete:
         if keep.get("slot") == "auto":
@@ -150,6 +171,13 @@ def resolve_recipe(cfg: dict, options: dict) -> dict:
         if options.get(key) is not None:
             recipe[cfg_key] = bool(options[key])
     recipe.setdefault("auto_leveling", bool(cfg.get("auto_leveling")))
+    overrides = options.get("overrides")
+    if overrides:
+        if not isinstance(overrides, dict):
+            raise ValueError("Ajustes no válidos")
+        known = slicing.settings_schema()["options"]
+        clean = {str(k): str(v) for k, v in overrides.items() if k in known and len(str(v)) <= 5000}
+        recipe["overrides"] = {**recipe.get("overrides", {}), **clean}
     return recipe
 
 
@@ -158,6 +186,8 @@ def recipe_label(recipe: dict) -> str:
              else "filamento de la ranura"]
     if recipe.get("slot"):
         parts.append(f"ranura {recipe['slot']}")
+    if recipe.get("overrides"):
+        parts.append(f"{len(recipe['overrides'])} ajustes cambiados")
     nozzle = recipe["printer"].replace("Anycubic Kobra 4", "").replace("nozzle", "").strip()
     if nozzle:
         parts.insert(0, f"boquilla {nozzle}")
@@ -591,6 +621,12 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 .ace{border-top:1px solid #eee;margin-top:10px;padding-top:8px}.ace select,.ace input,#slotedit select,#slotedit input{width:auto;padding:6px}
 .form{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}.form button{padding:8px 12px}
 .hist{display:flex;gap:8px;align-items:center;border-top:1px solid #eee;padding:6px 0}.hist img{width:44px;height:44px;object-fit:cover;border-radius:6px;background:#eee}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding:8px 0}.tabs button{padding:8px 12px;white-space:nowrap;background:#e5e7eb;color:#111;font-weight:500}
+.tabs button.on{background:#2563eb;color:#fff}h4{margin:14px 0 4px;font-size:.95em;color:#2563eb}
+.opt{border-top:1px solid #eee;padding:8px 4px}.opt.chg{background:#fff7ed}.opt.chg .ol{color:#c2410c}.ol{font-weight:500;cursor:pointer}
+.oi{display:flex;gap:6px;align-items:center;margin-top:4px}.oi input[type=text],.oi select,.oi textarea{flex:1;width:auto;padding:7px;font-size:.95em}
+.oi input[type=checkbox]{width:22px;height:22px}.oi .u{color:#666;font-size:.9em}.rs{padding:4px 9px!important;background:#e5e7eb!important;color:#111!important}
+.tip{display:none;font-size:.85em;color:#555;margin-top:4px;white-space:pre-line}.tip.show{display:block}
 .bar{height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:#2563eb}
 .job{border-top:1px solid #eee;padding:9px 0}.job b{display:block;word-break:break-all}
 .job .btns button{padding:9px;min-width:0}
@@ -602,7 +638,7 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <button class="sec" id="bedit" onclick="toggleEdit()">✏️ Editar ranuras</button></div></div>
 <div class="card" id="shared" style="display:none"></div>
 <div class="card">
-<label>Modelo (STL, 3MF, OBJ, STEP)</label><input type="file" id="file" accept=".stl,.3mf,.obj,.step,.stp">
+<label>Modelo (STL, 3MF, OBJ, STEP o ZIP)</label><input type="file" id="file" accept=".stl,.3mf,.obj,.step,.stp,.zip">
 <label>…o enlace directo al archivo</label><input type="url" id="url" placeholder="https://…/modelo.stl">
 <label>Atajo</label><select id="recipe"><option value="">Personalizado</option>__OPTIONS__</select>
 <div class="form"><button class="sec" onclick="saveRecipe()">💾 Guardar como atajo</button>
@@ -619,6 +655,10 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div><label>Escala %</label><input type="number" id="scale" min="1" max="1000" value="100"></div></div>
 <label class="chk"><input type="checkbox" id="timelapse">Grabar timelapse</label>
 </details>
+<details id="alld"><summary>⚙️ Todos los ajustes de OrcaSlicer <span id="allcount" class="okc"></span></summary>
+<input type="search" id="sq" placeholder="Buscar ajuste (p. ej. costura, retracción, ventilador)…" style="width:100%;margin-top:8px;padding:9px;border:1px solid #ccc;border-radius:8px">
+<div class="tabs" id="tabs"></div><div id="allset" class="st">Cargando…</div>
+<button class="sec" id="allreset" style="display:none;margin-top:8px" onclick="ovr={};drawAll()">↺ Restablecer todos los ajustes</button></details>
 <label class="chk"><input type="checkbox" id="level" __LEVEL__>Nivelar la cama antes de imprimir</label>
 <div class="btns"><button id="bprev">Laminar y ver</button><button class="ok" id="bprint">Imprimir ya</button>
 <button class="sec" id="bup">Solo subir a la nube</button></div>
@@ -641,7 +681,8 @@ async function loadCat(){cat=await jget(await fetch('/api/catalog'));
 $('printer').onchange=()=>{LS.set('printer',$('printer').value);fillPrinter()};
 for(const k of ['process','filament','supports','brim','infill'])$(k).onchange=()=>LS.set(k,$(k).value);
 function curOpts(){return {printer:$('printer').value,process:$('process').value,filament:$('filament').value,slot:slot,
- supports:$('supports').value,brim:$('brim').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked}}
+ supports:$('supports').value,brim:$('brim').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked,
+ overrides:Object.assign({},ovr)}}
 async function saveRecipe(){const n=prompt('Nombre del atajo (guarda boquilla, calidad, filamento, ranura y opciones):');if(!n)return;
  const r=await fetch('/api/recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,options:curOpts()})});
  const t=await jget(r);if(!r.ok){alert(t.error);return}location.href='/?atajo='+encodeURIComponent(n)}
@@ -650,7 +691,7 @@ async function delRecipe(){const n=$('recipe').value;if(!n||!USER[n]||!confirm('
  if(!r.ok){alert((await jget(r)).error);return}location.href='/'}
 function applyUser(o){if(o.printer){$('printer').value=o.printer;fillPrinter()}if(o.process)$('process').value=o.process;if(o.filament)$('filament').value=o.filament;
  for(const k of ['supports','brim','infill','scale'])$(k).value=o[k]||(k=='scale'?'100':'');$('level').checked=!!o.level;$('timelapse').checked=!!o.timelapse;
- slot=o.slot?String(o.slot):'auto';drawSlots()}
+ slot=o.slot?String(o.slot):'auto';drawSlots();ovr=Object.assign({},o.overrides||{});refreshAll()}
 $('recipe').onchange=()=>{$('bdel').style.display=USER[$('recipe').value]?'':'none';const u=USER[$('recipe').value];if(u){applyUser(u);return}
  const r=RECIPES[$('recipe').value];if(!r)return;
  if(r.printer){$('printer').value=r.printer;fillPrinter()}if(r.process)$('process').value=r.process;if(r.filament)$('filament').value=r.filament;
@@ -694,19 +735,26 @@ async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se pue
 const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
 if(pending){$('shared').style.display='';$('shared').innerHTML='📎 Archivo compartido: <b>'+esc(qs.get('name')||'')+'</b><br><span class=st>Elige las opciones y pulsa un botón.</span>'}
 if(qs.get('url'))$('url').value=qs.get('url');
-async function send(action){const f=$('file').files[0],url=$('url').value.trim();
- if(!f&&!url&&!pending){$('msg').textContent='Elige un archivo o pega un enlace';return}
- const o={recipe:$('recipe').value,printer:$('printer').value,process:$('process').value,filament:$('filament').value,slot:slot,
-  supports:$('supports').value,brim:$('brim').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked};
- if(action=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
+let zipToken='',lastAction='';
+async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'':$('url').value.trim();
+ if(!pick&&!f&&!url&&!pending){$('msg').textContent='Elige un archivo o pega un enlace';return}
+ const o=Object.assign({recipe:$('recipe').value},curOpts());
+ if(!pick&&action=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=true);$('msg').textContent='Enviando…';
  const h={'X-Options':encodeURIComponent(JSON.stringify(o)),'X-Action':action};let r;
- try{if(pending&&!f&&!url){h['X-Pending']=pending;r=await fetch('/api/upload',{method:'POST',headers:h})}
+ try{if(pick){h['X-Pending']=zipToken;h['X-Pick']=encodeURIComponent(pick);r=await fetch('/api/upload',{method:'POST',headers:h})}
+  else if(pending&&!f&&!url){h['X-Pending']=pending;r=await fetch('/api/upload',{method:'POST',headers:h})}
   else if(f){h['X-Filename']=encodeURIComponent(f.name);r=await fetch('/api/upload',{method:'POST',headers:h,body:f})}
   else{h['X-Url']=encodeURIComponent(url);r=await fetch('/api/upload',{method:'POST',headers:h})}
-  const t=await jget(r);$('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
+  const t=await jget(r);
+  if(r.status==409&&t.choose){zipToken=t.pending;lastAction=action;window._zipNames=t.choose;
+   $('msg').innerHTML='<b>El ZIP tiene varios modelos. Elige cuál:</b>'+t.choose.map((n,i)=>`<button class=sec style="display:block;width:100%;margin-top:6px;text-align:left" onclick="pickZip(${i})">📦 ${esc(n)}</button>`).join('');
+   if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}$('file').value='';$('url').value='';
+   document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);return}
+  $('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
   if(r.ok){$('file').value='';$('url').value='';if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);loadJobs()}
+function pickZip(i){send(lastAction,window._zipNames[i])}
 $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST'});if(!r.ok)alert((await jget(r)).error);loadJobs()}
@@ -714,6 +762,36 @@ async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b><span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
 const RECIPES=__RECIPES__;const USER=__USER__;
+let schema=null,vals={},ovr={},curPage=0;
+$('alld').addEventListener('toggle',async()=>{if(!$('alld').open)return;try{if(!schema)schema=await jget(await fetch('/api/schema'));await loadVals();drawAll()}
+ catch(e){$('allset').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}});
+async function loadVals(){const q=new URLSearchParams({printer:$('printer').value,process:$('process').value,filament:$('filament').value});
+ vals=await jget(await fetch('/api/settings?'+q))}
+async function refreshAll(){if(schema&&$('alld').open){try{await loadVals()}catch(e){}drawAll()}else countAll()}
+for(const k of ['printer','process','filament'])$(k).addEventListener('change',()=>setTimeout(refreshAll,50));
+function countAll(){const n=Object.keys(ovr).length;$('allcount').textContent=n?`(${n} cambiado${n>1?'s':''})`:'';$('allreset').style.display=n?'':'none'}
+const isNum=t=>/Float|Int|Percent/.test(t);
+function inputFor(k,o){const v=k in ovr?ovr[k]:(vals[k]??'');
+ if(o.type=='coBool'||o.type=='coBools')return `<input type=checkbox data-k="${k}" ${v=='1'||v=='true'?'checked':''}>`;
+ if(o.enum&&!/open/.test(o.gui_type||'')){const has=o.enum.some(e=>e[0]==v);
+  return `<select data-k="${k}">${has?'':`<option value="${esc(v)}">${esc(v)}</option>`}${o.enum.map(e=>`<option value="${esc(e[0])}" ${e[0]==v?'selected':''}>${esc(e[1])}</option>`).join('')}</select>`}
+ if(o.multiline||/gcode|post_process|notes/.test(k))return `<textarea rows=4 data-k="${k}">${esc(v)}</textarea>`;
+ return `<input type=text ${isNum(o.type)?'inputmode=decimal':''} data-k="${k}" value="${esc(v)}">`}
+function row(k,prefix){const o=schema.options[k];if(!o)return '';const chg=k in ovr;
+ return `<div class="opt ${chg?'chg':''}"><div class=ol onclick="this.parentNode.querySelector('.tip').classList.toggle('show')">${prefix?'<span class=st>'+esc(prefix)+' › </span>':''}${esc(o.label)} ${o.tooltip?'ⓘ':''}</div>`+
+ `<div class=oi>${inputFor(k,o)}${o.sidetext?`<span class=u>${esc(o.sidetext)}</span>`:''}${chg?`<button class=rs onclick="delete ovr['${k}'];drawAll()">↺</button>`:''}</div>`+
+ `<div class=tip>${esc(o.tooltip||'')}${chg&&k in vals?'\nValor del perfil: '+esc(vals[k]):''}</div></div>`}
+function drawAll(){if(!schema)return;const q=$('sq').value.trim().toLowerCase();let h='';
+ $('tabs').style.display=q?'none':'';$('tabs').innerHTML=schema.pages.map((p,i)=>`<button class="${i==curPage?'on':''}" onclick="curPage=${i};drawAll()">${esc(p.name)}</button>`).join('');
+ if(q){let n=0;for(const p of schema.pages)for(const g of p.groups)for(const k of g.keys){const o=schema.options[k];
+   if(n<80&&(o.label.toLowerCase().includes(q)||(o.tooltip||'').toLowerCase().includes(q)||k.includes(q))){h+=row(k,p.name+' › '+g.name);n++}}
+  h=h||'<div class=st>Ningún ajuste coincide</div>'}
+ else{const p=schema.pages[curPage];for(const g of p.groups)h+=`<h4>${esc(g.name)}</h4>`+g.keys.map(k=>row(k)).join('')}
+ $('allset').innerHTML=h;$('allset').querySelectorAll('[data-k]').forEach(el=>el.onchange=()=>{const k=el.dataset.k;
+  const v=el.type=='checkbox'?(el.checked?'1':'0'):el.value;const base=vals[k]??'';
+  const same=el.type=='checkbox'?((base=='1'||base=='true')==(v=='1')):v===base;if(same)delete ovr[k];else ovr[k]=v;drawAll()});countAll()}
+$('sq').addEventListener('input',()=>drawAll());
+if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
@@ -887,6 +965,16 @@ def make_handler(cfg: dict, jobs: Jobs):
                     self._json(200, slicing.kobra4_catalog(cfg["profiles_dir"]))
                 elif self.path == "/api/printer":
                     self._json(200, jobs.printer_status())
+                elif self.path == "/api/schema":
+                    self._json(200, slicing.settings_schema())
+                elif self.path.startswith("/api/settings?"):
+                    q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    printer = (q.get("printer") or [DEFAULT_PRINTER])[0]
+                    filament = (q.get("filament") or ["auto"])[0]
+                    if filament == "auto":
+                        filament = f"Anycubic PLA @{printer}"
+                    self._json(200, slicing.preset_values(cfg["profiles_dir"], {
+                        "process": (q.get("process") or [f"0.20mm Standard @{printer}"])[0], "filament": filament}))
                 elif self.path == "/api/history":
                     self._json(200, jobs.printer_history())
                 elif self.path == "/camera":
@@ -967,8 +1055,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                 else:
                     name = os.path.basename(urllib.parse.unquote(self.headers.get("X-Filename", "modelo.stl")))
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not name.lower().endswith(MODEL_EXTENSIONS):
-                        raise ValueError("Formato no admitido: usa STL, 3MF, OBJ o STEP")
+                    if not name.lower().endswith(UPLOAD_EXTENSIONS):
+                        raise ValueError("Formato no admitido: usa STL, 3MF, OBJ, STEP o un ZIP con ellos")
                     if not 0 < length <= MAX_UPLOAD:
                         raise ValueError("Archivo vacío o demasiado grande")
                     folder = os.path.join(inbox, f"{time.time():.3f}")
@@ -982,6 +1070,13 @@ def make_handler(cfg: dict, jobs: Jobs):
                                 raise ValueError("La subida se cortó")
                             f.write(chunk)
                             remaining -= len(chunk)
+                try:
+                    name = model_from(name, urllib.parse.unquote(self.headers.get("X-Pick", "")))
+                except NeedChoice as choice:
+                    token = secrets.token_urlsafe(12)
+                    with lock:
+                        shared[token] = choice.path
+                    return self._json(409, {"error": str(choice), "choose": choice.names, "pending": token})
                 job = jobs.add(name, options, action, "web")
                 self._json(200, escape_job(job))
             except (ac.CloudError, slicing.SliceError, ValueError, KeyError) as e:
@@ -996,8 +1091,8 @@ def make_handler(cfg: dict, jobs: Jobs):
             item = form.get("file")
             if isinstance(item, tuple) and item[1]:
                 filename = os.path.basename(item[0]) or "modelo.stl"
-                if not filename.lower().endswith(MODEL_EXTENSIONS):
-                    filename += ".stl" if item[1][:5].lower() == b"solid" or len(item[1]) > 84 else ""
+                if not filename.lower().endswith(UPLOAD_EXTENSIONS):
+                    filename += ".zip" if item[1][:4] == b"PK\x03\x04" else ".stl" if item[1][:5].lower() == b"solid" or len(item[1]) > 84 else ""
                 folder = os.path.join(cfg["work_dir"], "entrada", f"{time.time():.3f}")
                 os.makedirs(folder)
                 path = os.path.join(folder, filename)
@@ -1024,8 +1119,8 @@ def download(url: str, folder: str) -> str:
         disposition = resp.headers.get("Content-Disposition", "")
         if "filename=" in disposition:
             name = disposition.split("filename=")[-1].strip('"; ')
-        if not name.lower().endswith(MODEL_EXTENSIONS):
-            raise ValueError("El enlace no lleva a un STL/3MF/OBJ/STEP. Abre la página del modelo y copia el enlace "
+        if not name.lower().endswith(UPLOAD_EXTENSIONS):
+            raise ValueError("El enlace no lleva a un STL/3MF/OBJ/STEP/ZIP. Abre la página del modelo y copia el enlace "
                              "de descarga del archivo.")
         folder = os.path.join(folder, f"{time.time():.3f}")
         os.makedirs(folder)

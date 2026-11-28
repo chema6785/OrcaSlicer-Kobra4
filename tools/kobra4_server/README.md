@@ -55,10 +55,16 @@ navegador solo lo permite por **HTTPS**: ábrela desde la dirección `https://�
 duración.
 
 **Enviar un modelo:**
-- Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo.
+- Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo. También vale un **ZIP** (como los
+  de Thingiverse): si tiene un solo modelo se usa ese, y si tiene varios la página te deja elegir cuál.
 - **Boquilla, calidad y filamento**, con los perfiles de la Kobra 4 del fork. "Según la ranura elegida" pone el perfil
   del material de esa ranura (PLA, PETG, Silk…).
 - **Más opciones:** soportes (árbol o normales), borde, relleno, escala y timelapse.
+- **⚙️ Todos los ajustes de OrcaSlicer:** más de 400 ajustes de impresión y de filamento, en las mismas pestañas que en
+  Orca (Calidad, Fuerza, Velocidad, Soportes, Multimaterial, Otros y las de Filamento), con sus nombres y su ayuda (ⓘ)
+  en español y el valor del perfil elegido. Arriba hay un **buscador** ("costura", "retracción", "ventilador"…). Lo
+  que cambies se marca en naranja, se puede deshacer (↺) y se guarda en tus atajos. La lista sale del propio código
+  del fork, así que se actualiza sola con él.
 - **Nivelar la cama antes de imprimir.**
 - **Atajos:** rellenan todo de una vez. Además de los cuatro de serie, con **💾 Guardar como atajo** guardas lo que
   tengas elegido (boquilla, calidad, filamento, ranura y opciones) con el nombre que quieras; aparece en "Mis atajos" y
@@ -205,6 +211,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `anycubic_cloud.py`: puerto en Python del cliente de Anycubic Cloud del fork (`src/slic3r/Utils/AnycubicCloud.cpp`),
   con el mismo protocolo, la misma firma y el mismo bloque de estadísticas.
 - `slicing.py`: lamina con la línea de comandos del fork (con su cabecera del ACE) y lista sus perfiles de la Kobra 4.
+- `gen_settings_schema.py`: genera `settings_schema.json` (todos los ajustes, en español) a partir de
+  `PrintConfig.cpp`, `Tab.cpp` y la traducción de OrcaSlicer.
 - `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada.
 - `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `build_kobra4_server.yml` lo compila en
   `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.
