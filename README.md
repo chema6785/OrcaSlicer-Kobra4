@@ -34,7 +34,15 @@ Este fork permite a OrcaSlicer laminar para la **Anycubic Kobra 4** con la unida
 
 ## Imprimir desde el móvil: Kobra 4 Server
 
-[Kobra 4 Server](tools/kobra4_server/README.md) es un pequeño programa de Windows que funciona junto a este fork. Abre su página en el móvil (escaneando el código QR que muestra) para enviar archivos STL, 3MF, OBJ o STEP, elegir boquilla, calidad, filamento y ranura del ACE, ver el tiempo y los gramos antes de imprimir, y seguir, pausar o detener la impresión en curso. Los proyectos 3MF multicolor se asignan solos a las ranuras del ACE. Con Tailscale también funciona fuera de casa, y el menú *Compartir* de Android le envía los archivos directamente. También puede vigilar una carpeta, por ejemplo de Google Drive.
+[Kobra 4 Server](tools/kobra4_server/README.md) es un pequeño programa de Windows que funciona junto a este fork. Abre su página en el móvil (escaneando el código QR que muestra) y podrás:
+
+- **Enviar modelos** STL, 3MF, OBJ, STEP o ZIP (subiéndolos, con un enlace o con *Compartir* de Android) y laminarlos en el PC.
+- Elegir **boquilla, calidad, filamento, placa y ranura del ACE**, y tocar **cualquiera de los más de 400 ajustes de OrcaSlicer**, en español y con buscador; guardar tus combinaciones como **atajos**.
+- **Laminar y ver** la imagen del modelo, el tiempo y los gramos, y **elegir qué ranura del ACE imprime cada color** antes de imprimir.
+- Seguir la impresión (progreso, capas, temperaturas), **pausarla o detenerla** y ver la **cámara** en directo.
+- Ver la **humedad del ACE y secarlo**, y cambiar el material y color de sus ranuras.
+- Ver **tus archivos de la nube de Anycubic** (imprimirlos, laminarlos o borrarlos) y **todo el historial** de la impresora.
+- Recibir **avisos en el móvil** (ntfy) y usarlo **fuera de casa** con Tailscale.
 
 Descarga `Kobra4Server.exe` de los *Artifacts* del workflow [Build Kobra 4 Server](../../actions/workflows/build_kobra4_server.yml); encuentra solo OrcaSlicer y tu sesión de Anycubic. Su [README](tools/kobra4_server/README.md) lo explica todo, incluido cómo usarlo con Python en Linux o macOS.
 
