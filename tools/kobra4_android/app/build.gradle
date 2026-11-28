@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.chema6785.kobra4'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.chema6785.kobra4'
+        minSdk 26
+        targetSdk 35
+        // Each build on GitHub gets a higher number, so a new APK installs over the old one
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
+        versionName '17'
+    }
+
+    // The same key for every build, so that each new APK installs over the one on the phone. It comes from the
+    // KOBRA4_KEYSTORE secret on GitHub (the workflow writes it to a file); it is never in the repository. Without it
+    // the APK is signed with a throwaway debug key and cannot update an installed app.
+    def keystore = System.getenv('KOBRA4_KEYSTORE_FILE')
+    signingConfigs {
+        release {
+            if (keystore) {
+                storeFile file(keystore)
+                storeType 'pkcs12'
+                storePassword System.getenv('KOBRA4_KEYSTORE_PASSWORD')
+                keyAlias 'kobra4'
+                keyPassword System.getenv('KOBRA4_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

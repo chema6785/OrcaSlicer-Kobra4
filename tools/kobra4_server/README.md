@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 16 · creado por **chema6785**.*
+*Versión 17 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -126,6 +126,36 @@ proyecto no deja etiquetar los objetos en el G-code, se lamina sin etiquetas (lo
 un objeto a mitad de impresión).
 
 La página recuerda tus últimas elecciones.
+
+## La app de Android (opcional)
+
+Es una segunda forma de usarlo, además del navegador: la misma página dentro de una app, con cuatro cosas más.
+El PC con Kobra 4 Server sigue haciendo falta, igual que con el navegador.
+
+- **Encuentra el PC sola** en el wifi de casa, sin escanear el QR.
+- **"Compartir" desde cualquier app** (Drive, Descargas, el navegador…), también en casa sin Tailscale: el archivo va
+  al PC y la página se abre con él para elegir las opciones. Compartir un enlace lo pone en "enlace directo".
+- **Avisos propios** (laminado, imprimiendo, terminada, errores), con la imagen del modelo y el botón **📷 Ver
+  cámara**, sin instalar ntfy.
+- **El progreso siempre a la vista:** una notificación fija con el porcentaje, el tiempo que queda y la capa, y un
+  **widget** para la pantalla de inicio con lo mismo.
+
+**Instalarla:**
+1. Descarga **`Kobra4.apk`**: en GitHub, **Actions → Build Kobra 4 Android app → la última ejecución → Artifacts**
+   (viene dentro de un ZIP).
+2. Ábrela en el móvil. Android pedirá permiso para instalar apps de ese origen (el navegador o Archivos): acéptalo.
+   Como no viene de Google Play, puede avisar de que es de un desarrollador desconocido: "Instalar de todas formas".
+3. Al abrirla busca el PC en casa. Pon la **contraseña** de la página, y, si usas Tailscale, la dirección
+   `https://….ts.net` en "fuera de casa" (si Tailscale ya estaba activo en el PC, la rellena sola).
+4. Acepta los **avisos**. Para el widget: mantén pulsada la pantalla de inicio → Widgets → Kobra 4.
+
+Las versiones nuevas se instalan encima de la anterior, sin perder los ajustes. **⚙️ Ajustes de la app**, abajo del
+todo en la página, cambia las direcciones, la contraseña o apaga los avisos. La notificación fija es la que mantiene
+la app al tanto de la impresora: si te molesta, en los ajustes de Android puedes silenciar el canal "Estado de la
+impresora", o apagar los avisos en la app.
+
+En casa, la **cámara** solo se ve si la app entra por la dirección de Tailscale (necesita HTTPS, como en el
+navegador). Si ya usas ntfy, puedes dejar de usarlo o mantener los dos.
 
 ## Desde fuera de casa y "Compartir" de Android (Tailscale)
 
@@ -274,4 +304,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `viewer.py`: el visor 3D de la página (WebGL, sin librerías), que lee STL, OBJ, 3MF y ZIP en el propio móvil.
 - `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `build_kobra4_server.yml` lo compila en
   `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.
+- `../kobra4_android`: la app de Android (Java, sin librerías). Usa la página del servidor, `/api/pending` para
+  "Compartir", `/api/events` para los avisos, `/api/printer` para el progreso y el puerto UDP 8764 para encontrar el
+  PC. El workflow `build_kobra4_android.yml` la compila en `Kobra4.apk`, firmada con la clave del
+  secreto `KOBRA4_KEYSTORE` de GitHub (nunca está en el repositorio).
 - Tests: `python test_k4server.py`

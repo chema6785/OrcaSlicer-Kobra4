@@ -1,0 +1,66 @@
+name: Build Kobra 4 Android app
+
+# Builds tools/kobra4_android into Kobra4.apk, the Android app for Kobra 4 Server (the page, "Share", the server's
+# notifications, the print's progress and a widget). Signed with the key in the KOBRA4_KEYSTORE secret (base64 of a
+# PKCS12 file, alias kobra4) and KOBRA4_KEYSTORE_PASSWORD, so each new APK installs over the previous one.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tools/kobra4_android/**'
+      - '.github/workflows/build_kobra4_android.yml'
+  pull_request:
+    paths:
+      - 'tools/kobra4_android/**'
+      - '.github/workflows/build_kobra4_android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/kobra4_android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/kobra4_android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Signing key from the repository's secrets
+        env:
+          KOBRA4_KEYSTORE: ${{ secrets.KOBRA4_KEYSTORE }}
+        run: |
+          if [ -n "$KOBRA4_KEYSTORE" ]; then
+            echo "$KOBRA4_KEYSTORE" | base64 -d > "$RUNNER_TEMP/kobra4.p12"
+            echo "KOBRA4_KEYSTORE_FILE=$RUNNER_TEMP/kobra4.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Without the KOBRA4_KEYSTORE secret the APK is signed with a throwaway key and cannot update an installed app"
+          fi
+
+      - name: Build Kobra4.apk
+        env:
+          KOBRA4_KEYSTORE_PASSWORD: ${{ secrets.KOBRA4_KEYSTORE_PASSWORD }}
+        run: gradle --no-daemon assembleRelease
+
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/app-release.apk Kobra4.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kobra4-apk
+          path: tools/kobra4_android/Kobra4.apk

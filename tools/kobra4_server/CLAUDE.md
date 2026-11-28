@@ -28,6 +28,12 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 - `gen_settings_schema.py` → `settings_schema.json` — los ~420 ajustes de Orca en español, sacados de
   `src/libslic3r/PrintConfig.cpp`, `src/slic3r/GUI/Tab.cpp` y `localization/i18n/es/OrcaSlicer_es.po`.
 - `test_k4server.py` — tests (sin red).
+- `../kobra4_android/` — app de Android (Java puro, sin AndroidX, sin Kotlin): WebView de la página con la cookie de
+  la contraseña, "Compartir" (`/api/pending`), avisos (`/api/events`), progreso y widget (`/api/printer`), búsqueda
+  del PC por UDP 8764 (`Discovery`). No hay SDK de Android en el PC: se compila solo en GitHub
+  (`build_kobra4_android.yml`, artefacto `Kobra4-apk`). Sube su `versionName` y `BuildConfigInfo.VERSION` con
+  `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
+  `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
 ## Reglas importantes (aprendidas probando con el Orca real)
 

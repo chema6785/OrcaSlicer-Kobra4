@@ -22,6 +22,7 @@ import os
 import queue
 import secrets
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -39,7 +40,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "16"
+VERSION = "17"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -832,8 +833,31 @@ def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False):
     return urllib.request.Request(url + "?" + urllib.parse.urlencode(params), data=data, method=method)
 
 
+EVENTS: list = []  # the notifications, for the Android app to show them itself: {"id", "t", "text", "_picture"}
+EVENTS_LOCK = threading.Lock()
+
+
+def add_event(text: str, picture: str = "", camera: bool = False) -> dict:
+    with EVENTS_LOCK:
+        event = {"id": (EVENTS[-1]["id"] + 1) if EVENTS else 1, "t": int(time.time()), "text": text,
+                 "camera": bool(camera), "_picture": picture if picture and os.path.isfile(picture) else ""}
+        EVENTS.append(event)
+        del EVENTS[:-50]
+    return event
+
+
+def events_since(since: int) -> dict:
+    """The notifications after `since` (-1: none, just the newest id, for an app that has just started)."""
+    with EVENTS_LOCK:
+        last = EVENTS[-1]["id"] if EVENTS else 0
+        items = [] if since < 0 else [{k: v for k, v in e.items() if not k.startswith("_")} | {"picture": bool(e["_picture"])}
+                                      for e in EVENTS if e["id"] > since]
+    return {"last": last, "events": items}
+
+
 def notify(cfg: dict, text: str, picture: str = "", camera: bool = False):
     log(text)
+    add_event(text, picture, camera)
     if not cfg.get("ntfy_topic"):
         return
     try:
@@ -969,7 +993,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
 <div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div>
 <button class="sec" id="histmore" style="display:none;margin-top:8px;width:100%" onclick="loadHist(histPage+1)">Ver más</button></div>
-<div class="st" style="text-align:center;padding:6px 0 18px">Kobra 4 Server v__VERSION__ · creado por <b>__CREATOR__</b></div>
+<div class="st" style="text-align:center;padding:6px 0 18px">Kobra 4 Server v__VERSION__ · creado por <b>__CREATOR__</b>
+<div id="appset" style="display:none;margin-top:8px"><button class="sec" onclick="Kobra4App.settings()">⚙️ Ajustes de la app</button></div></div>
 <script src="/viewer.js"></script>
 <script>
 const $=id=>document.getElementById(id);
@@ -1164,6 +1189,7 @@ async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿
  const r=await fetch('/api/cloud/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
  if(!r.ok){alert((await jget(r)).error);return}cloudFiles=cloudFiles.filter(x=>x.id!=id);drawCloud()}
 if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
+if(window.Kobra4App)$('appset').style.display='';
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
@@ -1344,6 +1370,17 @@ def make_handler(cfg: dict, jobs: Jobs):
                         return self._json(404, {"error": "El archivo compartido ya no está"})
                     with open(path, "rb") as f:
                         return self._send(200, f.read(), "application/octet-stream")
+                if self.path.startswith("/api/events?"):
+                    q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    return self._json(200, events_since(int((q.get("since") or ["-1"])[0])))
+                if self.path.startswith("/api/events/") and self.path.endswith(".png"):
+                    wanted = self.path.split("/")[3][:-4]
+                    with EVENTS_LOCK:
+                        picture = next((e["_picture"] for e in EVENTS if str(e["id"]) == wanted), "")
+                    if not picture or not os.path.isfile(picture):
+                        return self._json(404, {"error": "Sin imagen"})
+                    with open(picture, "rb") as f:
+                        return self._send(200, f.read(), "image/png")
                 if self.path == "/api/saved":
                     return self._json(200, {"items": jobs.library.listing(), "prices": jobs.library.prices(),
                                             "materials": library.MATERIALS})
@@ -1415,6 +1452,22 @@ def make_handler(cfg: dict, jobs: Jobs):
             try:
                 if self.path == "/share":
                     return self._share()
+                if self.path == "/api/pending":  # the Android app's "Share": keep the file, the page then opens it
+                    name = os.path.basename(urllib.parse.unquote_plus(self.headers.get("X-Filename", ""))) or "modelo.stl"
+                    data = self._read_body(MAX_UPLOAD)
+                    if not data:
+                        raise ValueError("Archivo vacío")
+                    if not name.lower().endswith(UPLOAD_EXTENSIONS):
+                        name += ".zip" if data[:4] == b"PK\x03\x04" else ".stl"
+                    folder = os.path.join(cfg["work_dir"], "entrada", f"{time.time():.3f}")
+                    os.makedirs(folder)
+                    path = os.path.join(folder, name)
+                    with open(path, "wb") as f:
+                        f.write(data)
+                    token = secrets.token_urlsafe(12)
+                    with lock:
+                        shared[token] = path
+                    return self._json(200, {"pending": token, "name": name})
                 parts = self.path.strip("/").split("/")
                 if len(parts) == 3 and parts[:2] == ["api", "printer"]:
                     return self._json(200, jobs.control(parts[2]))
@@ -1599,19 +1652,69 @@ def check(cfg: dict):
         print(line)
 
 
+DISCOVERY_PORT = 8764  # UDP: the Android app asks "KOBRA4?" by broadcast and each server on the network answers
+DISCOVERY_ASK = b"KOBRA4?"
+
+
+def discovery_answer(cfg: dict) -> bytes:
+    base = (cfg.get("public_url") or "").rstrip("/")
+    return json.dumps({"kobra4": True, "name": socket.gethostname(), "port": int(cfg["web"]["port"]),
+                       "version": VERSION, "remote": base if base.startswith("https://") else ""}).encode("utf-8")
+
+
+class Discovery:
+    """Answers the Android app's broadcast on the home network, so it finds this PC without typing its address."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("", DISCOVERY_PORT))
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                data, sender = self.sock.recvfrom(256)
+            except OSError:
+                return  # closed
+            if data.strip() == DISCOVERY_ASK:
+                try:
+                    self.sock.sendto(discovery_answer(self.cfg), sender)
+                except OSError:
+                    pass
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
 class _Server(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets a second program listen on a port already in use, and the phone may then keep
     # talking to an older copy of this server. Without it, starting fails clearly instead.
     allow_reuse_address = sys.platform != "win32"
+    discovery = None
+
+    def server_close(self):
+        super().server_close()
+        if self.discovery:
+            self.discovery.close()
 
 
 def make_server(cfg: dict, jobs: Jobs) -> ThreadingHTTPServer:
     try:
-        return _Server((cfg["web"].get("host", "0.0.0.0"), int(cfg["web"]["port"])), make_handler(cfg, jobs))
+        server = _Server((cfg["web"].get("host", "0.0.0.0"), int(cfg["web"]["port"])), make_handler(cfg, jobs))
     except OSError as e:
         if getattr(e, "winerror", None) == 10048 or e.errno in (98, 48, 10048):
             raise OSError(f"El puerto {cfg['web']['port']} ya lo usa otro programa (¿otro Kobra 4 Server abierto?)")
         raise
+    if cfg["web"].get("host", "0.0.0.0") in ("", "0.0.0.0"):
+        try:
+            server.discovery = Discovery(cfg)
+        except OSError as e:  # the app can still be given the address by hand
+            log(f"La app de Android no podrá encontrar este PC sola (puerto UDP {DISCOVERY_PORT}: {e})")
+    return server
 
 
 def main():

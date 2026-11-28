@@ -263,6 +263,88 @@ class AutoDetect(unittest.TestCase):
             self.assertEqual(json.load(f)["recipes"], ad.DEFAULT_RECIPES)
 
 
+class AndroidApp(unittest.TestCase):
+    def test_events_for_the_app(self):
+        import k4server
+        start = k4server.events_since(-1)
+        self.assertEqual(start["events"], [])
+        with tempfile.TemporaryDirectory() as d:
+            png = os.path.join(d, "a.png")
+            write(png, b"\x89PNG")
+            k4server.add_event("🎉 Terminada", png, camera=True)
+            k4server.add_event("sin imagen")
+            got = k4server.events_since(start["last"])
+        self.assertEqual([e["text"] for e in got["events"]], ["🎉 Terminada", "sin imagen"])
+        self.assertEqual([(e["picture"], e["camera"]) for e in got["events"]], [(True, True), (False, False)])
+        self.assertNotIn("_picture", got["events"][0])
+        self.assertEqual(k4server.events_since(got["last"])["events"], [])
+
+    def test_discovery_answers_on_the_network(self):
+        import socket
+        import k4server
+        cfg = {"web": {"port": 8765}, "public_url": "https://pc.tail.ts.net"}
+        try:
+            disc = k4server.Discovery(cfg)
+        except OSError:
+            self.skipTest("UDP port in use (a Kobra 4 Server is running)")
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(3)
+                s.sendto(b"KOBRA4?", ("127.0.0.1", k4server.DISCOVERY_PORT))
+                answer = json.loads(s.recvfrom(1024)[0])
+                s.sendto(b"otra cosa", ("127.0.0.1", k4server.DISCOVERY_PORT))
+                with self.assertRaises(socket.timeout):
+                    s.settimeout(0.5)
+                    s.recvfrom(1024)
+        finally:
+            disc.close()
+        self.assertTrue(answer["kobra4"])
+        self.assertEqual((answer["port"], answer["remote"], answer["version"]), (8765, "https://pc.tail.ts.net",
+                                                                                  k4server.VERSION))
+
+    def test_app_share_upload_and_events_over_http(self):
+        import base64
+        import http.client
+        import threading
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe"),
+                                             "web": {"port": 0, "host": "127.0.0.1", "password": "1234"}},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            server = k4server.make_server(cfg, jobs)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                port = server.server_address[1]
+                auth = {"Authorization": "Basic " + base64.b64encode(b":1234").decode()}
+
+                def call(method, path, body=None, headers=None):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c.request(method, path, body=body, headers={**auth, **(headers or {})})
+                    r = c.getresponse()
+                    data = r.read()
+                    c.close()
+                    return r.status, data
+
+                status, data = call("POST", "/api/pending", b"solid cubo\nendsolid", {"X-Filename": "mi+cubo.stl"})
+                self.assertEqual(status, 200)
+                token = json.loads(data)
+                self.assertEqual(token["name"], "mi cubo.stl")
+                status, data = call("GET", "/api/pending/" + token["pending"])
+                self.assertEqual((status, data), (200, b"solid cubo\nendsolid"))
+                k4server.add_event("hola")
+                status, data = call("GET", "/api/events?since=0")
+                self.assertIn("hola", [e["text"] for e in json.loads(data)["events"]])
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", "/api/events?since=0")
+                self.assertEqual(c.getresponse().status, 401)  # the password is needed
+                c.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+                jobs.close()
+
+
 class BambuProjects(unittest.TestCase):
     def test_invalid_keys_and_project_copy(self):
         import zipfile

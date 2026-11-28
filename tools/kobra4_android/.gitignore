@@ -1,0 +1,7 @@
+app/build/
+.gradle/
+build/
+# The signing key lives in the KOBRA4_KEYSTORE secret on GitHub, never in the repository
+*.p12
+*.jks
+secretos_github.txt
