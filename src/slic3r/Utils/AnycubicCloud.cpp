@@ -276,13 +276,14 @@ std::vector<SlotMapping> slot_mapping_from_ams_mapping_info(const std::string& a
     return mapping;
 }
 
-nlohmann::json start_print_order(const std::string& printer_id, int64_t file_id, const std::vector<SlotMapping>& mapping, bool timelapse)
+nlohmann::json start_print_order(const std::string& printer_id, int64_t file_id, const std::vector<SlotMapping>& mapping, bool timelapse,
+                                 bool auto_leveling)
 {
     nlohmann::json data = {
         {"filetype", 0},
         {"file_key", ""},
         {"file_name", ""},
-        {"task_settings", {{"ai_detect", 0}, {"camera_timelapse", timelapse ? 1 : 0}}},
+        {"task_settings", {{"ai_detect", 0}, {"camera_timelapse", timelapse ? 1 : 0}, {"auto_leveling", auto_leveling ? 1 : 0}}},
         {"file_id", file_id},
         {"hollow_param", nullptr},
         // The cloud file is a temporary one, which the printer removes after printing it

@@ -136,6 +136,8 @@ nlohmann::json AnycubicPrinterAgent::status_payload(const AnycubicCloud::Printer
     print["support_send_to_sd"] = false;
     // The printer records it with its camera when the print order asks
     print["support_timelapse"]  = true;
+    // The print order can ask the printer to level the bed before printing (1: an on/off choice, no automatic mode)
+    print["support_bed_leveling"] = 1;
     print["nozzle_temp_range"]  = {0, 300};
     print["bed_temp_range"]     = {0, 110};
     payload["t_utc"]            = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -738,7 +740,7 @@ bool AnycubicPrinterAgent::print_uploaded_file(const PrintParams& params, const 
 
     const auto  order = AnycubicCloud::start_print_order(printer_id, file_id,
                                                          AnycubicCloud::slot_mapping_from_ams_mapping_info(params.ams_mapping_info),
-                                                         params.task_record_timelapse);
+                                                         params.task_record_timelapse, params.task_bed_leveling);
     WasCancelledFn cancelled;
     {
         std::lock_guard<std::mutex> lock(m_cloud_mutex);

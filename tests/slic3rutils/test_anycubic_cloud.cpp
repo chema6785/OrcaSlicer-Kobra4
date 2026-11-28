@@ -172,6 +172,8 @@ TEST_CASE("The start order asks for a timelapse only when the dialog does", "[An
 {
     CHECK(start_print_order("12", 99, {})["data"]["task_settings"]["camera_timelapse"] == 0);
     CHECK(start_print_order("12", 99, {}, true)["data"]["task_settings"]["camera_timelapse"] == 1);
+    CHECK(start_print_order("12", 99, {})["data"]["task_settings"]["auto_leveling"] == 0);
+    CHECK(start_print_order("12", 99, {}, false, true)["data"]["task_settings"]["auto_leveling"] == 1);
 }
 
 TEST_CASE("The camera opens with Agora credentials for one viewing", "[AnycubicCloud]")
