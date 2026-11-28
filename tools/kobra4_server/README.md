@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 15 · creado por **chema6785**.*
+*Versión 16 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -67,12 +67,15 @@ Están en `%LOCALAPPDATA%\Kobra4Server\guardados`.
 **💶 Filamento y gasto:** pon el precio por kilo de cada material (PLA, PETG, ABS…) y verás lo que cuesta cada pieza
 al laminarla, en *Trabajos* y en *Mis impresiones*. Arriba sale lo que llevas gastado este mes, y debajo los meses
 anteriores con los gramos y el número de impresiones. Si un material no tiene precio propio se usa el de su base (el
-PLA-CF usa el del PLA si no le pones uno). Solo cuentan las impresiones enviadas desde Kobra 4 Server: las de Slicer
-Next o la app no dicen cuánto filamento gastan.
+PLA-CF usa el del PLA si no le pones uno). El gasto sale del **historial de la impresora**, así que cuenta todo lo que
+imprime, lo mande Kobra 4 Server, Slicer Next, la app o el USB: la impresora dice cuántos milímetros de filamento gastó
+de verdad (en las canceladas, solo lo que llegó a usar), y el servidor los pasa a gramos según el material. Se calcula
+con los precios de hoy.
 
 **Historial de la impresora:** todas las impresiones de la impresora, desde la más reciente, con su resultado
-(terminada o cancelada), la fecha y la duración, también las mandadas desde Slicer Next o la app. **Ver más** carga
-las anteriores de 20 en 20.
+(terminada o cancelada), la fecha, la duración y el filamento que gastó (con su coste, si has puesto precios), también
+las mandadas desde Slicer Next o la app. **Ver más** carga las anteriores de 20 en 20. Desde aquí no se pueden volver a
+imprimir: ver el aviso de abajo.
 
 Ojo: el historial y **Mi nube** son cosas distintas. Lo que se imprime desde Slicer Next, la app o "Imprimir" se sube
 a la nube como archivo **temporal**, que la impresora borra al terminar; por eso sale en el historial pero no en Mi

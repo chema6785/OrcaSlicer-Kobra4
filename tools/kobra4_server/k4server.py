@@ -39,7 +39,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "15"
+VERSION = "16"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -381,12 +381,48 @@ class Jobs:
         printer = resolve_printer(self.cloud, self.cfg)
         projects = self.cloud.list_projects(page, 20)
         projects = projects if isinstance(projects, list) else []
-        items = [ac.project_summary(p) for p in projects
-                 if isinstance(p, dict) and str(p.get("printer_id")) == printer.id]
+        prices, items = self.library.prices(), []
+        for p in projects:
+            if not isinstance(p, dict) or str(p.get("printer_id")) != printer.id:
+                continue
+            item = ac.project_summary(p)
+            used = library.project_usage(p)
+            if used:
+                item["grams"] = round(sum(u["grams"] for u in used["usage"]), 1)
+                price = library.cost(used["usage"], prices)
+                if price is not None:
+                    item["cost"] = library.money(price)
+            items.append(item)
         result = {"items": items, "more": len(projects) == 20}
         if page == 1:
             self._history_cache = (time.time(), result)
         return result
+
+    def printer_spending(self, months: int = 6) -> list:
+        """What the filament of each of the last months cost, from the printer's whole history (prints sent from here,
+        Slicer Next, the app or the printer's USB). Cached for five minutes: it reads many pages of the history."""
+        stamp, cached = getattr(self, "_spending_cache", (0.0, None))
+        if cached is not None and time.time() - stamp < 300:
+            return self.library.spending(cached, months)
+        printer = resolve_printer(self.cloud, self.cfg)
+        year, month = datetime.now().year, datetime.now().month - (months - 1)
+        while month <= 0:
+            month, year = month + 12, year - 1
+        first = datetime(year, month, 1).timestamp()  # the first day of the oldest month shown
+        prints = []
+        for page in range(1, 31):
+            projects = self.cloud.list_projects(page, 20)
+            projects = projects if isinstance(projects, list) else []
+            for p in projects:
+                if isinstance(p, dict) and str(p.get("printer_id")) == printer.id:
+                    used = library.project_usage(p)
+                    if used:
+                        prints.append(used)
+            oldest = min((int(p.get("create_time") or 0) for p in projects if isinstance(p, dict)), default=0)
+            if len(projects) < 20 or oldest < first:
+                break
+        self._spending_cache = (time.time(), prints)
+        return self.library.spending(prints, months)
 
     def _unit(self, status: dict, index: int) -> dict:
         unit = next((u for u in status["ace"] if u["index"] == index), None)
@@ -696,7 +732,6 @@ class Jobs:
             self._set(job, "Imprimiendo", " · ".join(x for x in (summary, slots_text) if x))
             self._printing = {"name": os.path.splitext(os.path.basename(gcode))[0], "preview": job.get("_preview", "")}
             try:
-                self.library.record_print(job["file"], job.get("_usage") or [])
                 if job.get("_saved"):
                     self.library.mark_printed(job["_saved"])
             except Exception as e:
@@ -928,7 +963,7 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div id="spend" class="st" style="margin-top:6px">—</div>
 <div class="st" style="margin-top:10px">Precio de cada material, en € por kilo (lo que te costó la bobina de 1 kg):</div>
 <div id="prices" class="form"></div><button class="sec" style="margin-top:8px" onclick="savePrices()">💾 Guardar precios</button>
-<div class="st" style="margin-top:6px">Cuenta las impresiones enviadas desde Kobra 4 Server; las de Slicer Next o la app no dicen cuánto filamento usan.</div></details></div>
+<div class="st" style="margin-top:6px">Sale del historial de la impresora: cuenta todo lo que imprime, la mande Kobra 4 Server, Slicer Next, la app o el USB. Usa el filamento que la impresora dice haber gastado (en las canceladas, solo lo que llegó a usar), al precio de hoy.</div></details></div>
 <div class="card"><details id="cloudd"><summary><b>☁️ Mi nube de Anycubic</b> <span id="cloudstore" class="st"></span></summary>
 <div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar y timelapse.</div>
 <div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
@@ -991,7 +1026,7 @@ let histPage=1,histItems=[];
 async function loadHist(p){p=p||1;try{const r=await fetch('/api/history?page='+p);const res=await jget(r);if(!r.ok)throw new Error(res.error);
  if(p==1&&histPage>1)return;histPage=p;histItems=p==1?res.items:histItems.concat(res.items);$('histmore').style.display=res.more?'':'none';const h=histItems;
  $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:''}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'estado '+x.status}`+
- `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}</div></div>`).join(''):'Sin impresiones'}
+ `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}${x.grams?' · '+String(x.grams).replace('.',',')+' g':''}${x.cost?' · '+esc(x.cost):''}</div></div>`).join(''):'Sin impresiones'}
  catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
 async function loadPrinter(){try{const r=await fetch('/api/printer');const p=await jget(r);
@@ -1064,16 +1099,20 @@ async function pinSaved(id,on){try{await savedPost(id,on?'pin':'unpin');loadSave
 async function delSaved(id){const x=savedData.items.find(z=>z.id==id);if(!confirm('¿Borrar «'+x.name+'» de Mis impresiones? Para volver a imprimirla habrá que laminarla otra vez.'))return;
  try{await savedPost(id,'delete');loadSaved()}catch(e){alert(e.message||e)}}
 const MONTHS=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
-function drawSpend(){const d=savedData,sp=d.spending,n=new Date(),now=n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0');
+let spendData=null;
+async function loadSpend(){try{const r=await fetch('/api/spending');const d=await jget(r);if(!r.ok)throw new Error(d.error);spendData=d.spending;drawMonths()}
+ catch(e){$('spend').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+function drawMonths(){const sp=spendData||[],n=new Date(),now=n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0');
  const cur=sp.find(m=>m.month==now);$('spendnow').textContent=cur?`(este mes: ${cur.cost})`:'';
  $('spend').innerHTML=sp.length?sp.map(m=>{const [y,mo]=m.month.split('-');return `<div class=hist><div style="flex:1"><b>${MONTHS[+mo-1]} ${y}</b>: ${m.cost} · ${m.grams} g · ${m.prints} impresi${m.prints>1?'ones':'ón'}`+
-  `${m.unpriced?` <span class=err>(${m.unpriced} sin precio)</span>`:''}</div></div>`}).join(''):'Todavía no has imprimido nada desde aquí.';
+  `${m.unpriced?` <span class=err>(${m.unpriced} sin precio)</span>`:''}</div></div>`}).join(''):'La impresora no tiene impresiones en los últimos meses.'}
+function drawSpend(){const d=savedData;
  if(document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.m)return;
  const mats=d.materials.concat(Object.keys(d.prices).filter(k=>!d.materials.includes(k)));
  $('prices').innerHTML=mats.map(m=>`<label class=st style="margin:0;font-weight:500">${esc(m)} <input class=price type=number inputmode=decimal min=0 step=0.5 data-m="${esc(m)}" value="${d.prices[m]??''}" placeholder="€/kg"></label>`).join('')}
 async function savePrices(){const p={};document.querySelectorAll('#prices [data-m]').forEach(el=>{if(el.value)p[el.dataset.m]=el.value});
  const r=await fetch('/api/prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prices:p})});const t=await jget(r);
- if(!r.ok){alert(t.error);return}document.activeElement.blur();await loadSaved();alert('Precios guardados ✔')}
+ if(!r.ok){alert(t.error);return}document.activeElement.blur();await loadSaved();loadSpend();loadHist();alert('Precios guardados ✔')}
 const RECIPES=__RECIPES__;const USER=__USER__;
 let schema=null,vals={},ovr={},curPage=0;
 $('alld').addEventListener('toggle',async()=>{if(!$('alld').open)return;try{if(!schema)schema=await jget(await fetch('/api/schema'));await loadVals();drawAll()}
@@ -1126,7 +1165,7 @@ async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿
  if(!r.ok){alert((await jget(r)).error);return}cloudFiles=cloudFiles.filter(x=>x.id!=id);drawCloud()}
 if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();setInterval(loadSaved,20000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
+loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
@@ -1307,7 +1346,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                         return self._send(200, f.read(), "application/octet-stream")
                 if self.path == "/api/saved":
                     return self._json(200, {"items": jobs.library.listing(), "prices": jobs.library.prices(),
-                                            "materials": library.MATERIALS, "spending": jobs.library.spending()})
+                                            "materials": library.MATERIALS})
+                if self.path == "/api/spending":
+                    return self._json(200, {"spending": jobs.printer_spending()})
                 if self.path.startswith("/api/jobs/") and self.path.endswith("/preview.png"):
                     job = jobs.find(urllib.parse.unquote(self.path.split("/")[3]))
                     if not job or not job.get("_preview") or not os.path.isfile(job["_preview"]):
@@ -1402,6 +1443,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                     return self._json(200, jobs.camera())
                 if self.path == "/api/prices":
                     body = json.loads(self._read_body(10000) or b"{}")
+                    jobs._history_cache = (0.0, None)  # its costs are worked out with the prices
                     return self._json(200, {"prices": jobs.library.set_prices(body.get("prices") or {})})
                 if len(parts) == 4 and parts[:2] == ["api", "saved"]:
                     entry_id = urllib.parse.unquote(parts[2])

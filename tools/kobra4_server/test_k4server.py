@@ -320,11 +320,31 @@ class SavedPrints(unittest.TestCase):
             lib.set_prices({"pla": "19,5", "bad": "x"})
             self.assertEqual(lib.prices(), {"PLA": 19.5})
             self.assertEqual(lib.listing()[-1]["cost"], "0,10 €")
-            lib.record_print("pieza.stl", [{"type": "PLA", "grams": 100}])
-            month = lib.spending()[0]
-            self.assertEqual((month["prints"], month["grams"], month["cost"]), (1, 100.0, "1,95 €"))
+            month = lib.spending([{"t": 1795876394, "usage": [{"type": "PLA", "grams": 100}]},
+                                  {"t": 1795876394, "usage": [{"type": "PETG", "grams": 10}]},
+                                  {"t": 1795876394, "usage": []}])[0]
+            self.assertEqual((month["month"], month["prints"], month["grams"], month["cost"], month["unpriced"]),
+                             ("2026-11", 2, 110.0, "1,95 €", 1))
             with self.assertRaises(ValueError):
                 lib.get("../x")
+
+    def test_history_usage(self):
+        import library
+        finished = {"print_status": 2, "material": "5668", "end_time": 1795880671, "gcode_name": "alargador",
+                    "slice_result": '{"filament used [g]":[16.59,0,0,0]}', "slice_param": '{"filament_type":"PLA;PLA;PLA;PLA"}'}
+        u = library.project_usage(finished)
+        self.assertEqual(u["t"], 1795880671)
+        self.assertEqual([x["type"] for x in u["usage"]], ["PLA"])
+        self.assertAlmostEqual(u["usage"][0]["grams"], 16.9, delta=0.3)  # 5668 mm of 1.75 mm PLA
+        two = dict(finished, material="1000", slice_result='{"filament used [g]":[3,0,1]}',
+                   slice_param='{"filament_type":"PLA;PLA;PETG"}')
+        grams = {x["type"]: x["grams"] for x in library.project_usage(two)["usage"]}
+        self.assertAlmostEqual(grams["PLA"] / grams["PETG"], 3, delta=0.01)
+        usb = {"print_status": 2, "material": "793", "slice_result": None, "slice_param": None, "create_time": 5}
+        self.assertEqual(library.project_usage(usb)["usage"][0]["type"], "PLA")
+        self.assertIsNone(library.project_usage({"print_status": 3, "material": "0", "slice_result": None}))
+        self.assertIsNone(library.project_usage({"print_status": 1, "material": 0,
+                                                 "slice_result": '{"filament used [g]":[85.38]}'}))
 
     def test_reprint_is_ready_without_slicing(self):
         import k4server

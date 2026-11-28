@@ -2,7 +2,8 @@
 
 Every sliced job is copied to the library folder (G-code, picture and what is needed to print it). The newest ones
 are kept (`keep`), plus the ones pinned on the phone. Prices are per kilo and per material type (filament_type of
-OrcaSlicer: PLA, PETG…), and every print sent from the server is written down to add up what each month cost.
+OrcaSlicer: PLA, PETG…). What each month cost comes from the printer's history in the cloud, whoever sent the prints
+(this server, Slicer Next, the app or the printer's USB).
 """
 
 from __future__ import annotations
@@ -15,6 +16,53 @@ import time
 from datetime import datetime
 
 MATERIALS = ["PLA", "PETG", "ABS", "ASA", "TPU", "PLA-CF", "PETG-CF", "PA", "PC", "PVA"]
+# g/cm³, to turn the millimetres of 1.75 mm filament the printer reports into grams
+DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PA": 1.14, "PC": 1.20, "PVA": 1.23,
+           "PLA-CF": 1.29, "PETG-CF": 1.30}
+FILAMENT_AREA_CM2 = 3.14159265 * 0.0875 ** 2
+
+
+def project_usage(project: dict):
+    """{"t", "name", "usage": [{"type", "grams"}]} for a job of the printer's history (/work/project/getProjects),
+    whoever sent it. The printer reports the millimetres of filament it really used (`material`, also for cancelled
+    jobs and ones started from its USB); the slicer's grams per ACE slot (`slice_result`) split them between
+    materials. None for a job that used nothing (yet)."""
+    if not isinstance(project, dict):
+        return None
+
+    def parsed(key):
+        value = project.get(key)
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return {}
+        return value if isinstance(value, dict) else {}
+
+    result, param = parsed("slice_result"), parsed("slice_param")
+    sliced = [_float(g) for g in (result.get("filament used [g]") or [])] if isinstance(
+        result.get("filament used [g]"), list) else []
+    types = [t.strip() for t in str(param.get("filament_type") or "").split(";")]
+    split = [(types[i] if i < len(types) and types[i] else "PLA", g) for i, g in enumerate(sliced) if g > 0]
+    if not split:
+        split = [((types[0] if types and types[0] else "PLA"), 1.0)]
+    total = sum(g for _, g in split)
+    mm = _float(project.get("material"))
+    status = int(_float(project.get("print_status")))
+    if mm > 0:
+        grams_per_mm = sum(DENSITY.get(t.upper(), DENSITY.get(t.upper().split("-")[0], 1.24)) * g for t, g in split) \
+            / total * FILAMENT_AREA_CM2 / 10
+        grams = mm * grams_per_mm
+    elif status == 2 and sliced:  # finished, but the printer did not report what it used
+        grams = sum(sliced)
+    else:
+        return None
+    usage = {}
+    for t, g in split:
+        usage[t] = usage.get(t, 0.0) + grams * g / total
+    when = int(_float(project.get("end_time")) or _float(project.get("create_time")))
+    name = str(project.get("gcode_name") or project.get("name") or "")
+    return {"t": when, "name": name, "usage": [{"type": t, "grams": round(g, 2)} for t, g in usage.items()]}
 
 
 def filament_usage(gcode_lines) -> list:
@@ -73,7 +121,6 @@ class Library:
     def __init__(self, folder: str, keep: int = 30):
         self.folder, self.keep = folder, max(1, int(keep))
         self.prices_path = os.path.join(folder, "precios.json")
-        self.ledger_path = os.path.join(folder, "gasto.json")
         self.lock = threading.Lock()
 
     # ---- Saved prints ----
@@ -207,37 +254,19 @@ class Library:
         os.replace(self.prices_path + ".tmp", self.prices_path)
         return clean
 
-    def _ledger(self) -> list:
-        try:
-            with open(self.ledger_path, encoding="utf-8") as f:
-                data = json.load(f)
-            return [x for x in data if isinstance(x, dict)]
-        except (OSError, ValueError):
-            return []
-
-    def record_print(self, name: str, usage: list):
-        """Writes down a print sent to the printer, with its filament and cost at today's prices."""
-        if not usage:
-            return
-        with self.lock:
-            ledger = self._ledger()
-            ledger.append({"t": int(time.time()), "name": name, "usage": usage, "cost": cost(usage, self.prices())})
-            os.makedirs(self.folder, exist_ok=True)
-            with open(self.ledger_path + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(ledger, f, ensure_ascii=False)
-            os.replace(self.ledger_path + ".tmp", self.ledger_path)
-
-    def spending(self, months: int = 6) -> list:
+    def spending(self, prints: list, months: int = 6) -> list:
         """[{"month": "2026-11", "prints", "grams", "cost", "unpriced"}], newest first, for the last months with prints.
-        A print without a price when it was sent is costed at today's prices, or counted as unpriced."""
+        prints: [{"t", "usage"}] (project_usage of the printer's history), costed at today's prices."""
         prices, by_month = self.prices(), {}
-        for x in self._ledger():
+        for x in prints:
+            usage = x.get("usage") or []
+            if not usage:
+                continue
             month = datetime.fromtimestamp(int(x.get("t") or 0)).strftime("%Y-%m")
             m = by_month.setdefault(month, {"month": month, "prints": 0, "grams": 0.0, "cost": 0.0, "unpriced": 0})
-            usage = x.get("usage") or []
             m["prints"] += 1
             m["grams"] += sum(_float(u.get("grams")) for u in usage)
-            c = x.get("cost") if isinstance(x.get("cost"), (int, float)) else cost(usage, prices)
+            c = cost(usage, prices)
             if c is None:
                 m["unpriced"] += 1
             else:

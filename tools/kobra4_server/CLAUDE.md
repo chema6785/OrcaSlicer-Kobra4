@@ -22,7 +22,7 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   arrancar con Windows, cierra otras copias abiertas.
 - `preview.py` — dibuja la vista previa del modelo desde el G-code y la mete como miniatura.
 - `library.py` — impresiones guardadas (G-code + imagen + receta) para reimprimir sin laminar, precios por material
-  y gasto mensual (`%LOCALAPPDATA%\Kobra4Server\guardados`).
+  y gasto mensual (sale del historial de la nube: `material` = mm de filamento gastados de verdad, `project_usage`) (`%LOCALAPPDATA%\Kobra4Server\guardados`).
 - `viewer.py` — `VIEWER_JS`, el visor 3D WebGL de la página (STL/OBJ/3MF/ZIP), servido en `/viewer.js`. Compruébalo
   también con `node --check`.
 - `gen_settings_schema.py` → `settings_schema.json` — los ~420 ajustes de Orca en español, sacados de
