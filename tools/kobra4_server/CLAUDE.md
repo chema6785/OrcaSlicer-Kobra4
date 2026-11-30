@@ -116,5 +116,19 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
 
 - Para probar el servidor sin impresora, `Client` de `anycubic_cloud.py` se puede sustituir por uno falso (lista de
   impresoras, `printer_info`, `upload_file`, `start_print`…) y `orca_path` por un script que escriba un G-code.
-- `python k4gui.py` abre el programa sin compilar (QR y bandeja con `pip install qrcode pillow pystray`).
-- `python k4server.py --check` comprueba token, impresora, ranuras y recetas con `config.json`.
+- `py k4gui.py` abre el programa sin compilar (QR y bandeja con `pip install qrcode pillow pystray`).
+- `py k4server.py --check` comprueba token, impresora, ranuras y recetas con `config.json`.
+
+## Gastar pocos tokens (chema6785 lo pide)
+
+- **Nunca leas `k4server.py` entero** (~1.800 líneas, la página del móvil dentro). Localiza con
+  `grep -n` y lee solo ese trozo con `offset`/`limit`. Anclas: `^class Jobs` (trabajos), `^PAGE = ` (HTML+JS de la
+  página, hasta `^MANIFEST`), `^CAMERA_PAGE`, `^def make_handler` (rutas HTTP: busca `self.path ==`), `^def main`.
+  Igual con `viewer.py` (una sola cadena JS) y `slicing.py`.
+- **Recorta las salidas:** tests con `py test_k4server.py 2>&1 | tail -3` (solo hace falta el `OK`/`FAILED`; si falla,
+  entonces el detalle); logs de Actions con `gh run view <id> --log-failed | tail -80`; Orca con `tail`/`grep`.
+- **Esperas largas en segundo plano** (`gh run watch`, laminados) y sin consultar el progreso mientras tanto.
+- **Sin capturas de pantalla** salvo para comprobar algo visual; para leer páginas, texto.
+- No repitas comprobaciones que ya están en este archivo (versión de Orca, sitio de `gh`, rutas, finales de línea).
+- Una **sesión nueva para cada tarea grande**: todo lo necesario está aquí y en la memoria del proyecto.
+- Respuestas cortas: qué se ha hecho, qué falta y la pregunta si la hay, sin repetir lo que ya se dijo.

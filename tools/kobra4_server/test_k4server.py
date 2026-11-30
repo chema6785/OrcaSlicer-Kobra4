@@ -237,7 +237,8 @@ class Preview(unittest.TestCase):
             with open(path, "w") as f:
                 f.write("\n".join(self.GCODE) + "\n")
             self.assertTrue(preview.add_to_gcode(path, self.GCODE))
-            text = open(path).read()
+            with open(path) as f:
+                text = f.read()
             self.assertLess(text.index("; HEADER_BLOCK_END"), text.index("; thumbnail begin 230x110"))
             self.assertLess(text.index("; THUMBNAIL_BLOCK_END"), text.index("M83"))
             self.assertFalse(preview.add_to_gcode(path, text.splitlines()))
