@@ -71,22 +71,34 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
    de la vista previa).
 3. Si cambias ajustes de Orca o su traducción: `py gen_settings_schema.py` (necesita el código del fork).
 4. Commit y push a `main` de `chema6785/OrcaSlicer-Kobra4`. El workflow `.github/workflows/kobra4_server_exe.yml`
-   compila `Kobra4Server.exe` (unos 3 min): Actions → *Build Kobra 4 Server* → Artifacts. Comprueba que la ejecución
-   es la de **tu** commit antes de descargarla.
+   compila `Kobra4Server.exe` (unos 3 min) y `kobra4_android_apk.yml` la app. Vigílalos con `gh` (ver *GitHub
+   Actions*) y comprueba que la ejecución es la de **tu** commit antes de descargarla.
 5. Los cambios para el fork de JeyciHouses1986 van por PR desde la rama `feature/kobra4-server-mode`, cuyo README
    principal está en inglés (el de `main` de chema6785 está en español).
 6. Al entregar, chema6785 quiere el resultado en su carpeta Descargas como `Kobra4Server-vN.exe` (y la app como
-   `Kobra4-vN.apk`). Los artefactos de Actions solo se bajan con sesión de GitHub: se descargan con su Chrome
-   (Claude in Chrome); a veces Chrome los deja como `….tmp` del tamaño exacto, y entonces se saca el archivo de ese ZIP.
+   `Kobra4-vN.apk`): se descarga con `gh run download` y se renombra (ver *GitHub Actions*), sin Chrome.
 
 ### GitHub Actions
 
 - **Los workflows de Kobra 4 no pueden llamarse `build_*.yml`**: "Build all" (OrcaSlicer entero, horas) se lanza con
   cualquier cambio en `.github/workflows/build_*.yml`. Por eso son `kobra4_server_exe.yml` y `kobra4_android_apk.yml`.
   Si alguna vez hay que borrar o renombrar un `build_*.yml`, el commit lleva `[skip ci]`.
-- No hay `gh` en el PC. El estado de las ejecuciones y sus artefactos se leen con la API pública
-  (`curl https://api.github.com/repos/chema6785/OrcaSlicer-Kobra4/actions/...`, también `check-runs/<job>/annotations`).
-  El log completo de un paso que falla solo se ve en la página del job, con su Chrome.
+- Para todo lo de Actions se usa **`gh`** (GitHub CLI, instalado y con la sesión de chema6785), no `curl` ni Chrome.
+  Si una sesión no lo encuentra en el PATH (por ejemplo, abierta antes de instalarlo), está en
+  `C:\Program Files\GitHub CLI\gh.exe`.
+  - **Vigilar el build del commit recién subido:** `gh run list --workflow=kobra4_server_exe.yml` (o
+    `kobra4_android_apk.yml`); coge el `<run-id>` de la fila de tu commit y espera con
+    `gh run watch <run-id> --exit-status` (en segundo plano: tarda unos minutos; el código de salida dice si falló).
+  - **Si falla un job:** el log completo en la terminal con `gh run view <run-id> --log-failed`.
+  - **Descargar a Descargas:** `gh` ya descomprime el ZIP, pero **no sobrescribe**: si en Descargas ya hay un
+    `Kobra4Server.exe` suelto falla con "file exists". Por eso se baja a una subcarpeta de Descargas y se mueve con el
+    nombre de la versión (PowerShell, ejemplo para la v18):
+    ```
+    gh run download <run-id> -n Kobra4Server -D "$env:USERPROFILE\Downloads\kobra4-v18"
+    Move-Item "$env:USERPROFILE\Downloads\kobra4-v18\Kobra4Server.exe" "$env:USERPROFILE\Downloads\Kobra4Server-v18.exe"
+    Remove-Item "$env:USERPROFILE\Downloads\kobra4-v18"
+    ```
+    Para la app, igual con `-n Kobra4-apk` y `Kobra4.apk` → `Kobra4-v18.apk`.
 - Los tests corren en GitHub con **Python 3.12, consola cp1252 y una máquina rápida**: antes de subir, pasa también
   `py -3.12 test_k4server.py` (ya fallaron por un emoji en `print` y por dos ids iguales en el mismo milisegundo).
 
