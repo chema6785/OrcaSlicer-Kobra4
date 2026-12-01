@@ -40,7 +40,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "20"
+VERSION = "21"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -988,7 +988,7 @@ select,input[type=file],input[type=url],input[type=number]{width:100%;font-size:
 .chk input{width:20px;height:20px}
 button{padding:13px;font-size:1em;border:0;border-radius:10px;background:#2563eb;color:#fff;font-weight:600}
 button.sec{background:#e5e7eb;color:#111}button.ok{background:#15803d}button.bad{background:#b91c1c}button:disabled{opacity:.5}
-.btns{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}.btns button{flex:1;min-width:30%}
+.btns{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}.btns button{flex:1;min-width:max-content}
 .slots{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .slot{border:2px solid #ddd;border-radius:10px;padding:6px 8px;text-align:center;min-width:62px;cursor:pointer;font-size:.85em;background:#fff}
 .slot.sel{border-color:#2563eb;box-shadow:0 0 0 2px #2563eb55}.slot.empty{opacity:.4;cursor:default}
@@ -997,7 +997,7 @@ button.sec{background:#e5e7eb;color:#111}button.ok{background:#15803d}button.bad
 details summary{cursor:pointer;font-weight:600;margin-top:10px}
 .ace{border-top:1px solid #eee;margin-top:10px;padding-top:8px}.ace select,.ace input,#slotedit select,#slotedit input{width:auto;padding:6px}
 .form{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}.form button{padding:8px 12px}
-.hist{display:flex;gap:8px;align-items:center;border-top:1px solid #eee;padding:6px 0}.hist img,.hist .noimg{width:44px;height:44px;flex:none;object-fit:cover;border-radius:6px;background:#eee}.hist .noimg{display:flex;align-items:center;justify-content:center;font-size:20px}.hist>div{flex:1;min-width:0}.card{overflow-wrap:anywhere}
+.hist{display:flex;gap:8px;align-items:center;border-top:1px solid #eee;padding:6px 0}.hist img,.hist .noimg{width:44px;height:44px;flex:none;object-fit:cover;border-radius:6px;background:#eee}.hist .noimg{display:flex;align-items:center;justify-content:center;font-size:20px}.hist>div{flex:1;min-width:0}.card{overflow-wrap:break-word}.hist b,.job>b{overflow-wrap:anywhere}
 .tabs{display:flex;gap:6px;overflow-x:auto;padding:8px 0}.tabs button{padding:8px 12px;white-space:nowrap;background:#e5e7eb;color:#111;font-weight:500}
 .tabs button.on{background:#2563eb;color:#fff}h4{margin:14px 0 4px;font-size:.95em;color:#2563eb}
 .opt{border-top:1px solid #eee;padding:8px 4px}.opt.chg{background:#fff7ed}.opt.chg .ol{color:#c2410c}.ol{font-weight:500;cursor:pointer}
@@ -1005,8 +1005,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 .oi input[type=checkbox]{width:22px;height:22px}.oi .u{color:#666;font-size:.9em}.rs{padding:4px 9px!important;background:#e5e7eb!important;color:#111!important}
 .tip{display:none;font-size:.85em;color:#555;margin-top:4px;white-space:pre-line}.tip.show{display:block}
 .bar{height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:#2563eb}
-.job{border-top:1px solid #eee;padding:9px 0}.job b{display:block;word-break:break-all}
-.job .btns button{padding:9px;min-width:0}
+.job{border-top:1px solid #eee;padding:9px 0}.job>b{display:block;overflow-wrap:anywhere}.job b{display:block}
+.job .btns button{padding:9px;min-width:max-content}button{overflow-wrap:normal}
 #v3d{display:none;margin-top:10px}#cv{width:100%;height:300px;display:block;background:#1f2937;border-radius:10px;touch-action:none}
 .vbar{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.vbar button{padding:6px 10px;font-size:.85em}
 .pin{color:#c2410c;font-weight:600}.price{width:80px!important;padding:6px!important}
