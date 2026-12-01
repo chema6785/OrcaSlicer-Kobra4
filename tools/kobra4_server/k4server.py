@@ -40,7 +40,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "17"
+VERSION = "18"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -557,8 +557,42 @@ class Jobs:
                     job["recipe"] = recipe_label(recipe)
 
         self._set(job, "Laminando")
-        gcode = slicing.slice_model(cfg["orca_path"], cfg["profiles_dir"], job["_model"], recipe,
-                                    os.path.join(cfg["work_dir"], "gcode", job["id"]))
+        gcodes = slicing.slice_model(cfg["orca_path"], cfg["profiles_dir"], job["_model"], recipe,
+                                     os.path.join(cfg["work_dir"], "gcode", job["id"]), all_beds=True)
+        move_done(cfg, job["_model"], ok=True)
+        beds = [job]
+        if len(gcodes) > 1:
+            # The parts do not fit on one bed: one job per bed. Only the first one prints straight away; the next ones
+            # wait on the phone until the bed is cleared.
+            name = job["file"]
+            with self.lock:
+                job["file"] = f"{name} · cama 1 de {len(gcodes)}"
+                at = self.history.index(job) if job in self.history else 0
+                for n in range(2, len(gcodes) + 1):
+                    extra = dict(job, id=f"{job['id']}-{n}", file=f"{name} · cama {n} de {len(gcodes)}",
+                                 state="En cola", detail="", ready=False, preview=False, _preview="",
+                                 action="upload" if job["action"] == "upload" else "preview",
+                                 _mapping=list(job.get("_mapping") or []))
+                    self.history.insert(at + n - 1, extra)
+                    beds.append(extra)
+        failed = None
+        for bed, gcode in zip(beds, gcodes):
+            try:
+                self.finish_slice(bed, gcode, of=len(gcodes))
+            except Exception as e:  # the other beds still get ready
+                if bed is job:
+                    failed = e
+                else:
+                    self._set(bed, "Error", str(e))
+        if failed:
+            raise failed
+        if len(gcodes) > 1 and job["action"] == "print":
+            notify(cfg, f"🛏️ {name}: las piezas no caben juntas. Se imprime la cama 1; las otras "
+                        f"{len(gcodes) - 1} esperan en el móvil para cuando retires las piezas.")
+
+    def finish_slice(self, job, gcode: str, of: int = 1):
+        """A sliced G-code: estimates, picture, saved copy; then it waits on the phone (preview) or is sent."""
+        cfg = self.cfg
         job["_gcode"] = gcode
         with open(gcode, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
@@ -573,14 +607,20 @@ class Jobs:
         summary = " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "",
                                          library.money(price) if price is not None else "") if x)
         job["_paint"] = ac.read_paint_info(lines)
-        move_done(cfg, job["_model"], ok=True)
         self.save_to_library(job, summary)
         if job["action"] == "preview":
             self.propose_colours(job)
             with self.lock:
                 job["ready"] = True
             self._set(job, "Listo", summary)
-            notify(cfg, f"✅ {job['file']} laminado ({summary}). Elige en el móvil si imprimirlo.", job.get("_preview"))
+            if of > 1 and not job["id"].count("-"):
+                notify(cfg, f"✅ {job['file']} laminado ({summary}). Las piezas no caben juntas: van en {of} camas, "
+                            "cada una es un trabajo en el móvil.", job.get("_preview"))
+            elif of > 1:
+                pass  # one notification for the whole model is enough
+            else:
+                notify(cfg, f"✅ {job['file']} laminado ({summary}). Elige en el móvil si imprimirlo.",
+                       job.get("_preview"))
             return
         self._set(job, "Laminado", summary)
         self.send(job)
@@ -688,20 +728,50 @@ class Jobs:
         """A 3MF painted with several filaments: each one goes to the free ACE slot of its material with the closest
         colour, and is sliced with the filament preset for that material in the project's colour."""
         recipe = job["_recipe"]
-        ace = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in slots]
-        if not any(s.loaded for s in ace):
-            raise ValueError("Este 3MF tiene varios colores y el ACE no tiene ranuras cargadas")
-        paint = [{"paint_index": i, "paint_color": ac.rgb_from_hex(f["colour"]), "material_type": f["type"]}
-                 for i, f in enumerate(project)]
-        mapping = ac.auto_slot_mapping(paint, ace)
+        ace = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in slots or []]
+        loaded = [s for s in ace if s.loaded]
         catalog = slicing.kobra4_catalog(self.cfg["profiles_dir"])
-        recipe["filaments"] = [(slicing.pick_filament(catalog, recipe["printer"], m["material_type"]), f["colour"])
-                               for m, f in zip(mapping, project)]
+        chosen = recipe.get("filament") if recipe.get("filament") not in (None, "", "auto") else None
+        if chosen:
+            # The material chosen on the phone wins over the one the 3MF names: every colour is sliced with it
+            ctype = next((f["type"] for f in catalog.get("filament", {}).get(recipe["printer"], [])
+                          if f["name"] == chosen), "")
+            for f in project:
+                f["type"] = ctype
+        elif not loaded:
+            raise ValueError("Este 3MF tiene varios colores y el ACE no tiene ranuras cargadas: elige un filamento")
+        family = lambda t: str(t or "").upper().split()[0:1]  # noqa: E731  "PLA Silk" feeds a "PLA" preset
+        swapped = []
+        paint = []
+        for i, f in enumerate(project):
+            material = f["type"]
+            if not chosen and not any(family(s.material_type) == family(material) for s in loaded):
+                # Downloaded 3MFs often name a material that is not in the ACE (PETG in a PLA-only ACE): print that
+                # colour with the loaded material of the closest colour, sliced with that material's preset.
+                closest = min(loaded, key=lambda s: ac._colour_distance(s.rgb, ac.rgb_from_hex(f["colour"])))
+                swapped.append(f"{material or '?'}→{closest.material_type}")
+                material = closest.material_type
+                f["type"] = material
+            paint.append({"paint_index": i, "paint_color": ac.rgb_from_hex(f["colour"]), "material_type": material})
+        try:
+            mapping = ac.auto_slot_mapping(paint, ace)
+        except ac.CloudError:
+            if job["action"] == "print" or not chosen:
+                raise
+            mapping = []  # sliced anyway: the slots are chosen on the phone before printing
+        if chosen:
+            recipe["filaments"] = [(chosen, f["colour"]) for f in project]
+        else:
+            recipe["filaments"] = [(slicing.pick_filament(catalog, recipe["printer"], m["material_type"]), f["colour"])
+                                   for m, f in zip(mapping, project)]
         recipe["filament"] = recipe["filaments"][0][0]
         job["_mapping"] = mapping
+        where = ("ranuras " + ", ".join(str(m["ams_index"] + 1) for m in mapping)) if mapping else "elige las ranuras"
         with self.lock:
             job["recipe"] = (recipe_label(recipe).split(" · ")[0] + " · " + recipe["process"].split(" @")[0] +
-                             f" · {len(project)} colores → ranuras " + ", ".join(str(m["ams_index"] + 1) for m in mapping))
+                             (" · " + chosen.split(" @")[0] if chosen else "") +
+                             f" · {len(project)} colores → {where}" +
+                             (" · " + ", ".join(sorted(set(swapped))) if swapped else ""))
 
     def send(self, job):
         cfg, recipe = self.cfg, job["_recipe"]

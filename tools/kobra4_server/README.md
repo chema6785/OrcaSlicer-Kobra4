@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 17 · creado por **chema6785**.*
+*Versión 18 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -117,7 +117,13 @@ Y luego:
 
 **3MF multicolor:** si el 3MF es un proyecto de OrcaSlicer o Bambu Studio con varios filamentos pintados, cada color va
 solo a la ranura del ACE con el mismo material y el color más parecido. El trabajo lo indica ("3 colores → ranuras 1,
-4, 2").
+4, 2"). **Manda el filamento que elijas:** si eliges uno (por ejemplo PLA), todos los colores se laminan con él y con
+su temperatura, diga lo que diga el 3MF. Con "automático", si el 3MF pide un material que no está en el ACE (PETG con
+solo PLA cargado), se usa el cargado y el trabajo lo indica ("PETG→PLA").
+
+**Varias piezas y varias placas:** todas las piezas del modelo (también las de otras placas del 3MF) se ponen en una
+sola cama y OrcaSlicer las coloca y gira para que quepan. Si no caben, cada cama sale como un trabajo aparte en el móvil
+("cama 1 de 2", "cama 2 de 2") con su foto, tiempo y filamento: imprime una, retira las piezas e imprime la siguiente.
 
 **3MF de Bambu Studio y MakerWorld:** se laminan aunque los haya guardado una versión de Bambu Studio más nueva que
 OrcaSlicer, o para otra impresora (P1S, P2S, A1…). Se usan siempre los perfiles de la Kobra 4, no los del proyecto. Si
@@ -284,7 +290,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 
 ## Limitaciones
 
-- Se lamina la placa 1, con colocación automática.
+- Las piezas se colocan siempre automáticamente: no se respeta la colocación del 3MF original.
 - El multicolor automático solo funciona con proyectos 3MF de OrcaSlicer o Bambu Studio; el resto se imprime con un
   filamento.
 - La nube tarda unos segundos en leer cada archivo; el servidor reintenta solo.

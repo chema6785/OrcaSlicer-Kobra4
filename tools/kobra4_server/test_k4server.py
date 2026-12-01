@@ -365,6 +365,26 @@ class BambuProjects(unittest.TestCase):
                 self.assertEqual(json.loads(z.read("Metadata/project_settings.config")), {"layer_height": "0.2"})
                 self.assertEqual(z.read("3D/3dmodel.model"), b"<model/>")
 
+    def test_plates_merged_into_one(self):
+        import re
+        import zipfile
+        plate = ('  <plate>\n    <metadata key="plater_id" value="{n}"/>\n    <metadata key="locked" value="true"/>\n'
+                 '    <model_instance>\n      <metadata key="object_id" value="{n}"/>\n    </model_instance>\n  </plate>\n')
+        config = "<config>\n" + "".join(plate.format(n=n) for n in (1, 2, 3)) + "</config>\n"
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "varias.3mf")
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("Metadata/model_settings.config", config)
+            copy = slicing.single_plate_project(src, d)
+            self.assertNotEqual(copy, src)
+            with zipfile.ZipFile(copy) as z:
+                merged = z.read("Metadata/model_settings.config").decode()
+            self.assertEqual(merged.count("<plate>"), 1)
+            self.assertEqual(re.findall(r'object_id" value="(\d)', merged), ["1", "2", "3"])
+            self.assertIn('"locked" value="false"', merged)
+            stl = os.path.join(d, "a.stl")
+            self.assertEqual(slicing.single_plate_project(stl, d), stl)
+
 
 def write(path, data: bytes):
     with open(path, "wb") as f:

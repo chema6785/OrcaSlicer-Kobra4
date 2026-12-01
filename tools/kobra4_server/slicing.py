@@ -9,6 +9,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -224,8 +225,39 @@ def project_without_keys(model: str, keys: set, folder: str) -> str:
     return target
 
 
-def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_dir: str, timeout_s: int = 1800) -> str:
-    """Slices `model` (STL, 3MF, STEP, OBJ) with a recipe and returns the path of the G-code of plate 1."""
+def single_plate_project(model: str, folder: str) -> str:
+    """A 3MF with several plates (common on MakerWorld: one part per plate) as a copy with every part on plate 1, so
+    that --arrange lays them all out on the one bed. Other models, and 3MFs with one plate, are returned as they are."""
+    import zipfile
+    if not model.lower().endswith(".3mf"):
+        return model
+    name = "Metadata/model_settings.config"
+    try:
+        with zipfile.ZipFile(model) as src:
+            text = src.read(name).decode("utf-8")
+    except (KeyError, OSError, zipfile.BadZipFile, UnicodeDecodeError):
+        return model
+    plates = re.findall(r"<plate>.*?</plate>", text, re.S)
+    if len(plates) < 2:
+        return model
+    instances = "".join(m for p in plates[1:] for m in re.findall(r"[ \t]*<model_instance>.*?</model_instance>\s*", p, re.S))
+    first = plates[0].replace("</plate>", instances + "</plate>")
+    first = re.sub(r'(<metadata key="locked" value=")true', r"\1false", first)
+    merged = text.replace(plates[0], first, 1)
+    for p in plates[1:]:
+        merged = re.sub(r"[ \t]*" + re.escape(p) + r"\s*", "", merged, count=1)
+    target = os.path.join(folder, "una-placa", os.path.basename(model))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with zipfile.ZipFile(model) as src, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            dst.writestr(item, merged.encode("utf-8") if item.filename == name else src.read(item))
+    return target
+
+
+def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_dir: str, timeout_s: int = 1800,
+                all_beds: bool = False):
+    """Slices `model` (STL, 3MF, STEP, OBJ) with a recipe and returns the path of the G-code of the first bed, or with
+    `all_beds` the list of one G-code per bed (more than one when the parts do not fit together)."""
     if not os.path.isfile(orca_exe):
         raise SliceError(f"No encuentro OrcaSlicer en {orca_exe}")
     index = index_presets(vendor_dir)
@@ -254,7 +286,7 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
         def run_orca(process_json, model_file):
             # --allow-newer-file: 3MF projects saved by a newer Bambu Studio than the fork's version are refused
             # otherwise (error -24); the presets loaded here replace the project's settings anyway
-            cmd = [orca_exe, "--allow-newer-file", "--slice", "0", "--arrange", "1",
+            cmd = [orca_exe, "--allow-newer-file", "--slice", "0", "--arrange", "1", "--allow-rotations",
                    "--orient", "1" if recipe.get("orient") else "0",
                    "--load-settings", f"{machine};{process_json}", "--load-filaments", filament, "--outputdir", work]
             if recipe.get("scale"):
@@ -263,7 +295,8 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
             return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
 
         gcode = os.path.join(work, "plate_1.gcode")
-        process_json, model_file, dropped = process, model, set()
+        base_model = single_plate_project(model, work)
+        process_json, model_file, dropped = process, base_model, set()
         for _ in range(4):
             run = run_orca(process_json, model_file)
             if os.path.isfile(gcode):
@@ -283,7 +316,7 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
                 # A value of the project's own settings out of the command line's range (e.g. a Bambu printer's
                 # retraction_distances_when_cut = 0): the Kobra 4 presets replace them anyway, so drop them
                 dropped |= bad
-                model_file = project_without_keys(model, dropped, work)
+                model_file = project_without_keys(base_model, dropped, work)
                 continue
             break
         if not os.path.isfile(gcode):
@@ -297,11 +330,18 @@ def slice_model(orca_exe: str, vendor_dir: str, model: str, recipe: dict, out_di
             if "does not support filament" in output:
                 raise SliceError("La placa elegida no admite ese filamento: cambia la placa en «Más opciones».")
             raise SliceError(f"OrcaSlicer no generó G-code (código {run.returncode}).\n{tail}")
+        # When the parts do not fit on one bed Orca spreads them over plate_1, plate_2…: one G-code per bed
+        plates = sorted(glob.glob(os.path.join(work, "plate_*.gcode")),
+                        key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0))
         os.makedirs(out_dir, exist_ok=True)
         base = os.path.splitext(os.path.basename(model))[0]
-        final = os.path.join(out_dir, f"{base}.gcode")
-        shutil.move(gcode, final)
-        return final
+        finals = []
+        for n, path in enumerate(plates, 1):
+            name = f"{base}.gcode" if len(plates) == 1 else f"{base} (cama {n} de {len(plates)}).gcode"
+            final = os.path.join(out_dir, name)
+            shutil.move(path, final)
+            finals.append(final)
+        return finals if all_beds else finals[0]
     except subprocess.TimeoutExpired:
         raise SliceError("El laminado tardó demasiado")
     finally:
