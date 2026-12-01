@@ -40,7 +40,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "19"
+VERSION = "20"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -997,7 +997,7 @@ button.sec{background:#e5e7eb;color:#111}button.ok{background:#15803d}button.bad
 details summary{cursor:pointer;font-weight:600;margin-top:10px}
 .ace{border-top:1px solid #eee;margin-top:10px;padding-top:8px}.ace select,.ace input,#slotedit select,#slotedit input{width:auto;padding:6px}
 .form{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}.form button{padding:8px 12px}
-.hist{display:flex;gap:8px;align-items:center;border-top:1px solid #eee;padding:6px 0}.hist img{width:44px;height:44px;object-fit:cover;border-radius:6px;background:#eee}
+.hist{display:flex;gap:8px;align-items:center;border-top:1px solid #eee;padding:6px 0}.hist img,.hist .noimg{width:44px;height:44px;flex:none;object-fit:cover;border-radius:6px;background:#eee}.hist .noimg{display:flex;align-items:center;justify-content:center;font-size:20px}.hist>div{flex:1;min-width:0}.card{overflow-wrap:anywhere}
 .tabs{display:flex;gap:6px;overflow-x:auto;padding:8px 0}.tabs button{padding:8px 12px;white-space:nowrap;background:#e5e7eb;color:#111;font-weight:500}
 .tabs button.on{background:#2563eb;color:#fff}h4{margin:14px 0 4px;font-size:.95em;color:#2563eb}
 .opt{border-top:1px solid #eee;padding:8px 4px}.opt.chg{background:#fff7ed}.opt.chg .ol{color:#c2410c}.ol{font-weight:500;cursor:pointer}
@@ -1120,7 +1120,7 @@ const ST={1:'⏳ imprimiendo',2:'✅ terminada',3:'⏹️ cancelada',4:'⏳ desc
 let histPage=1,histItems=[];
 async function loadHist(p){p=p||1;try{const r=await fetch('/api/history?page='+p);const res=await jget(r);if(!r.ok)throw new Error(res.error);
  if(p==1&&histPage>1)return;histPage=p;histItems=p==1?res.items:histItems.concat(res.items);$('histmore').style.display=res.more?'':'none';const h=histItems;
- $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:''}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'estado '+x.status}`+
+ $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:'<span class=noimg>🖨️</span>'}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'estado '+x.status}`+
  `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}${x.grams?' · '+String(x.grams).replace('.',',')+' g':''}${x.cost?' · '+esc(x.cost):''}</div></div>`).join(''):'Sin impresiones'}
  catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
