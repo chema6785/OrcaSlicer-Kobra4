@@ -39,6 +39,15 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        // The page is made for the phone: no pinch or double-tap zoom, and the system's large font setting does not
+        // blow it up past the screen (it used to look like a zoomed-in website)
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        s.setTextZoom(100);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        web.setHorizontalScrollBarEnabled(false);
         s.setUserAgentString(s.getUserAgentString() + " Kobra4App/" + BuildConfigInfo.VERSION);
         CookieManager.getInstance().setAcceptCookie(true);
         web.addJavascriptInterface(new Bridge(), "Kobra4App");

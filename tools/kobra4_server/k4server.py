@@ -40,7 +40,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "18"
+VERSION = "19"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -977,10 +977,10 @@ def watch_folder(cfg: dict, jobs: Jobs, stop: threading.Event = None):
 # ---- Web page ----
 
 PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Kobra 4</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Kobra 4</title>
 <link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg"><meta name="theme-color" content="#2563eb">
 <style>
-*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0 auto;padding:12px;background:#f4f4f6;color:#222;max-width:560px}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%;overflow-x:hidden}img,video,canvas,select,input,textarea,pre,table{max-width:100%}b,span,div{overflow-wrap:break-word}body{overflow-x:hidden;touch-action:manipulation;font-family:system-ui,sans-serif;margin:0 auto;padding:12px;background:#f4f4f6;color:#222;max-width:560px}
 h1{font-size:1.25em;margin:4px 0 12px}.card{background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
 label{display:block;margin:10px 0 4px;font-weight:600;font-size:.95em}
 select,input[type=file],input[type=url],input[type=number]{width:100%;font-size:1em;padding:9px;border:1px solid #ccc;border-radius:8px;background:#fff}
@@ -1275,7 +1275,7 @@ MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "displ
                                             "application/sla", "application/vnd.ms-pki.stl",
                                             "application/octet-stream"]}]}}}
 CAMERA_PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Cámara · Kobra 4</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Cámara · Kobra 4</title>
 <style>html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif}
 #video{position:absolute;inset:0}#video video{object-fit:contain!important}
 #status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;color:#ddd;text-align:center;line-height:1.5}
@@ -1308,7 +1308,7 @@ addEventListener('pagehide',()=>{if(client)client.leave()});start();
 </script></body></html>"""
 SERVICE_WORKER = "self.addEventListener('fetch', () => {});"
 LOGIN_PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Kobra 4</title><link rel="manifest" href="/manifest.json">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Kobra 4</title><link rel="manifest" href="/manifest.json">
 <style>body{font-family:system-ui,sans-serif;background:#f4f4f6;display:flex;justify-content:center;padding-top:15vh;margin:0}
 form{background:#fff;padding:24px;border-radius:14px;box-shadow:0 1px 3px #0002;width:300px}
 input,button{width:100%;font-size:1.1em;padding:12px;margin-top:10px;border-radius:10px;box-sizing:border-box}

@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 18 · creado por **chema6785**.*
+*Versión 19 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -145,6 +145,8 @@ El PC con Kobra 4 Server sigue haciendo falta, igual que con el navegador.
   cámara**, sin instalar ntfy.
 - **El progreso siempre a la vista:** una notificación fija con el porcentaje, el tiempo que queda y la capa, y un
   **widget** para la pantalla de inicio con lo mismo.
+
+La página no se amplía con los dedos ni con la letra grande del sistema: se ve siempre ajustada al ancho del móvil.
 
 **Instalarla:**
 1. Descarga **`Kobra4.apk`**: en GitHub, **Actions → Build Kobra 4 Android app → la última ejecución → Artifacts**
