@@ -24,6 +24,14 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   perímetro externo en las bandas VFA 45–65 / 90–110 mm/s, vuelco por altura/primera capa, costura) y los ajustes que
   lo arreglan (botón "Arreglar y relaminar", acción `fix`). Escrito desde cero: LayerSpy no es MIT de verdad (su
   `LICENSE.txt` prohíbe traducirlo u obras derivadas), no copiar su código.
+- `motion.py` — simula la velocidad real (Klipper: `SQUARE_CORNER_VELOCITY`, aceleración por tipo de línea,
+  `MINIMUM_CRUISE_RATIO`) para la revisión. Basado en pyGCodeDecode (MIT, FAST-LB at KIT): su aviso va en la
+  cabecera y en el README. Bandas VFA del usuario en `revision.json` (`/api/review`). Su tiempo cuadra con Orca (~3 %).
+  Revisiones de material (enfriamiento, primera capa, temperatura, hilos y techo) con la tabla `MATERIALS`;
+  `slicing.EXTRA_OPTIONS` añade a los ajustes editables la retracción del filamento, que no sale en las páginas de Orca.
+  Datos del fabricante por material (`materials` en `revision.json`) mandan sobre el perfil y la tabla.
+  Ventilador, retracción, cama y rango de boquilla se comparan con el perfil de la Kobra 4 elegido
+  (`Jobs.profile_reference`, con los cambios del móvil): chema6785 quiere que se respeten, no una tabla propia.
 - `preview.py` — dibuja la vista previa del modelo desde el G-code y la mete como miniatura.
 - `library.py` — impresiones guardadas (G-code + imagen + receta) para reimprimir sin laminar, precios por material
   y gasto mensual sacado del historial de la nube (`project_usage`). Guarda en `%LOCALAPPDATA%\Kobra4Server\guardados`.
@@ -74,7 +82,8 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
 2. Tests: `py test_k4server.py` y `py -3.12 test_k4server.py` (con `pip install pillow qrcode` también corren los
    de la vista previa).
 3. Si cambias ajustes de Orca o su traducción: `py gen_settings_schema.py` (necesita el código del fork).
-4. Commit y push a `main` de `chema6785/OrcaSlicer-Kobra4`. El workflow `.github/workflows/kobra4_server_exe.yml`
+4. **Antes de hacer commit y push, pregunta a chema6785** si quiere más cambios en esta versión (el push compila el
+   .exe y la app). Con su sí: commit y push a `main` de `chema6785/OrcaSlicer-Kobra4`. El workflow `.github/workflows/kobra4_server_exe.yml`
    compila `Kobra4Server.exe` (unos 3 min) y `kobra4_android_apk.yml` la app. Vigílalos con `gh` (ver *GitHub
    Actions*) y comprueba que la ejecución es la de **tu** commit antes de descargarla.
 5. Los cambios para el fork de JeyciHouses1986 van por PR desde la rama `feature/kobra4-server-mode`, cuyo README

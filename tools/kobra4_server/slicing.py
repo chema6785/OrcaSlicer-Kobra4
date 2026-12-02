@@ -34,7 +34,18 @@ def settings_schema() -> dict:
                 continue
         else:
             _SCHEMA = {"pages": [], "options": {}}
+        for key, opt in EXTRA_OPTIONS.items():  # not on Orca's pages, but the G-code review can fix them
+            _SCHEMA["options"].setdefault(key, opt)
     return _SCHEMA
+
+
+# Filament overrides of the printer's retraction ("nil" in the profiles means: use the printer's value).
+EXTRA_OPTIONS = {
+    "filament_retraction_length": {"kind": "filament", "type": "coFloats", "label": "Longitud de retracción (filamento)",
+                                   "sidetext": "mm", "min": 0.0, "max": 10.0},
+    "filament_retraction_speed": {"kind": "filament", "type": "coFloats", "label": "Velocidad de retracción (filamento)",
+                                  "sidetext": "mm/s", "min": 1.0, "max": 200.0},
+}
 
 
 def apply_overrides(preset: dict, overrides: dict, kind: str):

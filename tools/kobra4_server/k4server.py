@@ -41,7 +41,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "22"
+VERSION = "23"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +82,7 @@ def normalize_config(cfg: dict, work_dir: str = "") -> dict:
     ERROR_LOG = os.path.join(cfg["work_dir"], "errores.log")
     cfg.setdefault("user_recipes_path", os.path.join(os.path.dirname(cfg["work_dir"]), "atajos.json"))
     cfg.setdefault("saved_dir", os.path.join(os.path.dirname(cfg["work_dir"]), "guardados"))
+    cfg.setdefault("review_path", os.path.join(os.path.dirname(cfg["work_dir"]), "revision.json"))
     cfg.setdefault("web", {})
     cfg["web"].setdefault("port", 8765)
     cfg.setdefault("watch", {})
@@ -617,6 +618,19 @@ class Jobs:
                                          library.money(price) if price is not None else "") if x)
         job["_paint"] = ac.read_paint_info(lines)
         self.save_to_library(job, summary)
+        warns = [c["title"] for c in job.get("checks") or [] if c.get("level") == "warn"]
+        if job["action"] == "print" and warns:
+            # "Imprimir ya" stops when the review finds something: the phone decides (print, fix, discard)
+            with self.lock:
+                job["action"] = "preview"
+            self.propose_colours(job)
+            with self.lock:
+                job["ready"] = True
+            self._set(job, "Listo", f"{summary} · no se ha impreso: revisa los avisos")
+            notify(cfg, f"⚠️ {job['file']} laminado, pero no se imprime: la revisión del G-code ha encontrado "
+                        f"{'; '.join(warns)}. Decide en el móvil: imprimir igual, arreglar y relaminar o descartar.",
+                   job.get("_preview"))
+            return
         if job["action"] == "preview":
             self.propose_colours(job)
             with self.lock:
@@ -640,7 +654,9 @@ class Jobs:
             if lines is None:
                 with open(job["_gcode"], encoding="utf-8", errors="replace") as f:
                     lines = f.readlines()
-            checks = gcode_check.review(lines)
+            settings = self.review_settings()
+            checks = gcode_check.review(lines, settings["vfa_bands"], settings["materials"],
+                                        self.profile_reference(job.get("_recipe") or {}))
         except Exception as e:  # a review never stops a print
             log_exception(f"revisar {job['file']}", e)
             checks = []
@@ -651,6 +667,38 @@ class Jobs:
         warns = [c["title"] for c in checks if c["level"] == "warn"]
         if warns:
             log(f"⚠️ {job['file']}: {'; '.join(warns)}")
+
+    def profile_reference(self, recipe: dict) -> dict:
+        """The Kobra 4 printer and filament profiles chosen for a job, with the phone's changes: the review compares
+        the G-code with them (a badly sliced 3MF shows up as a difference)."""
+        try:
+            if getattr(self, "_preset_index", None) is None:
+                self._preset_index = slicing.index_presets(self.cfg["profiles_dir"])
+            names = [f[0] for f in recipe.get("filaments") or []] or [recipe.get("filament")]
+            out = {}
+            if recipe.get("printer"):
+                out.update(slicing.flatten_preset(recipe["printer"], self._preset_index))
+            if names[0] and names[0] != "auto":
+                out.update(slicing.flatten_preset(names[0], self._preset_index))
+            out.update(recipe.get("overrides") or {})
+            return {k: v for k, v in out.items() if k in gcode_check.PROFILE_KEYS}
+        except Exception:  # no profiles (a saved print from another version...): the G-code's own settings
+            return {}
+
+    def review_settings(self) -> dict:
+        return gcode_check.load_settings(self.cfg.get("review_path") or "")
+
+    def set_review_settings(self, data: dict) -> dict:
+        """Saves the user's VFA bands and reviews again the jobs waiting on the phone (in the background)."""
+        clean = gcode_check.save_settings(self.cfg["review_path"], data)
+        with self.lock:
+            waiting = [j for j in self.history if j.get("ready") and j.get("_gcode") and os.path.isfile(j["_gcode"])]
+
+        def again():
+            for job in waiting:
+                self.review_gcode(job)
+        threading.Thread(target=again, daemon=True).start()
+        return clean
 
     def fix_and_reslice(self, job):
         """Slices the model again with the settings the review suggests (they stay in the job's recipe)."""
@@ -1053,8 +1101,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 .oi input[type=checkbox]{width:22px;height:22px}.oi .u{color:#666;font-size:.9em}.rs{padding:4px 9px!important;background:#e5e7eb!important;color:#111!important}
 .tip{display:none;font-size:.85em;color:#555;margin-top:4px;white-space:pre-line}.tip.show{display:block}
 .bar{height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:#2563eb}
-.chk{margin:8px 0;padding:8px;background:#f8fafc;border-radius:10px}.chk summary{font-weight:600}
-.ck{font-size:.9em;margin:6px 0;color:#444}.ck.warn{color:#b45309}.ck b{display:inline!important;margin-right:4px}.chk button{margin-top:6px}
+.gck{margin:8px 0;padding:8px;background:#f8fafc;border-radius:10px}.gck summary{font-weight:600}
+.ck{font-size:.9em;margin:6px 0;color:#444}.ck.warn{color:#b45309}.ck b{display:inline!important;margin-right:4px}.gck button{margin-top:6px}
 .job{border-top:1px solid #eee;padding:9px 0}.job>b{display:block;overflow-wrap:anywhere}.job b{display:block}
 .job .btns button{padding:9px;min-width:max-content}button{overflow-wrap:normal}
 #v3d{display:none;margin-top:10px}#cv{width:100%;height:300px;display:block;background:#1f2937;border-radius:10px;touch-action:none}
@@ -1108,6 +1156,15 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div class="st" style="margin-top:10px">Precio de cada material, en € por kilo (lo que te costó la bobina de 1 kg):</div>
 <div id="prices" class="form"></div><button class="sec" style="margin-top:8px" onclick="savePrices()">💾 Guardar precios</button>
 <div class="st" style="margin-top:6px">Sale del historial de la impresora: cuenta todo lo que imprime, la mande Kobra 4 Server, Slicer Next, la app o el USB. Usa el filamento que la impresora dice haber gastado (en las canceladas, solo lo que llegó a usar), al precio de hoy.</div></details></div>
+<div class="card"><details id="revd"><summary><b>🔍 Revisión del G-code</b> <span id="revnow" class="st"></span></summary>
+<div class="st" style="margin-top:6px">Antes de imprimir se revisa el G-code laminado con la velocidad que la impresora alcanza de verdad (con su aceleración y sus esquinas): caudal, perímetro externo, riesgo de vuelco y costura. Las <b>bandas de rayas (VFA)</b> son las velocidades a las que tu impresora deja rayas verticales finas en las paredes; cada impresora tiene las suyas.</div>
+<label class=st style="margin-top:8px;display:block">Tus bandas, en mm/s <input id="vfab" placeholder="45-65, 90-110" inputmode="text"></label>
+<button class="sec" style="margin-top:8px" onclick="saveBands()">💾 Guardar bandas</button> <button class="sec" style="margin-top:8px" onclick="saveBands(window._defBands)">Las de fábrica</button>
+<div class="st" style="margin-top:8px"><b>Cómo encontrar las tuyas:</b> en OrcaSlicer del PC, <i>Calibración → VFA</i> imprime una torre que sube de velocidad a medida que crece. Mírala con luz de lado, apunta a qué velocidades salen rayas (<a href="https://www.orcaslicer.com/wiki/calibration/vfa_calib" target="_blank" rel="noopener">guía de Orca</a>) y escríbelas aquí, por ejemplo <i>50-70, 95-105</i>. Déjalo vacío para no revisarlo.</div>
+<div class="st" style="margin-top:12px"><b>🧵 Datos del fabricante</b>: las temperaturas que pone la etiqueta de la bobina (o su web). Si las escribes, mandan sobre el perfil del filamento. Vacío: se usa el perfil (el rango de la boquilla y la temperatura de la cama para tu placa).</div>
+<div id="mats" style="margin-top:6px"></div>
+<div class="form"><input id="matnew" placeholder="Otro material, p. ej. PLA+ o PETG-HF" style="flex:1"><button class="sec" onclick="addMat()">➕</button></div>
+<button class="sec" style="margin-top:8px" onclick="saveMats()">💾 Guardar datos del fabricante</button></details></div>
 <div class="card"><details id="cloudd"><summary><b>☁️ Mi nube de Anycubic</b> <span id="cloudstore" class="st"></span></summary>
 <div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar y timelapse.</div>
 <div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
@@ -1221,10 +1278,36 @@ function colorPicker(x){const sel=chosen[x.id]||(chosen[x.id]={});const loaded=s
   return `<div class=form><span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${esc(c.color)}"></span><span>${esc(c.material)}</span> →
   <span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${s?esc(s.color):'#fff'}"></span>
   <select onchange="chosen['${x.id}'][${c.i}]=this.value;loadJobs()">${cur?'':'<option value="">Elige ranura</option>'}${loaded.map(z=>`<option value="${z.slot}" ${z.slot==cur?'selected':''}>Ranura ${z.slot}: ${esc(z.type)}</option>`).join('')}</select></div>`}).join('')+'</div>'}
+function chartSvg(c){const W=300,H=70,sv=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="display:block;width:100%;height:70px;margin-top:4px;background:#fff;border-radius:6px">`;
+ if(c.kind=='flow'&&c.points.length){const p=c.points,zx=p[p.length-1][0]||1,ym=Math.max(c.limit*1.15,...p.map(q=>q[2]));
+  const X=z=>(z/zx*W).toFixed(1),Y=v=>(H-v/ym*H).toFixed(1),line=(k,col)=>`<polyline fill="none" stroke="${col}" stroke-width="1.5" points="${p.map(q=>X(q[0])+','+Y(q[k])).join(' ')}"/>`;
+  return sv+`<line x1="0" x2="${W}" y1="${Y(c.limit)}" y2="${Y(c.limit)}" stroke="#b91c1c" stroke-dasharray="4 3"/>${line(1,'#2563eb')}${line(2,'#f59e0b')}</svg><div class=st>Caudal según la altura (0 a ${zx} mm): <span style="color:#f59e0b">pico</span>, <span style="color:#2563eb">media</span> y <span style="color:#b91c1c">límite (${c.limit} mm³/s)</span></div>`}
+ if(c.kind=='speed'&&c.bars.length){const b=c.bars,vm=Math.max(b[b.length-1][0]+c.bin,...c.bands.map(q=>q[1]))+5,sm=Math.max(...b.map(q=>q[1])),X=v=>v/vm*W;
+  return sv+c.bands.map(q=>`<rect x="${X(q[0]).toFixed(1)}" width="${X(q[1]-q[0]).toFixed(1)}" y="0" height="${H}" fill="#fde68a"/>`).join('')+
+   b.map(q=>`<rect x="${X(q[0]).toFixed(1)}" width="${Math.max(1,X(c.bin)-1).toFixed(1)}" y="${(H-q[1]/sm*(H-12)).toFixed(1)}" height="${(q[1]/sm*(H-12)).toFixed(1)}" fill="#2563eb"/>`).join('')+
+   `<text x="2" y="9" font-size="9" fill="#555">0</text><text x="${W-2}" y="9" font-size="9" fill="#555" text-anchor="end">${Math.round(vm)} mm/s</text></svg><div class=st>Velocidad real del perímetro externo (en amarillo, tus bandas de rayas)</div>`}
+ return ''}
+function matRow(m,v,def){const n=(r,i)=>r&&r[i]!=null?r[i]:'',ph=(i,t)=>def&&def.bed?def.bed[i]:t,
+  inp=(k,i,val,p)=>`<input type=number inputmode=numeric data-k=${k} value="${val}" placeholder="${p}" style="width:100%;min-width:0;padding:6px;box-sizing:border-box">`;
+ return `<div class=mrow data-m="${esc(m)}" style="display:contents"><b style="display:block;overflow-wrap:anywhere;align-self:center">${esc(m)}</b>`+
+  inp('nozzle',0,n(v.nozzle,0),'mín')+inp('nozzle',1,n(v.nozzle,1),'máx')+inp('bed',0,n(v.bed,0),ph(0,'mín'))+inp('bed',1,n(v.bed,1),ph(1,'máx'))+'</div>'}
+function drawMats(d){const names=[...new Set(Object.keys(d.material_defaults||{}).concat(Object.keys(d.materials||{})))];
+ $('mats').innerHTML=`<div id=mgrid style="display:grid;grid-template-columns:minmax(3em,auto) repeat(4,minmax(0,1fr));gap:5px;align-items:center"><span></span><span class=st style="grid-column:span 2;margin:0;text-align:center">Boquilla °C</span><span class=st style="grid-column:span 2;margin:0;text-align:center">Cama °C</span>`+
+  names.map(m=>matRow(m,(d.materials||{})[m]||{},(d.material_defaults||{})[m])).join('')+'</div>'}
+function addMat(){const m=$('matnew').value.trim().toUpperCase();if(!m)return;if(!document.querySelector(`#mats [data-m="${CSS.escape(m)}"]`))$('mgrid').insertAdjacentHTML('beforeend',matRow(m,{},null));$('matnew').value=''}
+async function saveMats(){const materials={};document.querySelectorAll('#mats .mrow').forEach(r=>{const v={};
+  for(const k of ['nozzle','bed']){const x=[...r.querySelectorAll(`[data-k=${k}]`)].map(i=>i.value);if(x[0]||x[1])v[k]=x}
+  if(Object.keys(v).length)materials[r.dataset.m]=v});
+ const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({materials})});
+ const t=await jget(r);if(!r.ok){alert(t.error);return}document.activeElement.blur();await loadBands();alert('Datos guardados ✔ Los trabajos que esperan se revisan otra vez.');setTimeout(loadJobs,4000)}
+async function loadBands(){try{const d=await jget(await fetch('/api/review'));window._defBands=d.default;drawMats(d);
+ $('vfab').value=d.vfa_bands.map(b=>b[0]+'-'+b[1]).join(', ');$('revnow').textContent=$('vfab').value?'· rayas a '+$('vfab').value+' mm/s':'· sin bandas'}catch(e){}}
+async function saveBands(v){const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vfa_bands:v??$('vfab').value})});
+ const t=await jget(r);if(!r.ok){alert(t.error);return}document.activeElement.blur();await loadBands();alert('Bandas guardadas ✔ Los trabajos que esperan se revisan otra vez.');setTimeout(loadJobs,4000)}
 function checksBox(x){const bad=x.checks.filter(c=>c.level!='ok'),ic={warn:'⚠️',info:'ℹ️',ok:'✅'};
  const fixes=bad.filter(c=>c.fix_label).map(c=>esc(c.fix_label));
- return `<details class=chk ${x.checks.some(c=>c.level=='warn')?'open':''}><summary>${bad.some(c=>c.level=='warn')?'⚠️ Revisión del G-code: '+bad.filter(c=>c.level=='warn').length+' aviso(s)':'✅ Revisión del G-code: sin avisos'}</summary>`+
-  x.checks.map(c=>`<div class="ck ${c.level}">${ic[c.level]||''} <b>${esc(c.title)}</b> ${esc(c.detail)}</div>`).join('')+
+ return `<details class=gck ${x.checks.some(c=>c.level=='warn')?'open':''}><summary>${bad.some(c=>c.level=='warn')?'⚠️ Revisión del G-code: '+bad.filter(c=>c.level=='warn').length+' aviso(s)':'✅ Revisión del G-code: sin avisos'}</summary>`+
+  x.checks.map(c=>`<div class="ck ${c.level}">${ic[c.level]||''} <b>${esc(c.title)}</b> ${esc(c.detail)}${c.chart?chartSvg(c.chart):''}</div>`).join('')+
   (x.ready&&x.can_fix&&fixes.length?`<button class=sec onclick="act('${x.id}','fix')">🔧 Arreglar y relaminar</button><div class=st>${fixes.join(' · ')}</div>`:'')+'</details>'}
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  let body=null;const j=(window._jobs||[]).find(z=>z.id==id);
@@ -1317,7 +1400,7 @@ async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿
 if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
 if(window.Kobra4App)$('appset').style.display='';
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
+loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();loadBands();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
@@ -1507,6 +1590,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                         return self._json(404, {"error": "Sin imagen"})
                     with open(picture, "rb") as f:
                         return self._send(200, f.read(), "image/png")
+                if self.path == "/api/review":
+                    return self._json(200, {**jobs.review_settings(), "default": gcode_check.DEFAULT_BANDS,
+                                            "material_defaults": {k: {} for k in gcode_check.MATERIALS}})
                 if self.path == "/api/saved":
                     return self._json(200, {"items": jobs.library.listing(), "prices": jobs.library.prices(),
                                             "materials": library.MATERIALS})
@@ -1620,6 +1706,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                     return self._json(200, jobs.cloud_print(int(body["id"]), body))
                 if self.path == "/api/camera":
                     return self._json(200, jobs.camera())
+                if self.path == "/api/review":
+                    body = json.loads(self._read_body(10000) or b"{}")
+                    return self._json(200, jobs.set_review_settings(body))
                 if self.path == "/api/prices":
                     body = json.loads(self._read_body(10000) or b"{}")
                     jobs._history_cache = (0.0, None)  # its costs are worked out with the prices

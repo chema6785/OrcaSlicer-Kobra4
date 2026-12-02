@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 22 · creado por **chema6785**.*
+*Versión 23 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -113,17 +113,44 @@ Y luego:
   negro). No hace falta volver a laminar mientras el material sea el mismo; si eliges una ranura con otro material,
   avisa.
   Encima de los botones sale la **revisión del G-code**, que mira lo que de verdad se va a imprimir (no solo el
-  perfil):
-  - **Caudal:** el pico de mm³/s frente a la velocidad volumétrica máxima del filamento (si la supera, subextrusión).
-  - **Perímetro externo:** si buena parte se imprime a 45–65 o 90–110 mm/s, donde suelen salir rayas verticales finas
-    (VFA).
+  perfil). Usa la **velocidad real**: simula la impresora (Klipper) con la aceleración de cada tipo de línea, la
+  velocidad en las esquinas y la parte mínima de cada tramo a velocidad constante, así que en tramos cortos y curvas
+  la velocidad sale más baja que la `F` del G-code (el tiempo que calcula se parece al de Orca en un 3 %).
+  - **Caudal:** el pico real de mm³/s frente a la velocidad volumétrica máxima del filamento (si la supera,
+    subextrusión), con un gráfico del caudal (pico y media) según la altura y las alturas en las que va al límite.
+  - **Perímetro externo:** cuánto se imprime de verdad dentro de tus **bandas de rayas (VFA)** (de fábrica, 45–65 y
+    90–110 mm/s), con un gráfico de las velocidades. Si es mucho, prueba varias velocidades simulando cada una y
+    propone la más parecida a la tuya que deja menos en las bandas.
+  - **Enfriamiento:** capas que tardan menos que el tiempo mínimo de capa del filamento (se deforman o quedan
+    blandas) y el ventilador para el material (flojo en PLA, demasiado en ABS/ASA o PETG).
+  - **Primera capa:** velocidad real de perímetros y relleno, altura y ancho de línea frente a la boquilla,
+    temperatura de la cama para el material y ventilador encendido en la primera capa.
+  - **Temperatura:** dentro del rango del filamento y suficiente para el caudal medio de las capas (a más caudal,
+    más temperatura para fundir bien).
+  - **Hilos y techo:** retracción para el material con extrusor directo, demasiadas retracciones por capa y techos
+    demasiado finos para el relleno (huecos o almohadillado).
   - **Vuelco:** la altura de cada pieza frente al lado más estrecho de su primera capa; a partir de 3:1 avisa.
   - **Costura:** el modo y hacia qué lado de la pieza queda (aleatoria o delante, avisa).
 
   Si hay algo que corregir, **🔧 Arreglar y relaminar** vuelve a laminar con los ajustes propuestos (por ejemplo,
-  perímetro externo a 75 mm/s o un borde de adherencia de 8 mm) y los deja en la receta del trabajo. Con modelos de
+  perímetro externo a 70 mm/s o un borde de adherencia de 8 mm) y los deja en la receta del trabajo. Con modelos de
   la carpeta vigilada o impresiones guardadas no se puede (el modelo ya no está): ahí solo avisa.
+
+  Se respetan los **perfiles de la Kobra 4** que elegiste (con tus cambios del móvil): el G-code se compara con
+  ellos en el ventilador, la retracción, la temperatura de la cama para tu placa, el rango de la boquilla y el
+  ventilador de la primera capa, y avisa cuando no los sigue (lo típico de un 3MF mal procesado); el arreglo vuelve a
+  poner el valor del perfil. Solo lo que los perfiles no dicen usa valores orientativos por material (la velocidad
+  máxima de la primera capa y la temperatura que pide el caudal). Si escribes en **🧵 Datos del fabricante** (dentro de *🔍 Revisión del G-code*) lo que
+  pone la etiqueta de tu bobina, la boquilla mín–máx y la cama mín–máx, eso manda sobre el perfil. Puedes añadir materiales como PLA+ o PETG-HF; sirve el nombre del tipo de filamento del perfil.
+
+  **Tus propias bandas de rayas:** en *🔍 Revisión del G-code* (abajo en la página) se escriben como `50-70, 95-105`
+  (vacío para no revisarlas); al guardarlas se vuelven a revisar los trabajos que esperan. Para encontrarlas,
+  imprime la prueba VFA de OrcaSlicer en el PC (*Calibración → VFA*,
+  [guía](https://www.orcaslicer.com/wiki/calibration/vfa_calib)) y apunta a qué velocidades salen rayas. Se guardan
+  en `revision.json`, junto a `atajos.json`.
 - **Imprimir ya:** lamina e imprime (pide confirmar que la cama está libre).
+  Si la revisión del G-code encuentra algún aviso (⚠️), **no imprime**: el trabajo se queda en *Trabajos* con los
+  avisos y te llega una notificación; decides tú si imprimir igual, arreglar y relaminar o descartar.
 - **Solo subir a la nube:** lamina y lo deja en tu nube de Anycubic.
 
 **3MF multicolor:** si el 3MF es un proyecto de OrcaSlicer o Bambu Studio con varios filamentos pintados, cada color va
@@ -320,7 +347,9 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   `PrintConfig.cpp`, `Tab.cpp` y la traducción de OrcaSlicer.
 - `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada (la versión está en `VERSION`).
 - `gcode_check.py`: la revisión del G-code antes de imprimir (caudal, perímetro externo, vuelco y costura) con los
-  ajustes que lo arreglan.
+  ajustes que lo arreglan y tus bandas de VFA.
+- `motion.py`: simula la velocidad real de cada movimiento como Klipper (esquinas, aceleración, frenado a tiempo).
+  Sigue el planteamiento de [pyGCodeDecode](https://github.com/FAST-LB/pyGCodeDecode), reescrito sin librerías.
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
 - `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
 - `viewer.py`: el visor 3D de la página (WebGL, sin librerías), que lee STL, OBJ, 3MF y ZIP en el propio móvil.
@@ -331,3 +360,26 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   PC. El workflow `kobra4_android_apk.yml` la compila en `Kobra4.apk`, firmada con la clave del
   secreto `KOBRA4_KEYSTORE` de GitHub (nunca está en el repositorio).
 - Tests: `python test_k4server.py`
+
+### Aviso de licencia de pyGCodeDecode
+
+`motion.py` se basa en el planteamiento de pyGCodeDecode, que se distribuye con esta licencia:
+
+```
+MIT License
+
+Copyright (c) 2024 FAST-LB at KIT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

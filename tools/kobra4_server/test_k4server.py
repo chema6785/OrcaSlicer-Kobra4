@@ -496,14 +496,19 @@ REPO_PROFILES = os.path.join(os.path.dirname(__file__), "..", "..", "resources",
 
 @unittest.skipUnless(os.path.isdir(os.path.join(REPO_PROFILES, "machine")), "repo profiles not checked out")
 def fake_gcode(speed=80, size=20.0, layers=10, seam="aligned", limit=12, e_per_mm=0.033, brim="no_brim",
-               absolute=False, seam_y=None):
+               absolute=False, seam_y=None, accel=20000, first_speed=40, cool_time=0.5, cfg=(), cmds=()):
     """A square part printed as outer wall loops starting at the back middle, with Orca's settings block."""
     s, out, e = size, [], 0.0
     out.append("M82\n" if absolute else "M83\n")
+    out += [f"SET_VELOCITY_LIMIT ACCEL={accel} SQUARE_CORNER_VELOCITY=5 MINIMUM_CRUISE_RATIO=0.5\n", "M106 S0\n"]
+    own_fan = any(c.startswith("M106") for c in cmds)  # otherwise, like Orca: off on the first layer, then full
+    out += [c + "\n" for c in cmds]
     for n in range(1, layers + 1):
         z = round(n * 0.2, 2)
-        out += [";LAYER_CHANGE\n", f";Z:{z}\n", "EXCLUDE_OBJECT_START NAME=pieza\n", ";TYPE:Outer wall\n",
-                f"G1 X{s / 2} Y{s if seam_y is None else seam_y} Z{z} F12000\n", f"G1 F{speed * 60}\n"]
+        out += [";LAYER_CHANGE\n", f";Z:{z}\n"] + (["M106 S255\n"] if n == 2 and not own_fan else [])
+        out += ["EXCLUDE_OBJECT_START NAME=pieza\n", ";TYPE:Outer wall\n",
+                f"G1 X{s / 2} Y{s if seam_y is None else seam_y} Z{z} F12000\n",
+                f"G1 F{(min(speed, first_speed) if n == 1 else speed) * 60}\n"]
         px, py = s / 2, s if seam_y is None else seam_y
         for x, y in ((s, s), (s, 0), (0, 0), (0, s), (s / 2, s)):
             de = e_per_mm * ((x - px) ** 2 + (y - py) ** 2) ** 0.5
@@ -513,7 +518,8 @@ def fake_gcode(speed=80, size=20.0, layers=10, seam="aligned", limit=12, e_per_m
         out.append("EXCLUDE_OBJECT_END NAME=pieza\n")
     out += [f"; outer_wall_speed = {speed}\n", f"; seam_position = {seam}\n", "; filament_diameter = 1.75\n",
             f"; filament_max_volumetric_speed = {limit}\n", "; filament_type = PLA\n", "; layer_height = 0.2\n",
-            "; outer_wall_line_width = 0.42\n", f"; brim_type = {brim}\n", "; brim_width = 5\n"]
+            "; outer_wall_line_width = 0.42\n", f"; brim_type = {brim}\n", "; brim_width = 5\n",
+            f"; slow_down_layer_time = {cool_time}\n"] + [f"; {c}\n" for c in cfg]
     return out
 
 
@@ -523,11 +529,63 @@ class GcodeReview(unittest.TestCase):
         return next(c for c in gcode_check.review(lines) if word in c["title"])
 
     def test_vfa_band_warns_and_suggests_a_speed_outside(self):
-        c = self.by_title(fake_gcode(speed=60), "Perímetro externo")
-        self.assertEqual((c["level"], c["fix"]), ("warn", {"outer_wall_speed": "75"}))
-        c = self.by_title(fake_gcode(speed=100, limit=8), "Perímetro externo a 90")
+        c = self.by_title(fake_gcode(speed=60), "VFA")
+        self.assertEqual((c["level"], c["fix"]), ("warn", {"outer_wall_speed": "70"}))  # the closest clean speed
+        self.assertEqual(c["chart"]["kind"], "speed")
+        c = self.by_title(fake_gcode(speed=100, limit=8), "VFA")
+        self.assertIn("90–110", c["detail"])
         self.assertEqual(c["fix"], {"outer_wall_speed": "85"})  # 120 mm/s would go over the filament's flow
         self.assertEqual(self.by_title(fake_gcode(speed=80), "Velocidad")["level"], "ok")
+
+    def test_vfa_uses_the_real_speed(self):
+        # F is 80 mm/s, but with 300 mm/s² the 20 mm sides only reach about 55 mm/s
+        c = self.by_title(fake_gcode(speed=80, accel=300), "VFA")
+        self.assertEqual(c["level"], "warn")
+        self.assertIn("45–65", c["detail"])
+
+    def test_own_bands(self):
+        import gcode_check
+        self.assertEqual(gcode_check.parse_bands("45-65, 90–110"), [[45.0, 65.0], [90.0, 110.0]])
+        self.assertEqual(gcode_check.parse_bands("  "), [])
+        for wrong in ("65-45", "abc", "50"):
+            with self.assertRaises(ValueError):
+                gcode_check.parse_bands(wrong)
+        checks = gcode_check.review(fake_gcode(speed=80), bands=[[70, 90]])
+        self.assertEqual(next(c for c in checks if "VFA" in c["title"])["level"], "warn")
+        checks = gcode_check.review(fake_gcode(speed=60), bands=[])
+        self.assertEqual(next(c for c in checks if "perímetro" in c["title"])["level"], "ok")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "revision.json")
+            self.assertEqual(gcode_check.load_settings(path)["vfa_bands"], gcode_check.DEFAULT_BANDS)
+            gcode_check.save_settings(path, {"vfa_bands": "50-70"})
+            self.assertEqual(gcode_check.load_settings(path), {"vfa_bands": [[50.0, 70.0]], "materials": {}})
+
+    def test_motion_planner(self):
+        import math
+        import motion
+        m = motion.Moves()
+        m.add(100, 0, 100, 1000, 5, 0)  # 100 mm at 100 mm/s, 1000 mm/s²: 0.1 s up, 90 mm cruise, 0.1 s down
+        start, peak, end = motion.plan(m)
+        self.assertEqual((start[0], peak[0], end[0]), (0.0, 10000.0, 0.0))
+        self.assertAlmostEqual(motion.move_time(100, start[0], peak[0], end[0], 1000), 1.1)
+        self.assertAlmostEqual(motion.length_in_band(100, 0, 10000, 0, 1000, 40, 60), 2 * (3600 - 1600) / 2000)
+        m.add(0, 100, 100, 1000, 5, 0)  # a square corner: Klipper passes it at square_corner_velocity
+        start, peak, end = motion.plan(m)
+        self.assertAlmostEqual(math.sqrt(end[0]), 5.0, places=6)
+        self.assertAlmostEqual(start[1], end[0])
+        m = motion.Moves()
+        m.add(2, 0, 100, 1000, 5, 0.5)  # too short to reach 100: a triangle, half of it at the peak
+        start, peak, end = motion.plan(m)
+        self.assertAlmostEqual(peak[0], 1000.0)
+        self.assertAlmostEqual(motion.length_in_bands(m, [0], (start, peak, end), [[0, 1000]]), 2.0)
+
+    def test_flow_per_layer_chart(self):
+        import gcode_check
+        flow = next(c for c in gcode_check.review(fake_gcode(speed=150, layers=30)) if "Caudal" in c["title"])
+        chart = flow["chart"]
+        self.assertEqual((chart["kind"], chart["limit"], len(chart["points"])), ("flow", 12.0, 30))
+        self.assertAlmostEqual(chart["points"][-1][0], 6.0)
+        self.assertIn("Va al límite entre", flow["detail"])
 
     def test_flow_over_the_filament_limit(self):
         c = self.by_title(fake_gcode(speed=200), "Caudal")  # 0.033 mm × 2.405 mm² × 200 mm/s = 15.9 mm³/s
@@ -555,6 +613,98 @@ class GcodeReview(unittest.TestCase):
         self.assertIn("detrás", c["detail"])
         self.assertEqual(self.by_title(fake_gcode(seam_y=0), "Costura")["level"], "info")  # in front
 
+    def test_cooling(self):
+        c = self.by_title(fake_gcode(cool_time=8, cfg=["slow_down_for_layer_cooling = 0"]), "enfriar")
+        self.assertEqual((c["level"], c["fix"]), ("warn", {"slow_down_for_layer_cooling": "1"}))
+        c = self.by_title(fake_gcode(cool_time=8, cfg=["slow_down_min_speed = 20"]), "enfriar")
+        self.assertEqual(c["fix"], {"slow_down_min_speed": "10"})
+        import gcode_check
+        full = {"fan_min_speed": ["100"], "fan_max_speed": ["100"]}  # the Kobra 4 PLA profile
+        c = next(c for c in gcode_check.review(fake_gcode(cmds=["M106 S51"]), profile=full) if "ventilador" in c["title"])
+        self.assertEqual(c["fix"], {"fan_min_speed": "100", "fan_max_speed": "100"})  # 20 %: a 3MF changed it
+        c = self.by_title(fake_gcode(cmds=["M106 S51"], cfg=["fan_min_speed = 100", "fan_max_speed = 100"]),
+                          "ventilador")
+        self.assertEqual((c["level"], c["fix"]), ("warn", None))  # the G-code itself does not follow its settings
+        abs_profile = {"fan_min_speed": ["10"], "fan_max_speed": ["30"]}
+        c = next(c for c in gcode_check.review(fake_gcode(cmds=["M106 S255"], cfg=["filament_type = ABS"]),
+                                               profile=abs_profile) if "ventilador" in c["title"])
+        self.assertEqual(c["fix"], {"fan_min_speed": "10", "fan_max_speed": "30"})
+        checks = gcode_check.review(fake_gcode(cmds=["M106 S255"]), profile=full)
+        self.assertEqual(next(c for c in checks if c["title"] == "Enfriamiento")["level"], "ok")
+        first = next(c for c in gcode_check.review(fake_gcode(cmds=["M106 S255"]),
+                                                   profile={**full, "close_fan_the_first_x_layers": ["1"]})
+                     if "primera capa" in c["title"])
+        self.assertEqual(first["fix"], {"close_fan_the_first_x_layers": "1"})
+        self.assertEqual(self.by_title(fake_gcode(cmds=["M106 P2 S0", "M106 S255"]), "Enfriamiento")["level"], "ok")
+
+    def test_first_layer(self):
+        import gcode_check
+        c = self.by_title(fake_gcode(first_speed=90), "Primera capa rápida")  # walls: 60 mm/s for PLA
+        self.assertEqual(c["fix"], {"initial_layer_speed": "50"})
+        plate = ["curr_bed_type = Textured PEI Plate", "textured_plate_temp_initial_layer = 60"]
+        c = self.by_title(fake_gcode(cmds=["M140 S40"], cfg=plate), "cama")  # the G-code does not follow the profile
+        self.assertEqual(c["fix"], {"textured_plate_temp_initial_layer": "60"})
+        checks = gcode_check.review(fake_gcode(cmds=["M140 S62"], cfg=plate))  # the profile's own value: respected
+        self.assertFalse(any(c["title"] == "Temperatura de la cama" for c in checks))
+        c = self.by_title(fake_gcode(cfg=["initial_layer_print_height = 0.1", "nozzle_diameter = 0.4"]), "Altura")
+        self.assertEqual(c["fix"], {"initial_layer_print_height": "0.2"})
+        c = self.by_title(fake_gcode(cfg=["initial_layer_line_width = 90%"]), "estrecha")
+        self.assertEqual(c["fix"], {"initial_layer_line_width": "0.5"})
+        ok = self.by_title(fake_gcode(cmds=["G9111 bedTemp=60 extruderTemp=220"]), "Primera capa")
+        self.assertEqual(ok["level"], "ok")
+        self.assertIn("cama a 60 °C", ok["detail"])
+
+    def test_temperature(self):
+        rng = ["nozzle_temperature_range_low = 190", "nozzle_temperature_range_high = 230"]
+        c = self.by_title(fake_gcode(cmds=["M104 S250"], cfg=rng), "rango")
+        self.assertEqual(c["fix"], {"nozzle_temperature": "210", "nozzle_temperature_initial_layer": "210"})
+        c = self.by_title(fake_gcode(speed=150, cmds=["M104 S195"], cfg=rng), "caudal")  # about 11 mm³/s of PLA
+        self.assertEqual(c["level"], "warn")
+        self.assertEqual(c["fix"], {"nozzle_temperature": "220"})
+        self.assertEqual(self.by_title(fake_gcode(cmds=["M104 S220"], cfg=rng), "Temperatura")["level"], "ok")
+
+    def test_manufacturer_ranges_win(self):
+        import gcode_check
+        rng = ["nozzle_temperature_range_low = 190", "nozzle_temperature_range_high = 230"]
+        lines = fake_gcode(cmds=["M104 S225", "M140 S55"], cfg=rng + ["textured_plate_temp_initial_layer = 55"])
+        checks = gcode_check.review(lines)  # 225 °C is in the profile's range; 55 °C is the profile's bed
+        self.assertFalse(any("rango" in c["title"] for c in checks))
+        self.assertFalse(any(c["title"] == "Temperatura de la cama" for c in checks))
+        mine = {"pla": {"nozzle": ["190", "215"], "bed": ["60", "75"]}}  # what this spool's label says
+        checks = gcode_check.review(lines, materials=mine)
+        c = next(c for c in checks if "rango" in c["title"])
+        self.assertIn("el fabricante dice de 190 a 215", c["detail"])
+        self.assertEqual(c["fix"], {"nozzle_temperature": "205", "nozzle_temperature_initial_layer": "205"})
+        self.assertTrue(any(c["title"] == "Temperatura de la cama" for c in checks))  # the label says 60-75
+        self.assertEqual(gcode_check.parse_materials({"PETG": {"nozzle": ["", ""], "bed": [70, 80]}, "X": {}}),
+                         {"PETG": {"bed": [70.0, 80.0]}})
+        for wrong in ({"PLA": {"nozzle": [230, 190]}}, {"PLA": {"bed": [60, ""]}}, {"PLA": {"nozzle": [50, 60]}}):
+            with self.assertRaises(ValueError):
+                gcode_check.parse_materials(wrong)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "revision.json")
+            gcode_check.save_settings(path, {"vfa_bands": "50-70"})
+            gcode_check.save_settings(path, {"materials": mine})  # keeps the bands
+            self.assertEqual(gcode_check.load_settings(path),
+                             {"vfa_bands": [[50.0, 70.0]], "materials": {"PLA": {"nozzle": [190.0, 215.0],
+                                                                                 "bed": [60.0, 75.0]}}})
+
+    def test_strings_and_top(self):
+        import gcode_check
+        profile = {"filament_retraction_length": ["nil"], "retraction_length": ["0.8"]}  # the printer's 0.8 mm
+        c = next(c for c in gcode_check.review(fake_gcode(cfg=["retraction_length = 3"]), profile=profile)
+                 if "retracción" in c["title"])
+        self.assertEqual(c["fix"], {"filament_retraction_length": "0.8"})
+        self.assertEqual(self.by_title(fake_gcode(cfg=["retraction_length = 3"]), "Hilos")["level"], "ok")  # no profile
+        c = self.by_title(fake_gcode(cfg=["retraction_length = 3", "filament_retraction_length = 1"]), "Hilos")
+        self.assertEqual(c["level"], "ok")  # the filament's own value wins
+        c = self.by_title(fake_gcode(cfg=["top_shell_layers = 2", "sparse_infill_density = 10%"]), "Techo")
+        self.assertEqual(c["fix"], {"top_shell_layers": "5"})
+        retracts = ["M83", "G1 E-0.4", "G1 X1 Y1 E-0.2", "G1 X2 Y2 E-0.2", "G1 E0.8"]  # a wipe: one retraction
+        import gcode_check
+        self.assertEqual(sum(gcode_check.scan(retracts)["retracts"].values()), 1)
+        self.assertIn("filament_retraction_length", slicing.settings_schema()["options"])
+
     def test_min_width_and_fixes(self):
         import gcode_check
         import math
@@ -564,7 +714,7 @@ class GcodeReview(unittest.TestCase):
         self.assertAlmostEqual(gcode_check.min_width(rect), 4.0, places=6)
         self.assertEqual(gcode_check.review(["; nothing\n"]), [])
         checks = gcode_check.review(fake_gcode(speed=60, seam="random"))
-        self.assertEqual(gcode_check.fixes(checks), {"outer_wall_speed": "75", "seam_position": "aligned_back"})
+        self.assertEqual(gcode_check.fixes(checks), {"outer_wall_speed": "70", "seam_position": "aligned_back"})
 
     def test_fix_reslices_with_the_suggested_settings(self):
         import k4server
@@ -585,10 +735,64 @@ class GcodeReview(unittest.TestCase):
                 self.assertIn("checks", k4server.escape_job(job))
                 jobs.queue.put = lambda item: None  # no slicing here
                 jobs.act("1.000", "fix")
-                self.assertEqual(job["_recipe"]["overrides"], {"top_shell_layers": "5", "outer_wall_speed": "75"})
+                self.assertEqual(job["_recipe"]["overrides"], {"top_shell_layers": "5", "outer_wall_speed": "70"})
                 self.assertEqual((job["state"], job["ready"], job["checks"]), ("En cola", False, []))
                 with self.assertRaises(ValueError):
                     jobs.act("1.000", "fix")  # no longer waiting
+            finally:
+                jobs.close()
+
+
+    def test_saving_bands_reviews_waiting_jobs_again(self):
+        import k4server
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe")},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            try:
+                g = os.path.join(d, "pieza.gcode")
+                write(g, "".join(fake_gcode(speed=60)).encode())
+                job = {"id": "2.000", "file": "pieza", "recipe": "", "action": "preview", "state": "Listo",
+                       "detail": "", "time": "", "ready": True, "_recipe": {}, "_model": "", "_gcode": g}
+                jobs.history.insert(0, job)
+                jobs.review_gcode(job)
+                self.assertTrue(any("VFA" in c["title"] for c in job["checks"]))
+                self.assertFalse(job["can_fix"])  # no model to slice again
+                with self.assertRaises(ValueError):
+                    jobs.set_review_settings({"vfa_bands": "70-50"})
+                self.assertEqual(jobs.set_review_settings({"vfa_bands": "100-120"})["vfa_bands"], [[100.0, 120.0]])
+                for _ in range(100):
+                    if not any("VFA" in c["title"] for c in job["checks"]):
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(any("VFA" in c["title"] for c in job["checks"]))
+                self.assertTrue(os.path.isfile(cfg["review_path"]))
+            finally:
+                jobs.close()
+
+
+    def test_print_now_stops_when_the_review_warns(self):
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe")},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            try:
+                sent = []
+                jobs.send = sent.append
+                jobs.make_preview = lambda *a: None
+                for n, speed in enumerate((60, 80)):
+                    g = os.path.join(d, f"pieza{n}.gcode")
+                    write(g, "".join(fake_gcode(speed=speed)).encode())
+                    job = {"id": f"3.00{n}", "file": "pieza", "recipe": "", "action": "print", "state": "",
+                           "detail": "", "time": "", "ready": False, "_recipe": {}, "_model": "", "_gcode": ""}
+                    jobs.finish_slice(job, g)
+                    if speed == 60:  # outer wall in a VFA band: waits on the phone
+                        self.assertEqual((job["action"], job["ready"], sent), ("preview", True, []))
+                        self.assertIn("no se ha impreso", job["detail"])
+                    else:
+                        self.assertEqual((job["action"], sent), ("print", [job]))
             finally:
                 jobs.close()
 
@@ -614,6 +818,24 @@ class RepoProfiles(unittest.TestCase):
             self.assertEqual(str(machine["single_extruder_multi_material"]), "1")
             slicing.flatten_preset(r["process"], index)
             self.assertIn("filament_type", slicing.flatten_preset(r["filament"], index))
+
+    def test_review_compares_with_the_kobra4_profile(self):
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe"),
+                                             "profiles_dir": REPO_PROFILES}, os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            try:
+                p = "Anycubic Kobra 4 0.4 nozzle"
+                ref = jobs.profile_reference({"printer": p, "filament": "Anycubic PLA @" + p,
+                                              "overrides": {"fan_max_speed": "80"}})
+                self.assertEqual(ref["fan_max_speed"], "80")  # the phone's change wins
+                for key in ("fan_min_speed", "retraction_length", "nozzle_temperature_range_low",
+                            "textured_plate_temp_initial_layer"):
+                    self.assertIn(key, ref)
+                self.assertEqual(jobs.profile_reference({"printer": "missing"}), {})
+            finally:
+                jobs.close()
 
 
 if __name__ == "__main__":
