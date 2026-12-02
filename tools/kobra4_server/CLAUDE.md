@@ -20,6 +20,10 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   HTTP, carpeta vigilada. `VERSION` y `CREATOR` arriba del archivo.
 - `k4gui.py` + `autodetect.py` — programa de Windows (tkinter): encuentra Orca y el token, QR, Tailscale, bandeja,
   arrancar con Windows, cierra otras copias abiertas.
+- `gcode_check.py` — revisión del G-code laminado antes de imprimir (caudal frente a la velocidad volumétrica máxima,
+  perímetro externo en las bandas VFA 45–65 / 90–110 mm/s, vuelco por altura/primera capa, costura) y los ajustes que
+  lo arreglan (botón "Arreglar y relaminar", acción `fix`). Escrito desde cero: LayerSpy no es MIT de verdad (su
+  `LICENSE.txt` prohíbe traducirlo u obras derivadas), no copiar su código.
 - `preview.py` — dibuja la vista previa del modelo desde el G-code y la mete como miniatura.
 - `library.py` — impresiones guardadas (G-code + imagen + receta) para reimprimir sin laminar, precios por material
   y gasto mensual sacado del historial de la nube (`project_usage`). Guarda en `%LOCALAPPDATA%\Kobra4Server\guardados`.

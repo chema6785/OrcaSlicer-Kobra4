@@ -35,12 +35,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anycubic_cloud as ac  # noqa: E402
+import gcode_check  # noqa: E402
 import library  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "21"
+VERSION = "22"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -295,6 +296,13 @@ class Jobs:
                 self.chosen_mapping(job, ace)  # refuse a wrong choice now, while the job still waits
         with self.lock:
             job["ready"] = False
+        if action == "fix":
+            try:
+                return self.fix_and_reslice(job)
+            except ValueError:
+                with self.lock:
+                    job["ready"] = True
+                raise
         if action == "discard":
             self._drop_gcode(job)
             self._set(job, "Descartado")
@@ -601,6 +609,7 @@ class Jobs:
             with open(gcode, "a", encoding="utf-8") as f:
                 f.write(block)
         est = slicing.gcode_estimates(lines)
+        self.review_gcode(job, lines)
         self.make_preview(job, gcode, lines)
         job["_usage"] = library.filament_usage(lines)
         price = library.cost(job["_usage"], self.library.prices())
@@ -624,6 +633,44 @@ class Jobs:
             return
         self._set(job, "Laminado", summary)
         self.send(job)
+
+    def review_gcode(self, job, lines=None):
+        """Checks the G-code before printing (flow, outer wall speed, tipping, seam); the phone shows the findings."""
+        try:
+            if lines is None:
+                with open(job["_gcode"], encoding="utf-8", errors="replace") as f:
+                    lines = f.readlines()
+            checks = gcode_check.review(lines)
+        except Exception as e:  # a review never stops a print
+            log_exception(f"revisar {job['file']}", e)
+            checks = []
+        fix = gcode_check.fixes(checks)
+        with self.lock:
+            job["checks"] = checks
+            job["can_fix"] = bool(fix) and bool(job.get("_model")) and os.path.isfile(job["_model"])
+        warns = [c["title"] for c in checks if c["level"] == "warn"]
+        if warns:
+            log(f"⚠️ {job['file']}: {'; '.join(warns)}")
+
+    def fix_and_reslice(self, job):
+        """Slices the model again with the settings the review suggests (they stay in the job's recipe)."""
+        fix = gcode_check.fixes(job.get("checks"))
+        if not fix or not job.get("_model") or not os.path.isfile(job["_model"]):
+            raise ValueError("No hay nada que arreglar, o el modelo ya no está: vuelve a mandarlo")
+        known = slicing.settings_schema()["options"]
+        recipe = job["_recipe"]
+        recipe["overrides"] = {**recipe.get("overrides", {}), **{k: v for k, v in fix.items() if k in known}}
+        with self.lock:
+            for other in [j for j in self.history if j["id"].startswith(job["id"] + "-")]:
+                self._drop_gcode(other)  # the other beds of this model are sliced again too
+                self.history.remove(other)
+            job["file"] = job["file"].split(" · cama ")[0]
+            job["recipe"] = job["recipe"] if job.get("_named") else recipe_label(recipe)
+            job["checks"], job["can_fix"], job["action"] = [], False, "preview"
+        self._drop_gcode(job)
+        self._set(job, "En cola", "Relaminando con los ajustes corregidos")
+        self.queue.put(("run", job))
+        return job
 
     def save_to_library(self, job, summary: str):
         """Keeps a copy of the sliced job, to print it again from the phone without slicing."""
@@ -653,6 +700,7 @@ class Jobs:
         if os.path.isfile(preview_png):
             job["_preview"], job["preview"] = preview_png, True
         self.propose_colours(job)
+        self.review_gcode(job)
         with self.lock:
             job["ready"] = True
             self.history.insert(0, job)
@@ -1005,6 +1053,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 .oi input[type=checkbox]{width:22px;height:22px}.oi .u{color:#666;font-size:.9em}.rs{padding:4px 9px!important;background:#e5e7eb!important;color:#111!important}
 .tip{display:none;font-size:.85em;color:#555;margin-top:4px;white-space:pre-line}.tip.show{display:block}
 .bar{height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden;margin:6px 0}.bar>i{display:block;height:100%;background:#2563eb}
+.chk{margin:8px 0;padding:8px;background:#f8fafc;border-radius:10px}.chk summary{font-weight:600}
+.ck{font-size:.9em;margin:6px 0;color:#444}.ck.warn{color:#b45309}.ck b{display:inline!important;margin-right:4px}.chk button{margin-top:6px}
 .job{border-top:1px solid #eee;padding:9px 0}.job>b{display:block;overflow-wrap:anywhere}.job b{display:block}
 .job .btns button{padding:9px;min-width:max-content}button{overflow-wrap:normal}
 #v3d{display:none;margin-top:10px}#cv{width:100%;height:300px;display:block;background:#1f2937;border-radius:10px;touch-action:none}
@@ -1171,12 +1221,18 @@ function colorPicker(x){const sel=chosen[x.id]||(chosen[x.id]={});const loaded=s
   return `<div class=form><span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${esc(c.color)}"></span><span>${esc(c.material)}</span> →
   <span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${s?esc(s.color):'#fff'}"></span>
   <select onchange="chosen['${x.id}'][${c.i}]=this.value;loadJobs()">${cur?'':'<option value="">Elige ranura</option>'}${loaded.map(z=>`<option value="${z.slot}" ${z.slot==cur?'selected':''}>Ranura ${z.slot}: ${esc(z.type)}</option>`).join('')}</select></div>`}).join('')+'</div>'}
+function checksBox(x){const bad=x.checks.filter(c=>c.level!='ok'),ic={warn:'⚠️',info:'ℹ️',ok:'✅'};
+ const fixes=bad.filter(c=>c.fix_label).map(c=>esc(c.fix_label));
+ return `<details class=chk ${x.checks.some(c=>c.level=='warn')?'open':''}><summary>${bad.some(c=>c.level=='warn')?'⚠️ Revisión del G-code: '+bad.filter(c=>c.level=='warn').length+' aviso(s)':'✅ Revisión del G-code: sin avisos'}</summary>`+
+  x.checks.map(c=>`<div class="ck ${c.level}">${ic[c.level]||''} <b>${esc(c.title)}</b> ${esc(c.detail)}</div>`).join('')+
+  (x.ready&&x.can_fix&&fixes.length?`<button class=sec onclick="act('${x.id}','fix')">🔧 Arreglar y relaminar</button><div class=st>${fixes.join(' · ')}</div>`:'')+'</details>'}
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  let body=null;const j=(window._jobs||[]).find(z=>z.id==id);
  if(a=='print'&&j&&j.colors){const sl={};for(const c of j.colors)sl[c.i]=(chosen[id]||{})[c.i]??c.slot;body=JSON.stringify({slots:sl})}
  const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body});if(!r.ok)alert((await jget(r)).error);loadJobs()}
 async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));window._jobs=j;
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b>${x.preview?`<img src="/api/jobs/${encodeURIComponent(x.id)}/preview.png" style="display:block;width:100%;max-height:240px;object-fit:contain;margin:6px 0;background:#f4f4f6;border-radius:10px">`:''}<span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
+ (x.checks&&x.checks.length&&(x.ready||x.state=='Listo')?checksBox(x):'')+
  (x.ready&&x.colors&&x.colors.length?colorPicker(x):'')+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
 let savedData=null;

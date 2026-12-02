@@ -495,6 +495,104 @@ REPO_PROFILES = os.path.join(os.path.dirname(__file__), "..", "..", "resources",
 
 
 @unittest.skipUnless(os.path.isdir(os.path.join(REPO_PROFILES, "machine")), "repo profiles not checked out")
+def fake_gcode(speed=80, size=20.0, layers=10, seam="aligned", limit=12, e_per_mm=0.033, brim="no_brim",
+               absolute=False, seam_y=None):
+    """A square part printed as outer wall loops starting at the back middle, with Orca's settings block."""
+    s, out, e = size, [], 0.0
+    out.append("M82\n" if absolute else "M83\n")
+    for n in range(1, layers + 1):
+        z = round(n * 0.2, 2)
+        out += [";LAYER_CHANGE\n", f";Z:{z}\n", "EXCLUDE_OBJECT_START NAME=pieza\n", ";TYPE:Outer wall\n",
+                f"G1 X{s / 2} Y{s if seam_y is None else seam_y} Z{z} F12000\n", f"G1 F{speed * 60}\n"]
+        px, py = s / 2, s if seam_y is None else seam_y
+        for x, y in ((s, s), (s, 0), (0, 0), (0, s), (s / 2, s)):
+            de = e_per_mm * ((x - px) ** 2 + (y - py) ** 2) ** 0.5
+            e += de
+            px, py = x, y
+            out.append(f"G1 X{x} Y{y} E{e if absolute else de:.5f}\n")
+        out.append("EXCLUDE_OBJECT_END NAME=pieza\n")
+    out += [f"; outer_wall_speed = {speed}\n", f"; seam_position = {seam}\n", "; filament_diameter = 1.75\n",
+            f"; filament_max_volumetric_speed = {limit}\n", "; filament_type = PLA\n", "; layer_height = 0.2\n",
+            "; outer_wall_line_width = 0.42\n", f"; brim_type = {brim}\n", "; brim_width = 5\n"]
+    return out
+
+
+class GcodeReview(unittest.TestCase):
+    def by_title(self, lines, word):
+        import gcode_check
+        return next(c for c in gcode_check.review(lines) if word in c["title"])
+
+    def test_vfa_band_warns_and_suggests_a_speed_outside(self):
+        c = self.by_title(fake_gcode(speed=60), "Perímetro externo")
+        self.assertEqual((c["level"], c["fix"]), ("warn", {"outer_wall_speed": "75"}))
+        c = self.by_title(fake_gcode(speed=100, limit=8), "Perímetro externo a 90")
+        self.assertEqual(c["fix"], {"outer_wall_speed": "85"})  # 120 mm/s would go over the filament's flow
+        self.assertEqual(self.by_title(fake_gcode(speed=80), "Velocidad")["level"], "ok")
+
+    def test_flow_over_the_filament_limit(self):
+        c = self.by_title(fake_gcode(speed=200), "Caudal")  # 0.033 mm × 2.405 mm² × 200 mm/s = 15.9 mm³/s
+        self.assertEqual(c["level"], "warn")
+        self.assertIn("15,9", c["detail"])
+        self.assertEqual(c["fix"], {"outer_wall_speed": "143"})
+        self.assertEqual(self.by_title(fake_gcode(speed=80), "Caudal")["level"], "ok")
+        self.assertEqual(self.by_title(fake_gcode(speed=140), "Caudal")["level"], "info")  # 11.1 of 12
+        same = self.by_title(fake_gcode(speed=200, absolute=True), "Caudal")
+        self.assertEqual(same["detail"], c["detail"])
+
+    def test_tall_narrow_part_may_tip_over(self):
+        c = self.by_title(fake_gcode(size=5, layers=100), "vuelco")  # 20 mm on 5 mm: 4:1
+        self.assertEqual(c["level"], "warn")
+        self.assertEqual(c["fix"], {"brim_type": "outer_only", "brim_width": "8"})
+        c = self.by_title(fake_gcode(size=5, layers=100, brim="outer_only"), "vuelco")
+        self.assertEqual((c["level"], c["fix"]), ("info", {"brim_width": "10"}))
+        self.assertEqual(self.by_title(fake_gcode(size=20, layers=10), "Estable")["level"], "ok")
+
+    def test_seam(self):
+        c = self.by_title(fake_gcode(seam="random"), "Costura")
+        self.assertEqual((c["level"], c["fix"]), ("warn", {"seam_position": "aligned_back"}))
+        c = self.by_title(fake_gcode(), "Costura")
+        self.assertEqual(c["level"], "ok")
+        self.assertIn("detrás", c["detail"])
+        self.assertEqual(self.by_title(fake_gcode(seam_y=0), "Costura")["level"], "info")  # in front
+
+    def test_min_width_and_fixes(self):
+        import gcode_check
+        import math
+        a = math.radians(30)
+        rect = [(x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a))
+                for x, y in ((0, 0), (10, 0), (10, 4), (0, 4))]
+        self.assertAlmostEqual(gcode_check.min_width(rect), 4.0, places=6)
+        self.assertEqual(gcode_check.review(["; nothing\n"]), [])
+        checks = gcode_check.review(fake_gcode(speed=60, seam="random"))
+        self.assertEqual(gcode_check.fixes(checks), {"outer_wall_speed": "75", "seam_position": "aligned_back"})
+
+    def test_fix_reslices_with_the_suggested_settings(self):
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe")},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            try:
+                model, g = os.path.join(d, "pieza.stl"), os.path.join(d, "pieza.gcode")
+                write(model, b"solid")
+                write(g, "".join(fake_gcode(speed=60)).encode())
+                job = {"id": "1.000", "file": "pieza.stl", "recipe": "PLA", "action": "preview", "state": "Listo",
+                       "detail": "", "time": "", "ready": True, "_recipe": {"overrides": {"top_shell_layers": "5"}},
+                       "_model": model, "_gcode": g, "_named": True}
+                jobs.history.insert(0, job)
+                jobs.review_gcode(job)
+                self.assertTrue(job["can_fix"])
+                self.assertIn("checks", k4server.escape_job(job))
+                jobs.queue.put = lambda item: None  # no slicing here
+                jobs.act("1.000", "fix")
+                self.assertEqual(job["_recipe"]["overrides"], {"top_shell_layers": "5", "outer_wall_speed": "75"})
+                self.assertEqual((job["state"], job["ready"], job["checks"]), ("En cola", False, []))
+                with self.assertRaises(ValueError):
+                    jobs.act("1.000", "fix")  # no longer waiting
+            finally:
+                jobs.close()
+
+
 class RepoProfiles(unittest.TestCase):
     def test_catalog_and_filament_for_slot(self):
         c = slicing.kobra4_catalog(REPO_PROFILES)

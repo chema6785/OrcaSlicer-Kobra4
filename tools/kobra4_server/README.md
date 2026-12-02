@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 21 · creado por **chema6785**.*
+*Versión 22 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -112,6 +112,17 @@ Y luego:
   se usará, que puedes cambiar antes de imprimir (por ejemplo, imprimir en azul y blanco un modelo pensado en rojo y
   negro). No hace falta volver a laminar mientras el material sea el mismo; si eliges una ranura con otro material,
   avisa.
+  Encima de los botones sale la **revisión del G-code**, que mira lo que de verdad se va a imprimir (no solo el
+  perfil):
+  - **Caudal:** el pico de mm³/s frente a la velocidad volumétrica máxima del filamento (si la supera, subextrusión).
+  - **Perímetro externo:** si buena parte se imprime a 45–65 o 90–110 mm/s, donde suelen salir rayas verticales finas
+    (VFA).
+  - **Vuelco:** la altura de cada pieza frente al lado más estrecho de su primera capa; a partir de 3:1 avisa.
+  - **Costura:** el modo y hacia qué lado de la pieza queda (aleatoria o delante, avisa).
+
+  Si hay algo que corregir, **🔧 Arreglar y relaminar** vuelve a laminar con los ajustes propuestos (por ejemplo,
+  perímetro externo a 75 mm/s o un borde de adherencia de 8 mm) y los deja en la receta del trabajo. Con modelos de
+  la carpeta vigilada o impresiones guardadas no se puede (el modelo ya no está): ahí solo avisa.
 - **Imprimir ya:** lamina e imprime (pide confirmar que la cama está libre).
 - **Solo subir a la nube:** lamina y lo deja en tu nube de Anycubic.
 
@@ -308,6 +319,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `gen_settings_schema.py`: genera `settings_schema.json` (todos los ajustes, en español) a partir de
   `PrintConfig.cpp`, `Tab.cpp` y la traducción de OrcaSlicer.
 - `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada (la versión está en `VERSION`).
+- `gcode_check.py`: la revisión del G-code antes de imprimir (caudal, perímetro externo, vuelco y costura) con los
+  ajustes que lo arreglan.
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
 - `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
 - `viewer.py`: el visor 3D de la página (WebGL, sin librerías), que lee STL, OBJ, 3MF y ZIP en el propio móvil.
