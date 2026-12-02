@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 24 · creado por **chema6785**.*
+*Versión 25 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -50,8 +50,9 @@ TPU 50 °C, PETG 55 °C, ABS/ASA 60 °C) y las horas y pulsa **♨️ Secar**; m
 botón para **parar**.
 
 **📷 Cámara:** abre el vídeo en directo de la impresora. Va por la nube de Anycubic, así que necesita internet, y el
-navegador solo lo permite por **HTTPS**: ábrela desde la dirección `https://….ts.net` de Tailscale (en la dirección
-`http://192.168…` de casa la página avisa de ello).
+navegador solo lo permite por **HTTPS**. En la app funciona siempre (en casa y fuera): la app la abre como página segura
+aunque el PC vaya por `http`. En el navegador, ábrela desde la dirección `https://….ts.net` de Tailscale (en la
+dirección `http://192.168…` de casa la página avisa de ello).
 
 **☁️ Mi nube de Anycubic:** los archivos que tienes en tu nube (los subidos desde aquí con "Solo subir a la nube",
 desde Slicer Next o desde la app), con su miniatura, fecha, tamaño y el espacio usado. Los G-code se imprimen con
@@ -207,8 +208,7 @@ todo en la página, cambia las direcciones, la contraseña o apaga los avisos. L
 la app al tanto de la impresora: si te molesta, en los ajustes de Android puedes silenciar el canal "Estado de la
 impresora", o apagar los avisos en la app.
 
-En casa, la **cámara** solo se ve si la app entra por la dirección de Tailscale (necesita HTTPS, como en el
-navegador). Si ya usas ntfy, puedes dejar de usarlo o mantener los dos.
+La **cámara** se ve desde la app en casa y fuera, con cualquier dirección (desde la v25). Si ya usas ntfy, puedes dejar de usarlo o mantener los dos.
 
 ## Desde fuera de casa y "Compartir" de Android (Tailscale)
 
@@ -321,7 +321,8 @@ El programa de Windows es `k4gui.py` con esto mismo por debajo; también se pued
 ## Si algo falla
 
 Solo debe haber **un Kobra 4 Server abierto**. Al abrir una versión nueva, el programa busca otras copias abiertas
-(aunque estén ocultas junto al reloj) y ofrece cerrarlas; si no, el móvil podría seguir viendo la versión antigua.
+(aunque estén ocultas junto al reloj) y las cierra solo, sin preguntar; si no, el móvil podría seguir viendo la
+versión antigua.
 "Arrancar con Windows" pasa a abrir siempre la última copia que hayas abierto.
 
 La página muestra el motivo del error. Si dice "Sin respuesta del PC", comprueba que Kobra 4 Server está abierto (por

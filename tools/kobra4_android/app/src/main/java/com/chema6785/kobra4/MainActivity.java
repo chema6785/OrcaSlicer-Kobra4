@@ -18,14 +18,25 @@ import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.util.HashMap;
+import java.util.Map;
 
 /** The phone page of Kobra 4 Server, inside the app: the same page as in the browser, already logged in. */
 public class MainActivity extends Activity {
     static final String EXTRA_PATH = "path";
     private static final int PICK_FILE = 1;
+    /* The camera (Agora WebRTC) only runs in a secure context, but the PC answers on plain http (home wifi or the
+       Tailscale 100.x address). So the camera page is opened under this made-up https address and the app passes
+       each of its requests to the PC (shouldInterceptRequest): to the WebView it is an https page. */
+    private static final String CAMERA_ORIGIN = "https://camara.kobra4.invalid";
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
     private String base;
@@ -80,12 +91,32 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
-                if (base != null && url.toString().startsWith(base)) return false;
+                String u = url.toString();
+                String path = url.getEncodedPath() == null ? "/" : url.getEncodedPath();
+                if (url.getEncodedQuery() != null) path += "?" + url.getEncodedQuery();
+                if (u.startsWith(CAMERA_ORIGIN)) {  // leaving the camera: back to the PC's own address
+                    if (path.startsWith("/camera") || base == null) return false;
+                    view.loadUrl(base + path);
+                    return true;
+                }
+                if (base != null && u.startsWith(base)) {
+                    String target = pageUrl(path);
+                    if (target.startsWith(base)) return false;
+                    view.loadUrl(target);
+                    return true;
+                }
                 try {  // links to other sites open in the browser
                     startActivity(new Intent(Intent.ACTION_VIEW, url));
                 } catch (Exception ignored) {
                 }
                 return true;
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                String u = request.getUrl().toString();
+                if (!u.startsWith(CAMERA_ORIGIN) || base == null) return null;
+                return proxy(base + u.substring(CAMERA_ORIGIN.length()), request.getMethod());
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -139,9 +170,40 @@ public class MainActivity extends Activity {
                     CookieManager.getInstance().setCookie(base, "k4auth=" + Server.cookie(pw) + "; Path=/");
                     CookieManager.getInstance().flush();
                 }
-                web.loadUrl(base + (path == null || path.isEmpty() ? "/" : path));
+                web.loadUrl(pageUrl(path == null || path.isEmpty() ? "/" : path));
             });
         }).start();
+    }
+
+    /** Where to open a page of the PC: the camera under CAMERA_ORIGIN when the PC is on plain http. */
+    private String pageUrl(String path) {
+        if (base.startsWith("http://") && (path.equals("/camera") || path.startsWith("/camera?")))
+            return CAMERA_ORIGIN + path;
+        return base + path;
+    }
+
+    /** One request of the camera page, made to the PC with the password (runs off the UI thread). */
+    private WebResourceResponse proxy(String url, String method) {
+        try {
+            HttpURLConnection conn = Server.open(url, Server.password(this), method, 15000);
+            if ("POST".equals(method)) {  // the camera page's POSTs have no body
+                conn.setDoOutput(true);
+                conn.getOutputStream().close();
+            }
+            int code = conn.getResponseCode();
+            InputStream body = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (body == null) body = new ByteArrayInputStream(new byte[0]);
+            String type = conn.getContentType() == null ? "application/octet-stream" : conn.getContentType();
+            String mime = type.split(";")[0].trim();
+            String charset = type.toLowerCase().contains("charset=") ? type.substring(type.toLowerCase().indexOf("charset=") + 8).trim() : "UTF-8";
+            String reason = conn.getResponseMessage() == null || conn.getResponseMessage().isEmpty() ? "OK" : conn.getResponseMessage();
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            return new WebResourceResponse(mime, charset, code, reason, headers, body);
+        } catch (Exception e) {
+            byte[] msg = ("{\"error\":\"sin respuesta del PC\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return new WebResourceResponse("application/json", "UTF-8", 502, "Bad Gateway", new HashMap<>(), new ByteArrayInputStream(msg));
+        }
     }
 
     private void showOffline() {

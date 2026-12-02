@@ -42,7 +42,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "24"
+VERSION = "25"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1579,7 +1579,7 @@ function sdk(i){return new Promise((ok,ko)=>{if(window.AgoraRTC)return ok(window
 function b64(v){const b=atob(v),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
 async function play(u){const t=await client.subscribe(u,'video');t.play(document.getElementById('video'),{fit:'contain'});show('')}
 async function start(){
- if(!isSecureContext){show('La cámara solo funciona por HTTPS: ábrela desde la dirección https://…ts.net de Tailscale (o en el propio PC).');return}
+ if(!isSecureContext){show('En el navegador, la cámara solo funciona por HTTPS: ábrela con la app Kobra 4, o desde la dirección https://…ts.net de Tailscale (o en el propio PC).');return}
  let A;try{A=await sdk(0)}catch(e){show('No se pudo cargar el reproductor de vídeo. Comprueba la conexión a internet.');return}
  let s;try{const r=await fetch('/api/camera',{method:'POST'});const t=await r.text();try{s=JSON.parse(t)}catch(x){throw new Error('sin respuesta del PC')}if(!r.ok)throw new Error(s.error)}catch(e){show('No se pudo abrir la cámara: '+(e.message||e));return}
  A.setLogLevel(3);client=A.createClient({mode:'live',codec:'h264',role:'host'});
