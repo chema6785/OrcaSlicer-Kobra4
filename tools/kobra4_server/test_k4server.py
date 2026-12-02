@@ -734,14 +734,53 @@ class GcodeReview(unittest.TestCase):
                 self.assertTrue(job["can_fix"])
                 self.assertIn("checks", k4server.escape_job(job))
                 jobs.queue.put = lambda item: None  # no slicing here
-                jobs.act("1.000", "fix")
+                with self.assertRaises(ValueError):
+                    jobs.act("1.000", "fix", pick=[])  # every fix unticked on the phone
+                self.assertTrue(job["ready"])
+                job["_est"] = {"seconds": 3000, "grams": 20.0, "price": 0.30}
+                jobs.act("1.000", "fix", pick=[i for i, c in enumerate(job["checks"]) if c.get("fix")])
+                self.assertEqual(job["_before"]["seconds"], 3000)  # to say what the fixes cost
                 self.assertEqual(job["_recipe"]["overrides"], {"top_shell_layers": "5", "outer_wall_speed": "70"})
                 self.assertEqual((job["state"], job["ready"], job["checks"]), ("En cola", False, []))
+                ch = job["changes"]["outer_wall_speed"]  # the card says what changed, from what
+                self.assertEqual((ch["old"], ch["new"]), ("60", "70"))
+                self.assertIn("changes", k4server.escape_job(job))
                 with self.assertRaises(ValueError):
                     jobs.act("1.000", "fix")  # no longer waiting
+                job["ready"] = True
+                with self.assertRaises(ValueError):
+                    jobs.act("1.000", "retune", values={"outer_wall_speed": "0"})  # out of range
+                job["ready"] = True
+                with self.assertRaises(ValueError):
+                    jobs.act("1.000", "retune", values={"outer_wall_speed": "rápido"})  # not a number
+                job["ready"] = True
+                jobs.act("1.000", "retune", values={"outer_wall_speed": "85", "brim_width": "9"})  # own value
+                self.assertEqual(job["_recipe"]["overrides"], {"top_shell_layers": "5", "outer_wall_speed": "85"})
+                job["ready"] = True
+                with self.assertRaises(ValueError):
+                    jobs.act("1.000", "keep")  # not from a shortcut of the phone: it needs a name
+                job["ready"] = True
+                jobs.act("1.000", "keep", name="Pieza fina")  # use it always: a new shortcut
+                kept = k4server.load_user_recipes(cfg)[0]
+                self.assertEqual((kept["name"], job["kept"]), ("Pieza fina", "Pieza fina"))
+                self.assertEqual(kept["options"]["overrides"]["outer_wall_speed"], "85")
+                self.assertEqual(k4server.find_recipe(cfg, "Pieza fina")["overrides"]["outer_wall_speed"], "85")
+                job["ready"] = True
+                jobs.act("1.000", "retune", values={"outer_wall_speed": None})  # back to the original
+                self.assertEqual(job["_recipe"]["overrides"], {"top_shell_layers": "5"})
+                self.assertEqual(job["changes"]["outer_wall_speed"]["new"], "60")
             finally:
                 jobs.close()
 
+
+    def test_compare_estimates(self):
+        import k4server
+        self.assertEqual(k4server.duration_seconds("1h 50m 54s"), 6654)
+        self.assertEqual(k4server.compare_estimates({"seconds": 2653, "grams": 21.53, "price": 0.32},
+                                                    {"seconds": 2900, "grams": 22.7, "price": 0.34}),
+                         "+4 min · +1,2 g · +0,02 €")
+        self.assertEqual(k4server.compare_estimates({"seconds": 100, "grams": 5.0, "price": None},
+                                                    {"seconds": 70, "grams": 4.5, "price": None}), "−30 s · −0,5 g")
 
     def test_saving_bands_reviews_waiting_jobs_again(self):
         import k4server

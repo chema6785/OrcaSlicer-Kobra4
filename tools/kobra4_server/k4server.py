@@ -20,6 +20,7 @@ import html
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import socket
@@ -41,7 +42,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "23"
+VERSION = "24"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -196,6 +197,30 @@ def resolve_recipe(cfg: dict, options: dict) -> dict:
     return recipe
 
 
+def duration_seconds(text: str) -> int:
+    """Orca's "1h 50m 54s" (also with days) in seconds."""
+    total = 0
+    for value, unit in re.findall(r"(\d+)\s*([dhms])", text or ""):
+        total += int(value) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit]
+    return total
+
+
+def compare_estimates(before: dict, now: dict) -> str:
+    """How a re-slice changed time, filament and cost, e.g. "+4 min · +1,2 g · +0,02 €"."""
+    parts = []
+    secs = now.get("seconds", 0) - before.get("seconds", 0)
+    if before.get("seconds") and now.get("seconds"):
+        sign = "+" if secs >= 0 else "−"
+        parts.append(f"{sign}{abs(secs) // 60} min" if abs(secs) >= 60 else f"{sign}{abs(secs)} s")
+    if before.get("grams") is not None and now.get("grams") is not None:
+        g = now["grams"] - before["grams"]
+        parts.append(("+" if g >= 0 else "−") + f"{abs(g):.1f} g".replace(".", ","))
+    if before.get("price") is not None and now.get("price") is not None:
+        p = now["price"] - before["price"]
+        parts.append(("+" if p >= 0 else "−") + library.money(abs(p)))
+    return " · ".join(parts)
+
+
 def recipe_label(recipe: dict) -> str:
     parts = [recipe["process"].split(" @")[0], recipe["filament"].split(" @")[0] if recipe["filament"] != "auto"
              else "filamento de la ranura"]
@@ -270,7 +295,10 @@ class Jobs:
         job = {"id": f"{time.time():.3f}", "file": os.path.basename(model_path),
                "recipe": options.get("recipe") or recipe_label(recipe), "action": action, "source": source,
                "state": "En cola", "detail": "", "time": datetime.now().strftime("%H:%M"), "ready": False,
-               "_recipe": recipe, "_model": model_path, "_gcode": "", "_named": bool(options.get("recipe"))}
+               "_recipe": recipe, "_model": model_path, "_gcode": "", "_named": bool(options.get("recipe")),
+               "_options": options,
+               "own_recipe": options.get("recipe") if any(r["name"] == options.get("recipe")
+                                                          for r in load_user_recipes(self.cfg)) else ""}
         with self.lock:
             self.history.insert(0, job)
             for old in self.history[30:]:
@@ -283,12 +311,16 @@ class Jobs:
         with self.lock:
             return next((j for j in self.history if j["id"] == job_id), None)
 
-    def act(self, job_id: str, action: str, slots: dict = None):
+    def act(self, job_id: str, action: str, slots: dict = None, values: dict = None, pick: list = None,
+            name: str = ""):
         """The phone's answer to a sliced preview: print, upload or discard. `slots` maps each of the model's colours
         (paint index) to the ACE slot (1-8) to print it with, as chosen on the phone."""
         job = self.find(job_id)
         if job is None or not job["ready"]:
             raise ValueError("Ese trabajo ya no está esperando")
+        if action == "keep":
+            self.keep_in_recipe(job, name)
+            return job
         if action == "print" and slots:
             job["_chosen_slots"] = {int(k): int(v) for k, v in slots.items() if str(v).isdigit()}
             status = self.printer_status(max_age=10)
@@ -297,9 +329,11 @@ class Jobs:
                 self.chosen_mapping(job, ace)  # refuse a wrong choice now, while the job still waits
         with self.lock:
             job["ready"] = False
-        if action == "fix":
+        if action in ("fix", "retune"):
             try:
-                return self.fix_and_reslice(job)
+                if action == "retune":
+                    return self.fix_and_reslice(job, values or {})
+                return self.fix_and_reslice(job, None, [int(i) for i in pick] if isinstance(pick, list) else None)
             except ValueError:
                 with self.lock:
                     job["ready"] = True
@@ -617,6 +651,10 @@ class Jobs:
         summary = " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "",
                                          library.money(price) if price is not None else "") if x)
         job["_paint"] = ac.read_paint_info(lines)
+        grams = gcode_check._first_number(est.get("grams"))
+        job["_est"] = {"seconds": duration_seconds(est.get("time", "")), "grams": grams, "price": price}
+        if job.get("_before"):
+            job["delta"] = compare_estimates(job["_before"], job["_est"])
         self.save_to_library(job, summary)
         warns = [c["title"] for c in job.get("checks") or [] if c.get("level") == "warn"]
         if job["action"] == "print" and warns:
@@ -641,6 +679,13 @@ class Jobs:
                             "cada una es un trabajo en el móvil.", job.get("_preview"))
             elif of > 1:
                 pass  # one notification for the whole model is enough
+            elif job.get("changes"):
+                left = f"quedan {len(warns)} aviso(s): {'; '.join(warns)}" if warns else "sin avisos"
+                done = "; ".join(f"{c['label']} {c['old']} → {c['new']} {c['unit']}".strip()
+                                 for c in job["changes"].values() if c["new"] != c["old"]) or "todo como el original"
+                delta = f" ({job['delta']} frente a antes)" if job.get("delta") else ""
+                notify(cfg, f"🔧 {job['file']} relaminado ({summary}{delta}). Cambiado: {done}. "
+                            f"Revisión: {left}. Elige en el móvil si imprimirlo.", job.get("_preview"))
             else:
                 notify(cfg, f"✅ {job['file']} laminado ({summary}). Elige en el móvil si imprimirlo.",
                        job.get("_preview"))
@@ -700,14 +745,53 @@ class Jobs:
         threading.Thread(target=again, daemon=True).start()
         return clean
 
-    def fix_and_reslice(self, job):
-        """Slices the model again with the settings the review suggests (they stay in the job's recipe)."""
-        fix = gcode_check.fixes(job.get("checks"))
-        if not fix or not job.get("_model") or not os.path.isfile(job["_model"]):
-            raise ValueError("No hay nada que arreglar, o el modelo ya no está: vuelve a mandarlo")
+    def fix_and_reslice(self, job, values: dict = None, pick: list = None):
+        """Slices the model again with the settings the review suggests (they stay in the job's recipe). With
+        `values` ({setting: value}), only for settings already changed this way: the phone's own value, or None to go
+        back to the original. `pick`: the indices of the review's findings to fix (None = all). `changes` keeps, per
+        setting, the original and the current value for the card."""
+        if not job.get("_model") or not os.path.isfile(job["_model"]):
+            raise ValueError("El modelo ya no está: vuelve a mandarlo")
         known = slicing.settings_schema()["options"]
         recipe = job["_recipe"]
-        recipe["overrides"] = {**recipe.get("overrides", {}), **{k: v for k, v in fix.items() if k in known}}
+        overrides = dict(recipe.get("overrides") or {})
+        changes, orig = job.get("changes") or {}, job.get("_orig_override") or {}
+        if values is None:
+            checks = [c for i, c in enumerate(job.get("checks") or []) if pick is None or i in set(pick)]
+            fix = {k: str(v) for k, v in gcode_check.fixes(checks).items() if k in known}
+            if not fix:
+                raise ValueError("No hay nada que arreglar")
+            before = self.gcode_config(job)
+            for k, v in fix.items():
+                if k not in changes:
+                    orig[k] = overrides.get(k)
+                    changes[k] = {"label": known[k].get("label", k), "unit": known[k].get("sidetext", ""),
+                                  "old": str(overrides.get(k, before.get(k, "")))}
+                changes[k]["new"] = overrides[k] = v
+        else:
+            values = {k: v for k, v in values.items() if k in changes}
+            if not values:
+                raise ValueError("Nada que cambiar")
+            for k, v in values.items():
+                v = "" if v is None else str(v).strip()
+                if not v:  # back to the original
+                    if orig.get(k) is None:
+                        overrides.pop(k, None)
+                    else:
+                        overrides[k] = orig[k]
+                    changes[k]["new"] = changes[k]["old"]
+                    continue
+                low, high, num = known[k].get("min"), known[k].get("max"), gcode_check._first_number(v)
+                numeric = known[k].get("type", "") in ("coFloat", "coFloats", "coInt", "coInts", "coPercent",
+                                                         "coPercents", "coFloatOrPercent")
+                if len(v) > 60 or (numeric and num is None) or (num is not None and (
+                        (low is not None and num < low) or (high is not None and num > high))):
+                    rng = f" (de {low if low is not None else '…'} a {high if high is not None else '…'})"
+                    raise ValueError(f"{changes[k]['label']}: «{v}» no vale" + (rng if low is not None or high is not None else ""))
+                changes[k]["new"] = overrides[k] = v
+        recipe["overrides"] = overrides
+        job["changes"], job["_orig_override"] = changes, orig
+        job.setdefault("_before", job.get("_est"))  # to say how much the changes cost: against the first slice
         with self.lock:
             for other in [j for j in self.history if j["id"].startswith(job["id"] + "-")]:
                 self._drop_gcode(other)  # the other beds of this model are sliced again too
@@ -716,9 +800,43 @@ class Jobs:
             job["recipe"] = job["recipe"] if job.get("_named") else recipe_label(recipe)
             job["checks"], job["can_fix"], job["action"] = [], False, "preview"
         self._drop_gcode(job)
-        self._set(job, "En cola", "Relaminando con los ajustes corregidos")
+        self._set(job, "En cola", "Relaminando con los ajustes " + ("corregidos" if values is None else "que has puesto"))
         self.queue.put(("run", job))
         return job
+
+    def keep_in_recipe(self, job, name: str = "") -> str:
+        """Keeps the settings changed on this job (review fixes or the phone's own values) in a shortcut, so the next
+        models come out right: the shortcut the job came from, or a new one (`name`) with all of this job's choices."""
+        changed = {k: c["new"] for k, c in (job.get("changes") or {}).items() if c["new"] != c["old"]}
+        if not changed:
+            raise ValueError("No hay ajustes cambiados que guardar")
+        name = name.strip() or job.get("own_recipe") or ""
+        own = next((r for r in load_user_recipes(self.cfg) if r["name"] == name), None)
+        if own:
+            options = dict(own["options"])
+            options["overrides"] = {**(options.get("overrides") or {}), **changed}
+        else:
+            if not name:
+                raise ValueError("Ponle un nombre al atajo")
+            recipe, known = job["_recipe"], slicing.settings_schema()["options"]
+            options = {k: recipe[k] for k in ("printer", "process", "filament", "slot") if recipe.get(k)}
+            options["bed"] = recipe.get("curr_bed_type")
+            options["level"], options["timelapse"] = recipe.get("auto_leveling"), recipe.get("timelapse")
+            options["overrides"] = {**{k: str(v) for k, v in recipe.items() if k in known and k != "curr_bed_type"},
+                                    **(recipe.get("overrides") or {})}
+        save_user_recipe(self.cfg, name, options)
+        with self.lock:
+            job["kept"] = name
+        return name
+
+    @staticmethod
+    def gcode_config(job) -> dict:
+        """The settings the job's G-code was sliced with (its `; key = value` block)."""
+        try:
+            with open(job["_gcode"], encoding="utf-8", errors="replace") as f:
+                return gcode_check._config(f)
+        except (OSError, KeyError, TypeError):
+            return {}
 
     def save_to_library(self, job, summary: str):
         """Keeps a copy of the sliced job, to print it again from the phone without slicing."""
@@ -1304,17 +1422,45 @@ async function loadBands(){try{const d=await jget(await fetch('/api/review'));wi
  $('vfab').value=d.vfa_bands.map(b=>b[0]+'-'+b[1]).join(', ');$('revnow').textContent=$('vfab').value?'· rayas a '+$('vfab').value+' mm/s':'· sin bandas'}catch(e){}}
 async function saveBands(v){const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vfa_bands:v??$('vfab').value})});
  const t=await jget(r);if(!r.ok){alert(t.error);return}document.activeElement.blur();await loadBands();alert('Bandas guardadas ✔ Los trabajos que esperan se revisan otra vez.');setTimeout(loadJobs,4000)}
-function checksBox(x){const bad=x.checks.filter(c=>c.level!='ok'),ic={warn:'⚠️',info:'ℹ️',ok:'✅'};
- const fixes=bad.filter(c=>c.fix_label).map(c=>esc(c.fix_label));
- return `<details class=gck ${x.checks.some(c=>c.level=='warn')?'open':''}><summary>${bad.some(c=>c.level=='warn')?'⚠️ Revisión del G-code: '+bad.filter(c=>c.level=='warn').length+' aviso(s)':'✅ Revisión del G-code: sin avisos'}</summary>`+
+function checksBox(x){const bad=x.checks.filter(c=>c.level!='ok'),ic={warn:'⚠️',info:'ℹ️',ok:'✅'},skip=(window._skip||{})[x.id]||{};
+ const fixes=x.checks.map((c,i)=>c.level!='ok'&&c.fix&&c.fix_label?`<label class=st style="display:block;margin:4px 0"><input type=checkbox ${skip[i]?'':'checked'} onchange="((window._skip=window._skip||{})['${x.id}']=window._skip['${x.id}']||{})[${i}]=!this.checked"> ${esc(c.fix_label)}</label>`:'').filter(Boolean);
+ const o=(window._ckOpen||{})[x.id]??x.checks.some(c=>c.level=='warn');
+ return `<details class=gck data-id="${esc(x.id)}" ontoggle="(window._ckOpen=window._ckOpen||{})[this.dataset.id]=this.open" ${o?'open':''}><summary>${bad.some(c=>c.level=='warn')?'⚠️ Revisión del G-code: '+bad.filter(c=>c.level=='warn').length+' aviso(s)':'✅ Revisión del G-code: sin avisos'}</summary>`+
   x.checks.map(c=>`<div class="ck ${c.level}">${ic[c.level]||''} <b>${esc(c.title)}</b> ${esc(c.detail)}${c.chart?chartSvg(c.chart):''}</div>`).join('')+
-  (x.ready&&x.can_fix&&fixes.length?`<button class=sec onclick="act('${x.id}','fix')">🔧 Arreglar y relaminar</button><div class=st>${fixes.join(' · ')}</div>`:'')+'</details>'}
+  (x.ready&&x.can_fix&&fixes.length?`<div class=st style="margin-top:8px">Marca lo que quieres cambiar:</div>${fixes.join('')}<button class=sec onclick="fixJob('${x.id}')">🔧 Arreglar y relaminar</button>`:'')+'</details>'}
+async function fixJob(id){const j=(window._jobs||[]).find(z=>z.id==id),skip=(window._skip||{})[id]||{};if(!j)return;
+ const pick=j.checks.map((c,i)=>i).filter(i=>{const c=j.checks[i];return c.level!='ok'&&c.fix&&!skip[i]});
+ if(!pick.length){alert('No has marcado ningún arreglo');return}
+ const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pick})});
+ if(!r.ok){alert((await jget(r)).error);return}if(window._skip)delete window._skip[id];loadJobs()}
+function changesBox(x){const ed=(window._chg||{})[x.id]||{},can=x.ready;
+ return `<div class="ck info">🔧 <b>Cambiado al relaminar</b>`+Object.entries(x.changes).map(([k,c])=>{const v=ed[k]??c.new,same=v==c.old;
+  return `<div style="margin:6px 0">${esc(c.label)}: <s>${esc(c.old)}</s> → `+(can?`<input class=price data-job="${esc(x.id)}" data-k="${esc(k)}" value="${esc(v)}" oninput="chg(this)" style="width:5.5em">`:`<b>${esc(c.new)}</b>`)+
+  ` ${esc(c.unit||'')}${same?' <i>(original)</i>':''}${can&&!same?` <button class=sec style="padding:2px 8px" onclick="chg(this.parentNode.querySelector('input'),null,1)">↩️ Original</button>`:''}</div>`}).join('')+
+  (x.delta?`<div style="margin:6px 0">⏱ <b>Frente a antes:</b> ${esc(x.delta)}</div>`:'')+
+  (can?`<div class=btns><button class=sec onclick="retune('${x.id}')">🔁 Relaminar con estos valores</button><button class=sec onclick="retune('${x.id}',1)">↩️ Todo al original</button></div>
+  <button class=sec style="margin-top:6px" onclick="keepRecipe('${x.id}')">💾 Usar siempre ${x.own_recipe?'en «'+esc(x.own_recipe)+'»':'(nuevo atajo)'}</button>
+  ${x.kept?`<div class=st>✔ Guardado en el atajo «${esc(x.kept)}»: los próximos modelos con él salen ya así.</div>`:''}
+  <div class=st>Si algún ajuste no te cuadra, vuelve al original o escribe el tuyo.</div>`:'')+'</div>'}
+async function keepRecipe(id){const j=(window._jobs||[]).find(z=>z.id==id);if(!j)return;let name='';
+ if(!j.own_recipe){name=prompt('Nombre del atajo nuevo (con estos ajustes y los de este trabajo):',(j.file||'').replace(/\.[^.]*$/,'').slice(0,30));if(!name)return}
+ const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/keep',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+ if(!r.ok){alert((await jget(r)).error);return}loadJobs();if(!j.own_recipe)alert('Atajo «'+name+'» guardado ✔ Sale en la lista de atajos al volver a abrir la página.')}
+function chg(i,_,orig){const j=(window._jobs||[]).find(z=>z.id==i.dataset.job);if(orig&&j)i.value=j.changes[i.dataset.k].old;
+ ((window._chg=window._chg||{})[i.dataset.job]=window._chg[i.dataset.job]||{})[i.dataset.k]=i.value;if(orig)loadJobs()}
+async function retune(id,all){const j=(window._jobs||[]).find(z=>z.id==id);if(!j)return;const ed=(window._chg||{})[id]||{},values={};
+ if(all){if(!confirm('¿Volver todos los ajustes al original y relaminar?'))return;for(const [k,c] of Object.entries(j.changes))if(c.new!=c.old)values[k]=null}
+ else for(const [k,c] of Object.entries(j.changes)){const v=String(ed[k]??c.new).trim();if(v!=c.new)values[k]=v==c.old?null:v}
+ if(!Object.keys(values).length){alert('No has cambiado nada');return}
+ const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/retune',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({values})});
+ if(!r.ok){alert((await jget(r)).error);return}if(window._chg)delete window._chg[id];loadJobs()}
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  let body=null;const j=(window._jobs||[]).find(z=>z.id==id);
  if(a=='print'&&j&&j.colors){const sl={};for(const c of j.colors)sl[c.i]=(chosen[id]||{})[c.i]??c.slot;body=JSON.stringify({slots:sl})}
  const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body});if(!r.ok)alert((await jget(r)).error);loadJobs()}
-async function loadJobs(){try{const j=await jget(await fetch('/api/jobs'));window._jobs=j;
+async function loadJobs(){try{const f=document.activeElement;if(f&&f.tagName=='INPUT'&&f.type!='checkbox'&&f.closest('#jobs'))return;const j=await jget(await fetch('/api/jobs'));window._jobs=j;
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b>${x.preview?`<img src="/api/jobs/${encodeURIComponent(x.id)}/preview.png" style="display:block;width:100%;max-height:240px;object-fit:contain;margin:6px 0;background:#f4f4f6;border-radius:10px">`:''}<span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
+ (x.changes&&Object.keys(x.changes).length?changesBox(x):'')+
  (x.checks&&x.checks.length&&(x.ready||x.state=='Listo')?checksBox(x):'')+
  (x.ready&&x.colors&&x.colors.length?colorPicker(x):'')+
  (x.ready?`<div class=btns><button class=ok onclick="act('${x.id}','print')">Imprimir</button><button class=sec onclick="act('${x.id}','upload')">A la nube</button><button class=bad onclick="act('${x.id}','discard')">Descartar</button></div>`:'')+'</div>').join(''):'Ninguno todavía'}catch(e){}}
@@ -1733,7 +1879,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     body = self._read_body(20000)
                     data = json.loads(body) if body.strip() else {}
-                    job = jobs.act(urllib.parse.unquote(parts[2]), parts[3], data.get("slots"))
+                    job = jobs.act(urllib.parse.unquote(parts[2]), parts[3], data.get("slots"), data.get("values"),
+                                   data.get("pick"), str(data.get("name") or ""))
                     return self._json(200, escape_job(job))
                 if self.path != "/api/upload":
                     return self._json(404, {"error": "no existe"})

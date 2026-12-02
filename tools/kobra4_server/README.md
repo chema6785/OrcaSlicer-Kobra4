@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 23 · creado por **chema6785**.*
+*Versión 24 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -132,8 +132,14 @@ Y luego:
   - **Vuelco:** la altura de cada pieza frente al lado más estrecho de su primera capa; a partir de 3:1 avisa.
   - **Costura:** el modo y hacia qué lado de la pieza queda (aleatoria o delante, avisa).
 
-  Si hay algo que corregir, **🔧 Arreglar y relaminar** vuelve a laminar con los ajustes propuestos (por ejemplo,
-  perímetro externo a 70 mm/s o un borde de adherencia de 8 mm) y los deja en la receta del trabajo. Con modelos de
+  Si hay algo que corregir, marca los arreglos que quieras y **🔧 Arreglar y relaminar** vuelve a laminar con ellos (por ejemplo,
+  perímetro externo a 70 mm/s o un borde de adherencia de 8 mm) y los deja en la receta del trabajo. Al terminar, la
+  tarjeta y el aviso dicen qué se ha cambiado (valor original → nuevo) y qué avisos quedan. Si algún ajuste no te
+  cuadra, en la tarjeta puedes volver al original (**↩️ Original**, o **↩️ Todo al original**) o escribir tu valor, y
+  **🔁 Relaminar con estos valores**. También dice cuánto cambian el tiempo, el filamento y el coste frente al primer
+  laminado (p. ej. "+4 min · +1,2 g · +0,02 €"). **💾 Usar siempre** guarda los ajustes cambiados en el atajo del
+  trabajo (o en uno nuevo con todo lo de este trabajo), para que los próximos modelos salgan ya bien. La revisión se queda abierta o cerrada como la
+  dejes (antes se cerraba sola al refrescar la lista). Con modelos de
   la carpeta vigilada o impresiones guardadas no se puede (el modelo ya no está): ahí solo avisa.
 
   Se respetan los **perfiles de la Kobra 4** que elegiste (con tus cambios del móvil): el G-code se compara con
