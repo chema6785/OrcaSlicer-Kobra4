@@ -28,6 +28,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
 /** The phone page of Kobra 4 Server, inside the app: the same page as in the browser, already logged in. */
 public class MainActivity extends Activity {
@@ -37,6 +38,7 @@ public class MainActivity extends Activity {
        Tailscale 100.x address). So the camera page is opened under this made-up https address and the app passes
        each of its requests to the PC (shouldInterceptRequest): to the WebView it is an https page. */
     private static final String CAMERA_ORIGIN = "https://camara.kobra4.invalid";
+    private static final String OFFLINE_PAGE = "file:///android_asset/sinpc.html";
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
     private String base;
@@ -94,9 +96,9 @@ public class MainActivity extends Activity {
                 String u = url.toString();
                 String path = url.getEncodedPath() == null ? "/" : url.getEncodedPath();
                 if (url.getEncodedQuery() != null) path += "?" + url.getEncodedQuery();
-                if (u.startsWith(CAMERA_ORIGIN)) {  // leaving the camera: back to the PC's own address
-                    if (path.startsWith("/camera") || base == null) return false;
-                    view.loadUrl(base + path);
+                if (u.startsWith(CAMERA_ORIGIN)) {  // leaving the camera: back to the PC's page (or the "sin PC" one)
+                    if (path.startsWith("/camera")) return false;
+                    view.loadUrl(base == null ? OFFLINE_PAGE : base + path);
                     return true;
                 }
                 if (base != null && u.startsWith(base)) {
@@ -115,7 +117,8 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 String u = request.getUrl().toString();
-                if (!u.startsWith(CAMERA_ORIGIN) || base == null) return null;
+                if (!u.startsWith(CAMERA_ORIGIN)) return null;
+                if (base == null) return offlineCamera(request.getUrl().getPath(), request.getMethod());
                 return proxy(base + u.substring(CAMERA_ORIGIN.length()), request.getMethod());
             }
         });
@@ -161,10 +164,12 @@ public class MainActivity extends Activity {
             final String found = Server.reachable(this);
             runOnUiThread(() -> {
                 if (found == null) {
+                    base = null;
                     showOffline();
                     return;
                 }
                 base = found;
+                new Thread(() -> Cloud.copyFromServer(this, found)).start();  // for the "sin PC" mode
                 String pw = Server.password(this);
                 if (!pw.isEmpty()) {
                     CookieManager.getInstance().setCookie(base, "k4auth=" + Server.cookie(pw) + "; Path=/");
@@ -180,6 +185,38 @@ public class MainActivity extends Activity {
         if (base.startsWith("http://") && (path.equals("/camera") || path.startsWith("/camera?")))
             return CAMERA_ORIGIN + path;
         return base + path;
+    }
+
+    /** The camera with the PC off: the copy of its page kept by Cloud.copyFromServer, and its session from the cloud. */
+    private WebResourceResponse offlineCamera(String path, String method) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        try {
+            if ("/camera".equals(path)) {
+                java.io.File page = Cloud.cameraPage(this);
+                if (!page.isFile()) throw new Cloud.CloudException("Abre la app una vez con el PC encendido para poder ver la cámara sin él.");
+                return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new java.io.FileInputStream(page));
+            }
+            if ("/api/camera".equals(path) && "POST".equals(method)) {
+                byte[] body = Cloud.camera(this).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                return new WebResourceResponse("application/json", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(body));
+            }
+            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, new ByteArrayInputStream(new byte[0]));
+        } catch (Exception e) {
+            String msg = e.getMessage() == null ? "error" : e.getMessage();
+            if ("/camera".equals(path)) {
+                byte[] html = ("<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+                        + "<body style='font-family:sans-serif;padding:24px'><p>" + android.text.Html.escapeHtml(msg)
+                        + "</p><p><a href='/'>← Volver</a></p></body></html>").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, new ByteArrayInputStream(html));
+            }
+            try {
+                byte[] err = new org.json.JSONObject().put("error", msg).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                return new WebResourceResponse("application/json", "UTF-8", 400, "Bad Request", headers, new ByteArrayInputStream(err));
+            } catch (org.json.JSONException j) {
+                return null;
+            }
+        }
     }
 
     /** One request of the camera page, made to the PC with the password (runs off the UI thread). */
@@ -207,6 +244,10 @@ public class MainActivity extends Activity {
     }
 
     private void showOffline() {
+        if (Cloud.ready(this)) {  // the PC is off: Anycubic Cloud straight from the phone
+            web.loadUrl(OFFLINE_PAGE);
+            return;
+        }
         String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                 + "<body style='font-family:sans-serif;padding:24px;color:#222;background:#f4f4f6'>"
                 + "<h2>🖨️ Kobra 4</h2><p>No encuentro Kobra 4 Server.</p><ul style='color:#555'>"
@@ -265,6 +306,44 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String version() {
             return BuildConfigInfo.VERSION;
+        }
+
+        // The "sin PC" page (assets/sinpc.html). These run on the WebView's bridge thread, not the UI thread.
+        private String answer(Callable<Object> work) {
+            try {
+                return new org.json.JSONObject().put("ok", true).put("data", work.call()).toString();
+            } catch (Exception e) {
+                try {
+                    String msg = e.getMessage();
+                    return new org.json.JSONObject().put("ok", false)
+                            .put("error", msg == null || msg.isEmpty() ? e.getClass().getSimpleName() : msg).toString();
+                } catch (org.json.JSONException j) {
+                    return "{\"ok\":false,\"error\":\"error\"}";
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public String cloudStatus() {
+            return answer(() -> Cloud.status(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public String cloudFiles() {
+            return answer(() -> Cloud.files(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public String cloudPrint(int id, String url, int slot, boolean level) {
+            return answer(() -> Cloud.print(MainActivity.this, id, url, slot, level));
+        }
+
+        @JavascriptInterface
+        public String cloudControl(String action) {
+            return answer(() -> {
+                Cloud.control(MainActivity.this, action);
+                return "ok";
+            });
         }
     }
 }

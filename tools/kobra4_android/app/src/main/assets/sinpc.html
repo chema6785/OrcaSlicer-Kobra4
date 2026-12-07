@@ -1,0 +1,67 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Kobra 4 · sin PC</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#f4f4f6;color:#222;margin:0;padding:14px}
+h2{margin:4px 0 10px}.card{background:#fff;border-radius:14px;box-shadow:0 1px 3px #0002;padding:14px;margin-bottom:12px}
+.st{color:#666;font-size:.9em}.err{color:#b91c1c}.okc{color:#15803d}
+button{font-size:1em;padding:10px 14px;border-radius:10px;border:0;background:#2563eb;color:#fff;font-weight:600}
+button.sec{background:#e5e7eb;color:#111}button:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.slot{display:inline-flex;align-items:center;gap:5px;margin:3px 8px 3px 0;font-size:.9em}
+.dot{width:16px;height:16px;border-radius:50%;border:1px solid #0003;display:inline-block}
+.file{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #eee}
+.file img{width:56px;height:56px;object-fit:contain;background:#f0f0f0;border-radius:8px;flex:none}
+.file .n{flex:1;min-width:0;overflow-wrap:anywhere}
+.bar{height:8px;background:#e5e7eb;border-radius:4px;overflow:hidden;margin:6px 0}.bar div{height:100%;background:#2563eb}
+select{font-size:1em;padding:8px;border-radius:8px}
+</style></head><body>
+<h2>🖨️ Kobra 4 · sin PC</h2>
+<div class="card"><b>No encuentro Kobra 4 Server.</b> <span class="st">Con el PC apagado puedes ver la impresora e imprimir
+lo que ya está laminado en tu nube de Anycubic. Para laminar algo nuevo hace falta el PC.</span>
+<div class="row" style="margin-top:10px"><button class="sec" onclick="Kobra4App.retry()">↻ Buscar el PC</button>
+<button class="sec" onclick="Kobra4App.settings()">⚙️ Ajustes</button>
+<button class="sec" onclick="location.href='https://camara.kobra4.invalid/camera'">📷 Cámara</button></div></div>
+<div class="card" id="printer"><span class="st">Cargando la impresora…</span></div>
+<div class="card"><div class="row" style="justify-content:space-between"><b>☁️ Tu nube de Anycubic</b>
+<button class="sec" onclick="loadFiles()">↻</button></div>
+<div class="row st" style="margin-top:8px">Ranura: <select id="slot"><option value="0">automática (por material y color)</option></select>
+<label><input type="checkbox" id="level"> Nivelar antes</label></div>
+<div id="msg" style="margin-top:6px"></div><div id="files"><span class="st">Cargando…</span></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+function ask(fn){const r=JSON.parse(fn());if(!r.ok)throw new Error(r.error);return r.data}
+let files=[],status=null;
+function later(f){setTimeout(()=>{try{f()}catch(e){console.error(e)}},30)}
+function drawPrinter(){const p=status;if(!p)return;
+ const t=(v,n)=>v>=0?`${n} ${v} °C`:'';
+ let h=`<b>${esc(p.name)}</b> · ${p.online?(p.busy?'<span class=err>ocupada</span>':'<span class=okc>libre</span>'):'<span class=err>desconectada</span>'}`+
+  `<div class=st>${[t(p.nozzle,'Boquilla'),t(p.bed,'Cama')].filter(Boolean).join(' · ')}</div>`;
+ if(p.job){const j=p.job;h+=`<div style="margin-top:8px"><b>${esc(j.name)}</b>${j.paused?' · en pausa':''}`+
+  (j.progress>=0?`<div class=bar><div style="width:${j.progress}%"></div></div><span class=st>${j.progress} %`+(j.remain_minutes>=0?` · quedan ${Math.floor(j.remain_minutes/60)} h ${j.remain_minutes%60} min`:'')+'</span>':'')+
+  `<div class=row style="margin-top:8px">${j.paused?'<button onclick="ctl(\'resume\')">▶️ Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">⏸️ Pausa</button>'}`+
+  `<button class=sec onclick="ctl('stop')">⏹️ Detener</button></div></div>`}
+ if(p.slots.length)h+='<div style="margin-top:8px">'+p.slots.map(s=>`<span class=slot><span class=dot style="background:${s.loaded?s.color:'transparent'}"></span>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</span>`).join('')+'</div>';
+ $('printer').innerHTML=h;
+ const sel=$('slot'),keep=sel.value;sel.innerHTML='<option value="0">automática (por material y color)</option>'+
+  p.slots.filter(s=>s.loaded).map(s=>`<option value="${s.slot}">${s.slot}: ${esc(s.type)}</option>`).join('');sel.value=keep;if(sel.value!==keep)sel.value='0'}
+function loadPrinter(){later(()=>{try{status=ask(()=>Kobra4App.cloudStatus());drawPrinter()}
+ catch(e){$('printer').innerHTML='<span class=err>'+esc(e.message)+'</span>'}})}
+function loadFiles(){$('files').innerHTML='<span class=st>Cargando…</span>';later(()=>{try{files=ask(()=>Kobra4App.cloudFiles());drawFiles()}
+ catch(e){$('files').innerHTML='<span class=err>'+esc(e.message)+'</span>'}})}
+function drawFiles(){const ok=files.filter(f=>f.printable);
+ $('files').innerHTML=ok.length?ok.map(f=>`<div class=file>${f.thumbnail?`<img src="${esc(f.thumbnail)}" alt="">`:'<img alt="">'}`+
+  `<div class=n>${esc(f.name.replace(/\.gcode$/i,''))}<div class=st>${f.size?(f.size/1048576).toFixed(1).replace('.',',')+' MB':''}${f.time?' · '+new Date(f.time*1000).toLocaleDateString('es-ES'):''}</div></div>`+
+  `<button onclick="printFile(${f.id})">🖨️</button></div>`).join(''):'<span class=st>No hay ningún G-code laminado en tu nube.</span>'}
+function printFile(id){const f=files.find(x=>x.id==id);
+ if(!confirm('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
+ $('msg').innerHTML='<span class=st>Mandando a la impresora…</span>';document.querySelectorAll('button').forEach(b=>b.disabled=true);
+ later(()=>{try{const used=ask(()=>Kobra4App.cloudPrint(f.id,f.url||'',+$('slot').value,$('level').checked));
+   $('msg').innerHTML='<span class=okc>🖨️ Imprimiendo ('+esc(used)+')</span>'}
+  catch(e){$('msg').innerHTML='<span class=err>'+esc(e.message)+'</span>'}
+  document.querySelectorAll('button').forEach(b=>b.disabled=false);loadPrinter()})}
+function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
+ later(()=>{try{ask(()=>Kobra4App.cloudControl(a))}catch(e){alert(e.message)}setTimeout(loadPrinter,1500)})}
+loadPrinter();setTimeout(loadFiles,100);setInterval(loadPrinter,20000);
+</script></body></html>

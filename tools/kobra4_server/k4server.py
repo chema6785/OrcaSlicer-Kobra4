@@ -37,12 +37,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anycubic_cloud as ac  # noqa: E402
 import gcode_check  # noqa: E402
+import overhangs  # noqa: E402
 import library  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "25"
+VERSION = "26"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -255,6 +256,85 @@ class Jobs:
         """Stops watching the printer (the window calls it when the server stops)."""
         self.closed.set()
 
+    # ---- Photos of the printer's camera ----
+    # The camera is Agora WebRTC: only a browser with the video open can see a frame. A hidden Edge opens the camera
+    # page on http://127.0.0.1 (a secure context) with a one-time token instead of the password, and the page posts one
+    # frame back. About 10 s per photo; one every PHOTO_EVERY seconds while printing, and one when the print ends.
+
+    def snap_ok(self, token: str, ip: str) -> bool:
+        wanted = getattr(self, "_snap_token", "")
+        return bool(wanted) and ip in ("127.0.0.1", "::1") and hmac.compare_digest(token.encode(), wanted.encode())
+
+    def save_frame(self, data_url: bytes) -> dict:
+        head, _, b64 = data_url.partition(b",")
+        try:
+            jpeg = base64.b64decode(b64, validate=True)
+        except ValueError:
+            raise ValueError("Foto no válida")
+        if not head.startswith(b"data:image/jpeg") or not jpeg.startswith(b"\xff\xd8"):
+            raise ValueError("Foto no válida")
+        path = self.photo_path()
+        with open(path + ".tmp", "wb") as f:
+            f.write(jpeg)
+        os.replace(path + ".tmp", path)
+        self.photo_time = int(time.time())
+        got = getattr(self, "_snap_got", None)
+        if got:
+            got.set()
+        return {"ok": True}
+
+    def photo_path(self) -> str:
+        return os.path.join(self.cfg["work_dir"], "camara.jpg")
+
+    def photo(self, max_age: int = 0) -> int:
+        """When the last photo was taken (0: none, or older than max_age seconds; PHOTO_FRESH by default)."""
+        max_age = max_age or PHOTO_FRESH
+        when = getattr(self, "photo_time", 0)
+        return when if when and time.time() - when < max_age and os.path.isfile(self.photo_path()) else 0
+
+    def camera_snapshot(self) -> str:
+        """Takes a photo with the hidden Edge. Its path, or "" (no Edge, camera off, another photo running...)."""
+        edge = find_edge()
+        lock = self.__dict__.setdefault("_snap_lock", threading.Lock())
+        if not edge or not lock.acquire(blocking=False):
+            return ""
+        import subprocess
+        import tempfile
+        profile = tempfile.mkdtemp(prefix="k4foto-")
+        proc = None
+        try:
+            self._snap_got = threading.Event()
+            self._snap_token = secrets.token_urlsafe(18)
+            url = f"http://127.0.0.1:{int(self.cfg['web']['port'])}/camera?snap={self._snap_token}"
+            proc = subprocess.Popen([edge, "--headless=new", "--disable-gpu", "--mute-audio", "--no-first-run",
+                                     "--no-default-browser-check", f"--user-data-dir={profile}", "--window-size=1280,720",
+                                     "--autoplay-policy=no-user-gesture-required", url],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            ok = self._snap_got.wait(PHOTO_TIMEOUT)
+            return self.photo_path() if ok else ""
+        except Exception as e:
+            log_exception("foto de la cámara", e)
+            return ""
+        finally:
+            self._snap_token = ""
+            if proc is not None:  # Edge starts several processes: close the whole tree
+                if sys.platform == "win32":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                else:
+                    proc.kill()
+                try:
+                    proc.wait(10)
+                except Exception:
+                    pass
+            time.sleep(1)
+            shutil.rmtree(profile, ignore_errors=True)
+            lock.release()
+
+    def _photo_later(self):
+        threading.Thread(target=self.camera_snapshot, daemon=True).start()
+
     def _monitor(self):
         """Notices when the printer's job ends, to send the "finished" notification."""
         last = None  # (job id, status) seen while the job was running
@@ -268,10 +348,12 @@ class Jobs:
                 continue
             if job["status"] in ac.JOB_ACTIVE:
                 last = (job["id"], job["status"])
+                if time.time() - getattr(self, "photo_time", 0) >= PHOTO_EVERY:
+                    self._photo_later()
             elif last and last[0] == job["id"]:
                 last = None
                 self._history_cache = (0.0, None)
-                picture = self.picture_of(job["name"])
+                picture = self.camera_snapshot() or self.picture_of(job["name"])  # the real piece, if the camera answers
                 if job["status"] == 2:
                     notify(self.cfg, f"🎉 Impresión terminada: {job['name']}", picture, camera=True)
                 else:
@@ -702,6 +784,7 @@ class Jobs:
             settings = self.review_settings()
             checks = gcode_check.review(lines, settings["vfa_bands"], settings["materials"],
                                         self.profile_reference(job.get("_recipe") or {}))
+            checks += overhangs.check(job.get("_model") or "", gcode_check._config(lines))
         except Exception as e:  # a review never stops a print
             log_exception(f"revisar {job['file']}", e)
             checks = []
@@ -1029,6 +1112,21 @@ class Jobs:
         self._drop_gcode(job)
 
 
+PHOTO_EVERY = 300     # s between camera photos while printing
+PHOTO_FRESH = 1200    # s a photo is shown for
+PHOTO_TIMEOUT = 45    # s to wait for the camera to send a frame
+
+
+def find_edge() -> str:
+    """Microsoft Edge, which takes the camera photos (comes with Windows)."""
+    for base in (os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("ProgramFiles", r"C:\Program Files"),
+                 os.environ.get("LOCALAPPDATA", "")):
+        path = os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe")
+        if base and os.path.isfile(path):
+            return path
+    return shutil.which("msedge") or ""
+
+
 def check_printer_free(status: dict):
     if not status["online"]:
         raise ac.CloudError(f"La impresora «{status['name']}» no está conectada")
@@ -1108,7 +1206,7 @@ def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False):
         params["actions"] = "; ".join(actions)
     url = f"https://ntfy.sh/{urllib.parse.quote(cfg['ntfy_topic'])}"
     if picture and os.path.isfile(picture):
-        params.update({"message": text, "filename": "kobra4.png"})
+        params.update({"message": text, "filename": "kobra4.jpg" if picture.lower().endswith(".jpg") else "kobra4.png"})
         with open(picture, "rb") as f:
             data = f.read()
         method = "PUT"
@@ -1356,6 +1454,8 @@ async function loadPrinter(){try{const r=await fetch('/api/printer');const p=awa
  const j=p.job;$('pjob').innerHTML=j?`<div class=st style="margin-top:8px"><b>${esc(j.name)}</b> — ${esc(j.state)}</div>`+
   (j.progress>=0?`<div class=bar><i style="width:${j.progress}%"></i></div>`:'')+
   `<div class=st>${j.progress>=0?j.progress+' %':''}${j.remain_minutes>=0?' · quedan '+hm(j.remain_minutes):''}${j.layer>=0?' · capa '+j.layer+'/'+j.total_layers:''}</div>`+
+  (p.photo?`<img src="/api/camera/photo.jpg?t=${p.photo}" alt="Foto de la cámara" onclick="location.href='/camera'" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block">`+
+   `<div class=st>📷 Foto de la cámara de las ${new Date(p.photo*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})} (cada 5 min; tócala para verla en directo)</div>`:'')+
   `<div class=btns>${j.paused?'<button class=ok onclick="ctl(\'resume\')">Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">Pausar</button>'}<button class=bad onclick="ctl(\'stop\')">Detener</button></div>`:'';
  drawSlots();drawAce(p.ace||[])}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
@@ -1381,13 +1481,23 @@ async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'
   else{h['X-Url']=encodeURIComponent(url);r=await fetch('/api/upload',{method:'POST',headers:h})}
   const t=await jget(r);
   if(r.status==409&&t.choose){zipToken=t.pending;lastAction=action;window._zipNames=t.choose;
-   $('msg').innerHTML='<b>El ZIP tiene varios modelos. Elige cuál:</b>'+t.choose.map((n,i)=>`<button class=sec style="display:block;width:100%;margin-top:6px;text-align:left" onclick="pickZip(${i})">📦 ${esc(n)}</button>`).join('');
+   zipList(t.choose);
    if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}$('file').value='';$('url').value='';
    document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);return}
-  $('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔</span>':'<span class=err>'+esc(t.error)+'</span>';
+  $('msg').innerHTML=r.ok?'<span class=okc>Recibido ✔'+(t.count>1?` · ${t.count} modelos, cada uno en su cama. Cuando estén laminados, elige abajo cuál imprimir`:'')+'</span>':'<span class=err>'+esc(t.error)+'</span>';
   if(r.ok){$('file').value='';$('url').value='';K4View.hide();if(pending){pending='';$('shared').style.display='none';history.replaceState(null,'','/')}}}catch(e){$('msg').innerHTML='<span class=err>'+esc(e)+'</span>'}
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=false);loadJobs()}
 function pickZip(i){send(lastAction,window._zipNames[i])}
+// A ZIP with several models: all of them, ticked, each one can be looked at; the ticked ones are sliced one bed each
+function zipList(names){window._zipNames=names;
+ $('msg').innerHTML=`<b>El ZIP tiene ${names.length} modelos.</b> <span class=st>Cada uno se lamina en su propia cama. Toca 👁 para verlo; quita los que no quieras.</span>`+
+  names.map((n,i)=>`<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><label class=chk style="flex:1;margin:0;min-width:0;overflow-wrap:anywhere"><input type=checkbox class=zpick data-i=${i} checked onchange="zipCount()"> 📦 ${esc(n.split('/').pop())}</label><button class=sec style="width:auto;flex:none" onclick="zipLook(${i})">👁</button></div>`).join('')+
+  `<div class=btns style="margin-top:8px"><button id=zgo onclick="zipGo()"></button></div>`;zipCount();zipLook(0)}
+function zipPicked(){return [...document.querySelectorAll('.zpick')].filter(c=>c.checked).map(c=>window._zipNames[+c.dataset.i])}
+function zipCount(){const n=zipPicked().length;$('zgo').textContent=n>1?`⚙️ Laminar los ${n} marcados`:n?'⚙️ Laminar el marcado':'Marca algún modelo';$('zgo').disabled=!n}
+function zipLook(i){const n=window._zipNames[i];K4View.showUrl('/api/pending/'+encodeURIComponent(zipToken)+'?m='+encodeURIComponent(n),n.split('/').pop(),$('scale').value,slotColour())}
+function zipGo(){const sel=zipPicked();if(!sel.length)return;if(lastAction=='print'&&sel.length>1)lastAction='preview';
+ if(lastAction=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;send(lastAction,JSON.stringify(sel))}
 $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
 const chosen={};
 function colorPicker(x){const sel=chosen[x.id]||(chosen[x.id]={});const loaded=slotsData.filter(s=>s.loaded);
@@ -1535,7 +1645,7 @@ function drawCloud(){$('cloudlist').innerHTML=cloudFiles.length?cloudFiles.map(f
  `<div class=form>${f.printable?`<button class=ok onclick="cloudPrint(${f.id})">🖨️ Imprimir</button>`:/\.(stl|3mf|obj|step|stp|zip)$/i.test(f.name)?`<button onclick="cloudSlice(${f.id})">⚙️ Laminar y ver</button>`:''}<button class=bad onclick="cloudDel(${f.id})">🗑️</button></div></div></div>`).join(''):'No hay archivos en tu nube'}
 async function cloudSlice(id){const r=await fetch('/api/cloud/slice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,options:Object.assign({recipe:$('recipe').value},curOpts())})});
  const t=await jget(r);if(r.status==409&&t.choose){zipToken=t.pending;lastAction='preview';window._zipNames=t.choose;
-  $('msg').innerHTML='<b>El ZIP tiene varios modelos. Elige cuál:</b>'+t.choose.map((n,i)=>`<button class=sec style="display:block;width:100%;margin-top:6px;text-align:left" onclick="pickZip(${i})">📦 ${esc(n)}</button>`).join('');$('msg').scrollIntoView();return}
+  zipList(t.choose);$('msg').scrollIntoView();return}
  if(!r.ok){alert(t.error);return}loadJobs();$('jobs').scrollIntoView()}
 async function cloudPrint(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
  const r=await fetch('/api/cloud/print',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,slot,level:$('level').checked,timelapse:$('timelapse').checked})});
@@ -1577,11 +1687,17 @@ function show(t){box.textContent=t||'';box.style.display=t?'flex':'none'}
 function sdk(i){return new Promise((ok,ko)=>{if(window.AgoraRTC)return ok(window.AgoraRTC);if(i>=SDK.length)return ko();
  const s=document.createElement('script');s.src=SDK[i];s.onload=()=>ok(window.AgoraRTC);s.onerror=()=>sdk(i+1).then(ok,ko);document.head.appendChild(s)})}
 function b64(v){const b=atob(v),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
-async function play(u){const t=await client.subscribe(u,'video');t.play(document.getElementById('video'),{fit:'contain'});show('')}
+async function play(u){const t=await client.subscribe(u,'video');t.play(document.getElementById('video'),{fit:'contain'});show('');if(SNAP)grab()}
+// ?snap=…: the PC's hidden Edge taking a photo. Once the video moves, one frame goes back to the PC
+const SNAP=new URLSearchParams(location.search).get('snap');
+function grab(){const v=document.querySelector('#video video');
+ if(!v||v.readyState<2||!v.videoWidth)return setTimeout(grab,500);
+ setTimeout(()=>{const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+  c.getContext('2d').drawImage(v,0,0);fetch('/api/camera/frame?snap='+encodeURIComponent(SNAP),{method:'POST',body:c.toDataURL('image/jpeg',0.85)})},1500)}
 async function start(){
  if(!isSecureContext){show('En el navegador, la cámara solo funciona por HTTPS: ábrela con la app Kobra 4, o desde la dirección https://…ts.net de Tailscale (o en el propio PC).');return}
  let A;try{A=await sdk(0)}catch(e){show('No se pudo cargar el reproductor de vídeo. Comprueba la conexión a internet.');return}
- let s;try{const r=await fetch('/api/camera',{method:'POST'});const t=await r.text();try{s=JSON.parse(t)}catch(x){throw new Error('sin respuesta del PC')}if(!r.ok)throw new Error(s.error)}catch(e){show('No se pudo abrir la cámara: '+(e.message||e));return}
+ let s;try{const r=await fetch('/api/camera'+(SNAP?'?snap='+encodeURIComponent(SNAP):''),{method:'POST'});const t=await r.text();try{s=JSON.parse(t)}catch(x){throw new Error('sin respuesta del PC')}if(!r.ok)throw new Error(s.error)}catch(e){show('No se pudo abrir la cámara: '+(e.message||e));return}
  A.setLogLevel(3);client=A.createClient({mode:'live',codec:'h264',role:'host'});
  client.on('user-published',(u,m)=>{if(m==='video')play(u)});const end=()=>show('La emisión ha terminado. Vuelve a abrir la cámara.');
  client.on('user-unpublished',end);client.on('user-left',end);client.on('token-privilege-did-expire',end);
@@ -1643,6 +1759,12 @@ def make_handler(cfg: dict, jobs: Jobs):
             pass
 
         def _has_auth(self) -> bool:
+            parts = urllib.parse.urlsplit(self.path)
+            snap = (urllib.parse.parse_qs(parts.query).get("snap") or [""])[0]
+            if snap and parts.path in ("/camera", "/api/camera", "/api/camera/frame") and \
+                    jobs.snap_ok(snap, self.client_address[0]):  # the hidden Edge taking a photo
+                self.path, self.snap = parts.path, True
+                return True
             if not password:
                 return True
             for item in self.headers.get("Cookie", "").split(";"):
@@ -1719,10 +1841,14 @@ def make_handler(cfg: dict, jobs: Jobs):
                     with open(path, "rb") as f:
                         return self._send(200, f.read(), "image/png")
                 if self.path.startswith("/api/pending/"):
+                    parts = urllib.parse.urlsplit(self.path)
                     with lock:
-                        path = shared.get(urllib.parse.unquote(self.path.split("/")[3]), "")
+                        path = shared.get(urllib.parse.unquote(parts.path.split("/")[3]), "")
                     if not path or not os.path.isfile(path):
                         return self._json(404, {"error": "El archivo compartido ya no está"})
+                    member = (urllib.parse.parse_qs(parts.query).get("m") or [""])[0]
+                    if member:  # one model of a ZIP, to look at it before choosing
+                        return self._send(200, slicing.read_from_zip(path, member), "application/octet-stream")
                     with open(path, "rb") as f:
                         return self._send(200, f.read(), "application/octet-stream")
                 if self.path.startswith("/api/events?"):
@@ -1757,7 +1883,14 @@ def make_handler(cfg: dict, jobs: Jobs):
                 elif self.path == "/api/catalog":
                     self._json(200, slicing.kobra4_catalog(cfg["profiles_dir"]))
                 elif self.path == "/api/printer":
-                    self._json(200, jobs.printer_status())
+                    self._json(200, dict(jobs.printer_status(), photo=jobs.photo()))
+                elif self.path.startswith("/api/camera/photo.jpg"):
+                    if not jobs.photo(max_age=7 * 86400):
+                        return self._json(404, {"error": "Aún no hay foto de la cámara"})
+                    with open(jobs.photo_path(), "rb") as f:
+                        return self._send(200, f.read(), "image/jpeg")
+                elif self.path == "/api/cloud/token":  # the app keeps it to print from the cloud with the PC off
+                    self._json(200, {"token": cfg.get("anycubic_token", ""), "printer": cfg.get("printer", "")})
                 elif self.path == "/api/schema":
                     self._json(200, slicing.settings_schema())
                 elif self.path.startswith("/api/settings?"):
@@ -1852,6 +1985,10 @@ def make_handler(cfg: dict, jobs: Jobs):
                     return self._json(200, jobs.cloud_print(int(body["id"]), body))
                 if self.path == "/api/camera":
                     return self._json(200, jobs.camera())
+                if self.path == "/api/camera/frame":
+                    if not getattr(self, "snap", False):
+                        return self._json(403, {"error": "Solo para la foto automática"})
+                    return self._json(200, jobs.save_frame(self._read_body(8 * 1024 * 1024)))
                 if self.path == "/api/review":
                     body = json.loads(self._read_body(10000) or b"{}")
                     return self._json(200, jobs.set_review_settings(body))
@@ -1922,8 +2059,18 @@ def make_handler(cfg: dict, jobs: Jobs):
                                 raise ValueError("La subida se cortó")
                             f.write(chunk)
                             remaining -= len(chunk)
+                pick = urllib.parse.unquote(self.headers.get("X-Pick", ""))
+                if pick.startswith("[") and name.lower().endswith(".zip"):  # several models of the ZIP, one bed each
+                    inside = slicing.models_in_zip(name)
+                    picked = [m for m in json.loads(pick) if m in inside]
+                    if not picked:
+                        raise ValueError("Marca al menos un modelo del ZIP")
+                    if action == "print" and len(picked) > 1:
+                        action = "preview"  # one printer: look at the beds, then print one
+                    added = [jobs.add(slicing.extract_from_zip(name, m), dict(options), action, "web") for m in picked]
+                    return self._json(200, dict(escape_job(added[0]), count=len(added)))
                 try:
-                    name = model_from(name, urllib.parse.unquote(self.headers.get("X-Pick", "")))
+                    name = model_from(name, pick)
                 except NeedChoice as choice:
                     token = secrets.token_urlsafe(12)
                     with lock:

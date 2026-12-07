@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 25 · creado por **chema6785**.*
+*Versión 26 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -89,7 +89,9 @@ nube. Para guardar un modelo en Mi nube y reimprimirlo cuando quieras, usa "Solo
   *Lado* y *Arriba*. Debajo salen las **medidas** con la escala elegida y un aviso si no cabe en la cama (260 × 260 ×
   260 mm) o si es tan pequeño que el archivo parece estar en otra unidad. El color es el de la ranura elegida. Los STEP
   y los enlaces no se pueden ver antes de laminar. También vale un **ZIP** (como los
-  de Thingiverse): si tiene un solo modelo se usa ese, y si tiene varios la página te deja elegir cuál.
+  de Thingiverse): si tiene un solo modelo se usa ese, y si tiene varios salen **todos, marcados**, con un botón 👁
+  para ver cada uno en 3D antes de laminar. Quita los que no quieras y pulsa **"Laminar los marcados"**: cada uno se
+  lamina en su propia cama y luego eliges cuál imprimir.
 - **Boquilla, calidad y filamento**, con los perfiles de la Kobra 4 del fork. "Según la ranura elegida" pone el perfil
   del material de esa ranura (PLA, PETG, Silk…).
 - **Más opciones:** soportes (árbol o normales), borde, **placa de la cama** (PEI texturizada por defecto; el ABS, por
@@ -117,6 +119,9 @@ Y luego:
   perfil). Usa la **velocidad real**: simula la impresora (Klipper) con la aceleración de cada tipo de línea, la
   velocidad en las esquinas y la parte mínima de cada tramo a velocidad constante, así que en tramos cortos y curvas
   la velocidad sale más baja que la `F` del G-code (el tiempo que calcula se parece al de Orca en un 3 %).
+  - **Soportes:** si se ha laminado sin soportes, mira la pieza tal como está orientada y mide lo que cuelga en el aire
+    (caras hacia abajo más planas que la "pendiente máxima" del perfil, 30° de fábrica, que no apoyan en la cama). Si
+    es mucho, avisa de que **parece necesitar soportes** y ofrece **"Añadir soportes en árbol"**. Los STEP no se miran.
   - **Caudal:** el pico real de mm³/s frente a la velocidad volumétrica máxima del filamento (si la supera,
     subextrusión), con un gráfico del caudal (pico y media) según la altura y las alturas en las que va al límite.
   - **Perímetro externo:** cuánto se imprime de verdad dentro de tus **bandas de rayas (VFA)** (de fábrica, 45–65 y
@@ -178,10 +183,15 @@ un objeto a mitad de impresión).
 
 La página recuerda tus últimas elecciones.
 
+**📷 Foto de la cámara (desde la v26):** mientras imprime, el PC saca una foto de la cámara cada 5 minutos con un
+Microsoft Edge oculto (viene con Windows; tarda unos 10 s) y la página la enseña bajo el progreso. Al terminar saca otra:
+el aviso de "terminada" lleva la **foto de la pieza de verdad** en vez de la imagen del modelo. Si no hay Edge o la
+cámara no contesta, todo sigue igual, sin foto.
+
 ## La app de Android (opcional)
 
-Es una segunda forma de usarlo, además del navegador: la misma página dentro de una app, con cuatro cosas más.
-El PC con Kobra 4 Server sigue haciendo falta, igual que con el navegador.
+Es una segunda forma de usarlo, además del navegador: la misma página dentro de una app, con cinco cosas más.
+Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el navegador.
 
 - **Encuentra el PC sola** en el wifi de casa, sin escanear el QR.
 - **"Compartir" desde cualquier app** (Drive, Descargas, el navegador…), también en casa sin Tailscale: el archivo va
@@ -189,7 +199,14 @@ El PC con Kobra 4 Server sigue haciendo falta, igual que con el navegador.
 - **Avisos propios** (laminado, imprimiendo, terminada, errores), con la imagen del modelo y el botón **📷 Ver
   cámara**, sin instalar ntfy.
 - **El progreso siempre a la vista:** una notificación fija con el porcentaje, el tiempo que queda y la capa, y un
-  **widget** para la pantalla de inicio con lo mismo.
+  **widget** para la pantalla de inicio con lo mismo. Mientras imprime, el widget lleva además una **foto de la
+  cámara** (la saca el PC cada 5 minutos); tocarla abre la cámara en directo.
+- **Sin el PC (desde la v26):** cada vez que conecta con el PC, la app guarda el token de Anycubic y la página de la
+  cámara. Si luego no encuentra el PC, abre **"Kobra 4 · sin PC"**, que habla directamente con Anycubic Cloud: la
+  impresora (estado, temperaturas, progreso con pausa, reanudar y detener), las ranuras del ACE, la **cámara** y tus
+  **G-code de la nube de Anycubic** para imprimirlos (ranura automática o la que elijas, nivelar antes y la
+  confirmación de cama libre). La notificación fija y el widget también siguen funcionando, y avisa cuando termina la
+  impresión. Lo que solo está en "Mis impresiones" del PC no aparece, y para laminar algo nuevo hace falta el PC.
 
 La página no se amplía con los dedos ni con la letra grande del sistema: se ve siempre ajustada al ancho del móvil,
 entre la barra de arriba y los botones de abajo de Android.
@@ -355,6 +372,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `k4server.py`: los trabajos, la página del móvil y la carpeta vigilada (la versión está en `VERSION`).
 - `gcode_check.py`: la revisión del G-code antes de imprimir (caudal, perímetro externo, vuelco y costura) con los
   ajustes que lo arreglan y tus bandas de VFA.
+- `overhangs.py`: lee la malla del modelo (STL, OBJ, 3MF) y mide los voladizos sin apoyo, para el aviso de soportes.
 - `motion.py`: simula la velocidad real de cada movimiento como Klipper (esquinas, aceleración, frenado a tiempo).
   Sigue el planteamiento de [pyGCodeDecode](https://github.com/FAST-LB/pyGCodeDecode), reescrito sin librerías.
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.

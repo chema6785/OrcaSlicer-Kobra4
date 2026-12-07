@@ -132,7 +132,7 @@ async function load(getBuf,fname,sc,col){const my=++token;name=fname;scale=(+sc|
   if(!r.tris){info(r.note||'');if(!r.note)hide();return}
   if(!r.tris.length)throw new Error('no tiene triángulos');
   cv.style.display='block';upload(r.tris);frame();
-  describe(r.from?` · se ve «${escH(r.from)}»${r.count>1?` (el ZIP tiene ${r.count} modelos; al enviarlo eliges cuál)`:''}`:'');draw()}
+  describe(r.from?` · se ve «${escH(r.from)}»${r.count>1?` (el ZIP tiene ${r.count} modelos; al enviarlo los ves todos y eliges cuáles)`:''}`:'');draw()}
  catch(e){if(my===token){cv.style.display='none';info('<span class=err>No se pudo ver el modelo: '+escH(e.message||e)+'</span>')}}}
 function hide(){token++;const b=$('v3d');if(b)b.style.display='none';if(model&&gl){gl.deleteBuffer(model.p);gl.deleteBuffer(model.n)}model=null}
 return {showFile:(f,sc,col)=>load(()=>f.arrayBuffer(),f.name,sc,col),

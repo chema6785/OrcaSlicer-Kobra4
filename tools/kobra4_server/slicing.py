@@ -132,12 +132,27 @@ def models_in_zip(path: str) -> list:
         raise SliceError("El ZIP está dañado o no es un ZIP")
 
 
+def read_from_zip(path: str, member: str) -> bytes:
+    """The bytes of one model in the ZIP (to look at it on the phone before choosing)."""
+    import zipfile
+    if member not in models_in_zip(path):
+        raise SliceError("Ese archivo no está en el ZIP")
+    with zipfile.ZipFile(path) as z:
+        return z.read(member)
+
+
 def extract_from_zip(path: str, member: str) -> str:
-    """Extracts one model next to the ZIP and returns its path."""
+    """Extracts one model next to the ZIP and returns its path (two models with the same name in different folders
+    of the ZIP get different files)."""
     import zipfile
     if member not in models_in_zip(path):
         raise SliceError("Ese archivo no está en el ZIP")
     target = os.path.join(os.path.dirname(path), os.path.basename(member))
+    stem, ext = os.path.splitext(target)
+    n = 2
+    while os.path.exists(target):
+        target = f"{stem} ({n}){ext}"
+        n += 1
     with zipfile.ZipFile(path) as z, z.open(member) as src, open(target, "wb") as dst:
         shutil.copyfileobj(src, dst)
     return target

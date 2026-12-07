@@ -78,7 +78,17 @@ public class KobraService extends Service {
         while (running) {
             long wait = 60_000;
             String base = Server.reachable(this);
-            if (base == null) {
+            if (base == null && Cloud.ready(this)) {  // PC off: the printer straight from Anycubic Cloud
+                try {
+                    if (photoTime != 0) {  // photos come from the PC: none while it is off
+                        Kobra4Widget.photoFile(this).delete();
+                        photoTime = 0;
+                    }
+                    wait = status(Cloud.status(this), true) ? 30_000 : 90_000;
+                } catch (Exception e) {
+                    show("Kobra 4", "Sin PC y sin nube: " + e.getMessage(), -1);
+                }
+            } else if (base == null) {
                 show("Kobra 4", "El PC no contesta (¿está abierto Kobra 4 Server?)", -1);
             } else {
                 try {
@@ -87,7 +97,10 @@ public class KobraService extends Service {
                     for (int i = 0; list != null && i < list.length(); i++) event(base, list.getJSONObject(i));
                     lastEvent = ev.optLong("last", lastEvent < 0 ? 0 : lastEvent);
                     Server.prefs(this).edit().putLong("last_event", lastEvent).apply();
-                    wait = status(base) ? 15_000 : 45_000;
+                    cloudJob = "";
+                    JSONObject printer = Server.getJson(this, base, "/api/printer");
+                    photo(base, printer.optLong("photo", 0));
+                    wait = status(printer, false) ? 15_000 : 45_000;
                 } catch (Exception e) {
                     Server.forget();
                     show("Kobra 4", "Sin conexión con el PC: " + e.getMessage(), -1);
@@ -101,11 +114,41 @@ public class KobraService extends Service {
         }
     }
 
+    private long photoTime = -1;
+
+    /** Keeps the PC's latest camera photo small for the widget (or removes it when there is none). */
+    private void photo(String base, long when) {
+        if (when == photoTime) return;
+        java.io.File file = Kobra4Widget.photoFile(this);
+        try {
+            if (when > 0) {
+                byte[] jpeg = Server.get(this, base, "/api/camera/photo.jpg?t=" + when);
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inSampleSize = 4;  // 1280×720 → 320×180: enough for the widget, small for its RemoteViews
+                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+                if (bmp == null) return;
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out);
+                }
+            } else {
+                file.delete();
+            }
+            photoTime = when;
+        } catch (Exception ignored) {  // no photo this time: the widget shows the last one or none
+        }
+    }
+
+    private String cloudJob = "";  // the job seen from the cloud (PC off), to tell when it ends
+
     /** The printer's state in the ongoing notification and the widget. True while it prints. */
-    private boolean status(String base) throws Exception {
-        JSONObject p = Server.getJson(this, base, "/api/printer");
+    private boolean status(JSONObject p, boolean fromCloud) {
         String name = p.optString("name", "Kobra 4");
         JSONObject job = p.optJSONObject("job");
+        if (fromCloud) {  // with the PC on, it sends the "finished" notice itself
+            String now = job == null ? "" : job.optString("name", "");
+            if (job == null && !cloudJob.isEmpty()) finished(cloudJob);
+            cloudJob = now;
+        }
         if (job != null) {
             int progress = job.optInt("progress", -1);
             StringBuilder text = new StringBuilder();
@@ -121,8 +164,19 @@ public class KobraService extends Service {
         }
         String state = !p.optBoolean("online") ? "desconectada" : p.optBoolean("busy") ? "ocupada" : "libre";
         String temps = p.optInt("nozzle", -1) >= 0 ? " · " + p.optInt("nozzle") + "° / " + p.optInt("bed") + "°" : "";
-        show(name, "Impresora " + state + temps, -1);
+        show(name, "Impresora " + state + temps + (fromCloud ? " · sin PC" : ""), -1);
         return false;
+    }
+
+    private void finished(String job) {
+        Notification n = new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("🏁 " + job)
+                .setContentText("Ha terminado (o se ha detenido). Avisado desde la nube, con el PC apagado.")
+                .setAutoCancel(true)
+                .setContentIntent(openPage("/", 3))
+                .build();
+        getSystemService(NotificationManager.class).notify((int) (System.currentTimeMillis() & 0xffffff) + 200000, n);
     }
 
     private void show(String title, String text, int progress) {

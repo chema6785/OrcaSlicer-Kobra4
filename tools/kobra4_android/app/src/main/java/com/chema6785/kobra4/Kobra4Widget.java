@@ -28,6 +28,10 @@ public class Kobra4Widget extends AppWidgetProvider {
         if (ids.length > 0) render(context, manager, ids, title, text, progress);
     }
 
+    static java.io.File photoFile(Context context) {
+        return new java.io.File(context.getFilesDir(), "widget_photo.jpg");
+    }
+
     private static void render(Context context, AppWidgetManager manager, int[] ids, String title, String text,
                                int progress) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget);
@@ -38,6 +42,18 @@ public class Kobra4Widget extends AppWidgetProvider {
         Intent open = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         views.setOnClickPendingIntent(R.id.widget_root, PendingIntent.getActivity(context, 7, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        // The camera photo the PC takes every 5 min while printing (KobraService keeps it); tapping it opens the live camera
+        java.io.File photo = photoFile(context);
+        android.graphics.Bitmap bmp = progress >= 0 && photo.isFile()
+                ? android.graphics.BitmapFactory.decodeFile(photo.getPath()) : null;
+        views.setViewVisibility(R.id.widget_photo, bmp != null ? View.VISIBLE : View.GONE);
+        if (bmp != null) {
+            views.setImageViewBitmap(R.id.widget_photo, bmp);
+            Intent camera = new Intent(context, MainActivity.class).putExtra(MainActivity.EXTRA_PATH, "/camera")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            views.setOnClickPendingIntent(R.id.widget_photo, PendingIntent.getActivity(context, 8, camera,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        }
         manager.updateAppWidget(ids, views);
     }
 }

@@ -24,6 +24,11 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   perímetro externo en las bandas VFA 45–65 / 90–110 mm/s, vuelco por altura/primera capa, costura) y los ajustes que
   lo arreglan (botón "Arreglar y relaminar", acción `fix`). Escrito desde cero: LayerSpy no es MIT de verdad (su
   `LICENSE.txt` prohíbe traducirlo u obras derivadas), no copiar su código.
+- `overhangs.py` — lee la malla (STL/OBJ/3MF, con las transformaciones del 3MF como `viewer.py`) y mide los voladizos
+  sin apoyo: aviso "Parece necesitar soportes" en la revisión cuando se laminó sin soportes (arreglo: árbol auto).
+- `../kobra4_android/.../Cloud.java` + `assets/sinpc.html` — modo "sin PC" de la app: Anycubic Cloud directo con el
+  token que copia de `/api/cloud/token` (estado, ACE, cámara con la copia de `/camera`, imprimir G-code de la nube,
+  widget y aviso de terminada). Es un puerto parcial de `anycubic_cloud.py`: si cambias uno, mira el otro.
 - `motion.py` — simula la velocidad real (Klipper: `SQUARE_CORNER_VELOCITY`, aceleración por tipo de línea,
   `MINIMUM_CRUISE_RATIO`) para la revisión. Basado en pyGCodeDecode (MIT, FAST-LB at KIT): su aviso va en la
   cabecera y en el README. Bandas VFA del usuario en `revision.json` (`/api/review`). Su tiempo cuadra con Orca (~3 %).
@@ -69,7 +74,10 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   **temporal** que se borra al terminar (`gcode_id` ya no existe). Por eso existe "Mis impresiones" (`library.py`).
 - En cada trabajo del historial, `material` son los mm de filamento gastados de verdad (también canceladas y USB) y
   `slice_result` los gramos previstos por ranura: el gasto sale de ahí (`library.project_usage`).
-- La cámara es WebRTC de Agora: el PC no puede sacar una foto fija, solo un navegador con el vídeo abierto. Los avisos
+- La cámara es WebRTC de Agora: solo un navegador con el vídeo abierto ve un fotograma. Las fotos (`Jobs.camera_snapshot`)
+  las saca un Edge oculto que abre `http://127.0.0.1:<puerto>/camera?snap=<token de un uso>` (127.0.0.1 es contexto
+  seguro); la página manda el fotograma a `/api/camera/frame` y se sirve en `/api/camera/photo.jpg`. Cada 5 min
+  imprimiendo y al terminar (aviso con la foto real); `/api/printer` lleva `photo` (hora) para la página y el widget. Los avisos
   llevan la imagen del modelo y un botón para abrir la cámara (necesita HTTPS: Tailscale).
 
 ## Cómo trabajar

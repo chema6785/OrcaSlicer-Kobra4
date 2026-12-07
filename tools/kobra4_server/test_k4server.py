@@ -215,6 +215,17 @@ class AllSettings(unittest.TestCase):
                 k4server.model_from(two)
             self.assertEqual(ctx.exception.names, ["a.stl", "b.3mf"])
             self.assertEqual(os.path.basename(k4server.model_from(two, "b.3mf")), "b.3mf")
+            import slicing
+            self.assertEqual(slicing.read_from_zip(two, "a.stl"), b"solid a")
+            with self.assertRaises(slicing.SliceError):
+                slicing.read_from_zip(two, "readme.txt")
+            three = os.path.join(d, "three.zip")  # same name in two folders: two different files
+            with zipfile.ZipFile(three, "w") as z:
+                z.writestr("x/p.stl", "solid 1")
+                z.writestr("y/p.stl", "solid 2")
+            a, b = slicing.extract_from_zip(three, "x/p.stl"), slicing.extract_from_zip(three, "y/p.stl")
+            self.assertNotEqual(a, b)
+            self.assertEqual(open(b).read(), "solid 2")
 
 
 class Preview(unittest.TestCase):
@@ -875,6 +886,90 @@ class RepoProfiles(unittest.TestCase):
                 self.assertEqual(jobs.profile_reference({"printer": "missing"}), {})
             finally:
                 jobs.close()
+
+
+def box(x0, y0, z0, x1, y1, z1) -> list:
+    """The 12 triangles of a box, outward facing (counter-clockwise seen from outside)."""
+    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    faces = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7),
+             (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+    return [v[a] + v[b] + v[c] for a, b, c in faces]
+
+
+def binary_stl(path, tris):
+    import struct
+    with open(path, "wb") as f:
+        f.write(b"\0" * 80 + struct.pack("<I", len(tris)))
+        for t in tris:
+            f.write(struct.pack("<12fH", 0, 0, 0, *t, 0))
+
+
+class CameraPhoto(unittest.TestCase):
+    def test_one_time_token_and_frame(self):
+        import base64
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe")}, d)
+            jobs = k4server.Jobs(cfg)
+            try:
+                self.assertFalse(jobs.snap_ok("x", "127.0.0.1"))  # no photo being taken
+                jobs._snap_token = "abc"
+                self.assertTrue(jobs.snap_ok("abc", "127.0.0.1"))
+                self.assertFalse(jobs.snap_ok("abc", "192.168.0.10"))  # only the PC's own Edge
+                self.assertFalse(jobs.snap_ok("abd", "127.0.0.1"))
+                with self.assertRaises(ValueError):
+                    jobs.save_frame(b"data:image/png;base64," + base64.b64encode(b"\x89PNG"))
+                self.assertEqual(jobs.photo(), 0)
+                jobs.save_frame(b"data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0 foto"))
+                self.assertGreater(jobs.photo(), 0)
+                self.assertEqual(open(jobs.photo_path(), "rb").read()[:2], b"\xff\xd8")
+            finally:
+                jobs.close()
+
+
+class Overhangs(unittest.TestCase):
+    def test_needs_supports(self):
+        import overhangs
+        with tempfile.TemporaryDirectory() as d:
+            cube, tee = os.path.join(d, "cubo.stl"), os.path.join(d, "t.stl")
+            binary_stl(cube, box(0, 0, 0, 20, 20, 20))
+            # a T: a 4 mm stem and a 40 × 40 mm top plate 20 mm up
+            binary_stl(tee, box(18, 18, 0, 22, 22, 20) + box(0, 0, 20, 40, 40, 24))
+            self.assertEqual(overhangs.check(cube, {"enable_support": "0"})[0]["level"], "ok")
+            found = overhangs.check(tee, {"enable_support": "0", "support_threshold_angle": "30"})[0]
+            self.assertEqual(found["level"], "warn")
+            self.assertEqual(found["fix"], {"enable_support": "1", "support_type": "tree(auto)"})
+            self.assertIn("a 20 mm de la cama", found["detail"])
+            self.assertEqual(overhangs.check(tee, {"enable_support": "1", "support_type": "tree(auto)"})[0]["level"], "ok")
+            self.assertEqual(overhangs.check(os.path.join(d, "x.step"), {}), [])
+            text = os.path.join(d, "t_texto.stl")  # the same T as a text STL
+            with open(text, "w") as f:
+                f.write("solid t\n" + "".join("facet normal 0 0 0\nouter loop\n" + "".join(
+                    f"vertex {t[i]} {t[i + 1]} {t[i + 2]}\n" for i in (0, 3, 6)) + "endloop\nendfacet\n"
+                    for t in box(18, 18, 0, 22, 22, 20) + box(0, 0, 20, 40, 40, 24)) + "endsolid t\n")
+            self.assertEqual(overhangs.check(text, {})[0]["level"], "warn")
+
+    def test_3mf_items_rest_on_the_bed_each(self):
+        import overhangs
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "dos.3mf")
+            # the same cube twice, one item lifted 30 mm by its transform: each object is dropped onto the bed
+            verts = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (0, 0, 10), (10, 0, 10), (10, 10, 10), (0, 10, 10)]
+            faces = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7),
+                     (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+            mesh = "<mesh><vertices>" + "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in verts) + \
+                   "</vertices><triangles>" + "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in faces) + \
+                   "</triangles></mesh>"
+            model = ('<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>'
+                     f'<object id="1" type="model">{mesh}</object></resources><build><item objectid="1"/>'
+                     '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 20 0 30"/></build></model>')
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("3D/3dmodel.model", model)
+            parts = overhangs.load(path)
+            self.assertEqual([len(p) for p in parts], [12, 12])
+            self.assertEqual(min(t[2] for t in parts[1]), 30)
+            self.assertEqual(overhangs.check(path, {})[0]["level"], "ok")
 
 
 if __name__ == "__main__":
