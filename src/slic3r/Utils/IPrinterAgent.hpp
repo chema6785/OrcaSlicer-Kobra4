@@ -485,6 +485,14 @@ public:
      * the caller; `callback` may run on any thread.
      */
     virtual void request_camera_session(std::function<void(std::string)> callback) { callback({}); }
+
+    /**
+     * Get the web interface URL of the printer with the given device id, for opening its own page.
+     *
+     * Returns a URL for the given printer, or an empty string when no web interface is available.
+     * The default returns an empty string.
+     */
+    virtual std::string get_printer_web_url(const std::string& dev_id) const { (void) dev_id; return {}; }
 };
 
 } // namespace Slic3r

@@ -2,6 +2,7 @@
 #include "GUI_App.hpp"
 #include "IPrinterAgent.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
+#include "Widgets/WebView.hpp"
 
 #include <nlohmann/json.hpp>
 #include <wx/app.h>
@@ -116,7 +117,9 @@ void WebMediaController::Play()
 void WebMediaController::Stop()
 {
     if (m_webview) {
-        m_webview->RunScript("if(typeof stopCameraRefresh==='function') stopCameraRefresh();");
+        // Fire-and-forget: nothing reads the result, and wx's synchronous RunScript() waits for it by running a nested
+        // event loop, which can wait forever.
+        WebView::RunScript(m_webview, "if(typeof stopCameraRefresh==='function') stopCameraRefresh();");
         m_webview->Stop();
         m_webview->SetPage("", "about:blank");
         m_webview->ClearHistory();
