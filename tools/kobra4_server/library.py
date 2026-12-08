@@ -122,6 +122,7 @@ class Library:
         self.folder, self.keep = folder, max(1, int(keep))
         self.prices_path = os.path.join(folder, "precios.json")
         self.lock = threading.Lock()
+        self.on_remove = None  # called with the info of each saved print removed (its cloud copy goes too)
 
     # ---- Saved prints ----
 
@@ -194,6 +195,7 @@ class Library:
             unpinned = [e for e in self.entries() if not e.get("pinned")]
             for old in unpinned[self.keep:]:
                 shutil.rmtree(old["_dir"], ignore_errors=True)
+                self._removed(old)
 
     def pin(self, entry_id: str, pinned: bool):
         info = self.get(entry_id)
@@ -205,6 +207,20 @@ class Library:
     def delete(self, entry_id: str):
         info = self.get(entry_id)
         shutil.rmtree(info["_dir"], ignore_errors=True)
+        self._removed(info)
+
+    def _removed(self, info: dict):
+        if self.on_remove:
+            try:
+                self.on_remove(info)
+            except Exception:
+                pass
+
+    def set_cloud(self, entry_id: str, cloud_id):
+        """The id of its copy in the user's Anycubic cloud (to print it from the app with the PC off)."""
+        info = self.get(entry_id)
+        info["cloud_id"] = int(cloud_id)
+        self._write(info)
 
     def mark_printed(self, entry_id: str):
         try:
@@ -221,7 +237,8 @@ class Library:
         out = []
         for e in self.entries():
             item = {k: e.get(k) for k in ("id", "name", "date", "label", "summary", "preview", "pinned", "printed",
-                                          "last_printed")}
+                                          "last_printed", "paint", "usage", "gcode")}
+            item["cloud"] = e.get("cloud_id") or 0
             item["grams"] = round(sum(u["grams"] for u in e.get("usage") or []), 1)
             c = cost(e.get("usage") or [], prices)
             item["cost"] = money(c) if c is not None else ""

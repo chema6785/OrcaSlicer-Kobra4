@@ -63,7 +63,18 @@ los modelos (STL, 3MF…) se laminan con **⚙️ Laminar y ver**, y cualquiera 
 opciones), así que **🔁 Imprimir otra vez** lo vuelve a poner en *Trabajos* listo para imprimir, sin volver a laminar:
 eliges la ranura de cada color si hace falta y pulsas *Imprimir* (o *A la nube*). Se guardan las 30 últimas; las que
 fijes con **📌 Fijar** no se borran nunca, y **🗑️** borra una. También ves cuántas veces la has impreso y lo que cuesta.
-Están en `%LOCALAPPDATA%\Kobra4Server\guardados`.
+Están en `%LOCALAPPDATA%\Kobra4Server\guardados`. Arriba hay un **🔎 buscador**. Si tienes cuenta de Anycubic, cada
+una se sube también a tu nube (☁️), para imprimirla desde la app con el PC apagado; al borrarla se borra de la nube.
+
+**🧾 Cola:** con **➕ Cola** vas apuntando impresiones guardadas. Cuando acaba una, el aviso dice cuál es la siguiente;
+retira la pieza y pulsa **Cama libre → imprimir la siguiente** (nunca empieza sola).
+
+**🧵 Gramos de cada bobina:** en *✏️ Editar ranuras*, toca una ranura y pon los gramos de la bobina al cargarla (1 kg
+= 1000). Cada impresión los va restando (también las mandadas desde Slicer Next o la pantalla: se asignan a la ranura
+con el mismo material y el color más parecido), se ven como "~X g" en cada ranura, y antes de imprimir te avisa si
+alguna ranura no tiene bastante.
+
+**🎞️ Así se imprimió:** las fotos de la cámara (cada 5 min) de las 5 últimas impresiones, pasando como un vídeo.
 
 **💶 Filamento y gasto:** pon el precio por kilo de cada material (PLA, PETG, ABS…) y verás lo que cuesta cada pieza
 al laminarla, en *Trabajos* y en *Mis impresiones*. Arriba sale lo que llevas gastado este mes, y debajo los meses
@@ -205,8 +216,11 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
   cámara. Si luego no encuentra el PC, abre **"Kobra 4 · sin PC"**, que habla directamente con Anycubic Cloud: la
   impresora (estado, temperaturas, progreso con pausa, reanudar y detener), las ranuras del ACE, la **cámara** y tus
   **G-code de la nube de Anycubic** para imprimirlos (ranura automática o la que elijas, nivelar antes y la
-  confirmación de cama libre). La notificación fija y el widget también siguen funcionando, y avisa cuando termina la
-  impresión. Lo que solo está en "Mis impresiones" del PC no aparece, y para laminar algo nuevo hace falta el PC.
+  confirmación de cama libre). También **⭐ Mis impresiones** (las que están en tu nube, con su imagen y buscador; la
+  app las copia del PC cada vez que lo encuentra), el **historial**, el **ACE** (secar y cambiar material y color de
+  una ranura) y los gramos que quedan en cada bobina. La notificación fija y el widget siguen funcionando, y avisa
+  cuando termina, se cancela o se pausa (¿filamento acabado?). Para laminar algo nuevo hace falta el PC.
+- El widget lleva **⏸️ Pausa / ▶️ Reanudar** y **⏹️ Detener** (este pide confirmación en la app).
 
 La página no se amplía con los dedos ni con la letra grande del sistema: se ve siempre ajustada al ancho del móvil,
 entre la barra de arriba y los botones de abajo de Android.

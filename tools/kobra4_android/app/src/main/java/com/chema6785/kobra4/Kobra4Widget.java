@@ -54,6 +54,16 @@ public class Kobra4Widget extends AppWidgetProvider {
             views.setOnClickPendingIntent(R.id.widget_photo, PendingIntent.getActivity(context, 8, camera,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         }
+        // ⏸️/▶️ and ⏹️ while printing (stopping asks first, in the app)
+        views.setViewVisibility(R.id.widget_buttons, progress >= 0 ? View.VISIBLE : View.GONE);
+        views.setTextViewText(R.id.widget_pause, Server.prefs(context).getBoolean("w_paused", false) ? "▶️ Reanudar" : "⏸️ Pausa");
+        views.setOnClickPendingIntent(R.id.widget_pause, PendingIntent.getBroadcast(context, 9,
+                new Intent(context, WidgetAction.class).setAction(WidgetAction.PAUSE),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        Intent stop = new Intent(context, MainActivity.class).putExtra(MainActivity.EXTRA_STOP, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        views.setOnClickPendingIntent(R.id.widget_stop, PendingIntent.getActivity(context, 10, stop,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         manager.updateAppWidget(ids, views);
     }
 }

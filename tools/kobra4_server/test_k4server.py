@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -970,6 +971,130 @@ class Overhangs(unittest.TestCase):
             self.assertEqual([len(p) for p in parts], [12, 12])
             self.assertEqual(min(t[2] for t in parts[1]), 30)
             self.assertEqual(overhangs.check(path, {})[0]["level"], "ok")
+
+
+class SpoolsTest(unittest.TestCase):
+    def project(self, pid, grams, name="pieza.gcode", status=2, types="PLA;PETG", colours=None):
+        return {"id": pid, "print_status": status, "end_time": int(time.time()) + 5, "gcode_name": name,
+                "slice_result": json.dumps({"filament used [g]": grams}),
+                "slice_param": json.dumps({"filament_type": types, "extruder_colour": colours or []})}
+
+    def test_set_account_and_shortage(self):
+        import spools
+        with tempfile.TemporaryDirectory() as d:
+            s = spools.Spools(os.path.join(d, "bobinas.json"))
+            self.assertEqual(s.set(1, 1000), {"1": 1000})
+            s.set(2, "250,5")
+            s.remember("pieza.gcode", [{"paint_index": 0, "ams_index": 1}, {"paint_index": 1, "ams_index": 0}])
+            # finished job: 30 g of filament 0 (→ slot 2) and 10 g of filament 1 (→ slot 1)
+            self.assertTrue(s.account([self.project(7, [30, 10])]))
+            left = s.remaining()
+            self.assertEqual(left["2"], 220)
+            self.assertEqual(left["1"], 990)
+            self.assertFalse(s.account([self.project(7, [30, 10])]))  # counted once
+            self.assertFalse(s.account([self.project(8, [30], status=1)]))  # still printing
+            # a print from elsewhere: same material, closest colour
+            slots = [{"slot": 1, "loaded": True, "type": "PLA", "color": "#FF0000"},
+                     {"slot": 2, "loaded": True, "type": "PLA", "color": "#0000FF"}]
+            s.account([self.project(9, [20], name="otra.gcode", types="PLA", colours=[[0, 0, 250]])], lambda: slots)
+            self.assertEqual(s.remaining()["2"], 200)
+            self.assertEqual(s.shortage([500, 1], [{"paint_index": 0, "ams_index": 1}]),
+                             ["la ranura 2 necesita ~500 g y le quedan ~200 g"])
+            self.assertEqual(s.shortage([5], [{"paint_index": 0, "ams_index": 0}]), [])
+            s.set(2, 0)
+            self.assertNotIn("2", s.remaining())
+            with self.assertRaises(ValueError):
+                s.set(1, "mucho")
+
+
+class V27Server(unittest.TestCase):
+    def make(self, d):
+        import k4server
+        cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe")},
+                                        os.path.join(d, "trabajo"))
+        return k4server, k4server.Jobs(cfg)
+
+    def saved(self, jobs, d, name="pieza.stl"):
+        g = os.path.join(d, "x.gcode")
+        with open(g, "w") as f:
+            f.write("G1 X1\n")
+        return jobs.library.add(name, g, "", {"printer": "p"}, "PLA", "1h", [{"type": "PLA", "grams": 5}], [])
+
+    def test_queue(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, jobs = self.make(d)
+            try:
+                a, b = self.saved(jobs, d, "a.stl"), self.saved(jobs, d, "b.stl")
+                jobs.queue_change("add", a)
+                jobs.queue_change("add", b)
+                jobs.queue_change("add", a)  # once only
+                self.assertEqual([x["name"] for x in jobs.queue_items()], ["a", "b"])
+                jobs.queue_change("up", b)
+                self.assertEqual([x["id"] for x in jobs.queue_items()], [b, a])
+                jobs.library.delete(b)  # gone from the library → gone from the queue
+                self.assertEqual([x["id"] for x in jobs.queue_items()], [a])
+                with self.assertRaises(ValueError):
+                    jobs.queue_change("add", "123.456")
+                self.assertEqual(jobs.queue_change("clear"), [])
+                with self.assertRaises(ValueError):
+                    jobs.queue_next()
+            finally:
+                jobs.close()
+
+    def test_saved_go_to_cloud_and_leave_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, jobs = self.make(d)
+            try:
+                uploaded, deleted = [], []
+
+                class Cloud:
+                    def upload_file(self, path, name, temporary=True):
+                        uploaded.append((name, temporary))
+                        return 4242
+
+                    def delete_files(self, ids):
+                        deleted.extend(ids)
+
+                jobs.cloud = Cloud()
+                a = self.saved(jobs, d)
+                jobs.sync_saved_to_cloud()
+                self.assertEqual(uploaded, [])  # no Anycubic account
+                jobs.cfg["anycubic_token"] = "t"
+                jobs.sync_saved_to_cloud()
+                jobs.sync_saved_to_cloud()  # already there
+                self.assertEqual(uploaded, [("x.gcode", False)])
+                self.assertEqual(jobs.library.listing()[0]["cloud"], 4242)
+                jobs.library.delete(a)
+                for _ in range(50):
+                    if deleted:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(deleted, [4242])
+            finally:
+                jobs.close()
+
+    def test_albums(self):
+        with tempfile.TemporaryDirectory() as d:
+            k4server, jobs = self.make(d)
+            try:
+                photo = os.path.join(d, "f.jpg")
+                with open(photo, "wb") as f:
+                    f.write(b"\xff\xd8 foto")
+                jobs._album_add(("j1", "Pieza uno"), photo)
+                time.sleep(1.1)
+                jobs._album_add(("j1", "Pieza uno"), photo)
+                albums = jobs.albums()
+                self.assertEqual(len(albums), 1)
+                self.assertEqual(albums[0]["name"], "Pieza uno")
+                self.assertEqual(len(albums[0]["photos"]), 2)
+                self.assertTrue(os.path.isfile(jobs.album_photo("j1", str(albums[0]["photos"][0]))))
+                with self.assertRaises(ValueError):
+                    jobs.album_photo("..", "1")
+                for i in range(k4server.ALBUMS + 1):
+                    jobs._album_add((f"k{i}", "x"), photo)
+                self.assertEqual(len(jobs.albums()), k4server.ALBUMS)
+            finally:
+                jobs.close()
 
 
 if __name__ == "__main__":

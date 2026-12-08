@@ -122,6 +122,24 @@ final class Server {
         }
     }
 
+    /** POST a JSON body to base+path with the password. */
+    static byte[] post(Context c, String base, String path, String json) throws IOException {
+        HttpURLConnection conn = open(base + path, password(c), "POST", 8000);
+        try {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            try (java.io.OutputStream out = conn.getOutputStream()) {
+                out.write(json.getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code == 401) throw new IOException("Contraseña incorrecta");
+            if (code >= 400) throw new IOException(errorOf(conn));
+            return read(conn.getInputStream());
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     static JSONObject getJson(Context c, String base, String path) throws IOException {
         try {
             return new JSONObject(new String(get(c, base, path), StandardCharsets.UTF_8));

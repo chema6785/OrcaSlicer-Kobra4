@@ -149,6 +149,13 @@ public class KobraService extends Service {
             if (job == null && !cloudJob.isEmpty()) finished(cloudJob);
             cloudJob = now;
         }
+        boolean paused = job != null && job.optBoolean("paused");
+        if (paused && !wasPaused) {
+            notice("⏸️ En pausa: " + job.optString("name", name),
+                    "La impresora se ha pausado. ¿Se ha acabado el filamento o se ha atascado? Mira la cámara o la impresora.");
+        }
+        wasPaused = paused;
+        Server.prefs(this).edit().putBoolean("w_paused", paused).apply();
         if (job != null) {
             int progress = job.optInt("progress", -1);
             StringBuilder text = new StringBuilder();
@@ -168,11 +175,30 @@ public class KobraService extends Service {
         return false;
     }
 
+    private boolean wasPaused = false;
+
+    /** The cloud job has gone: how it ended, from the printer's history (PC off). */
     private void finished(String job) {
+        String title = "🏁 " + job, text = "Ha terminado o se ha detenido (aviso desde la nube, con el PC apagado).";
+        try {
+            JSONArray h = Cloud.history(this);
+            JSONObject last = h.length() > 0 ? h.getJSONObject(0) : null;
+            if (last != null && !last.optBoolean("running")) {
+                title = (last.optBoolean("ok") ? "🎉 Terminada: " : "⏹️ Cancelada o fallida: ") + last.optString("name", job);
+                text = last.optBoolean("ok") ? "Ya puedes retirar la pieza (aviso desde la nube, con el PC apagado)."
+                        : "No ha llegado al final. Mira la impresora (aviso desde la nube, con el PC apagado).";
+            }
+        } catch (Exception ignored) {
+        }
+        notice(title, text);
+    }
+
+    private void notice(String title, String text) {
         Notification n = new Notification.Builder(this, CH_EVENTS)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("🏁 " + job)
-                .setContentText("Ha terminado (o se ha detenido). Avisado desde la nube, con el PC apagado.")
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
                 .setContentIntent(openPage("/", 3))
                 .build();

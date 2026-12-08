@@ -67,6 +67,84 @@ final class Cloud {
             tmp.renameTo(cameraPage(c));
         } catch (Exception ignored) {  // an older PC version: nothing to copy
         }
+        copySaved(c, base);
+        try {
+            String maps = prefs(c).getString("spool_maps", "[]");
+            if (new JSONArray(maps).length() > 0) {
+                Server.post(c, base, "/api/spools", new JSONObject().put("items", new JSONArray(maps)).toString());
+                prefs(c).edit().remove("spool_maps").apply();
+            }
+            JSONObject sp = Server.getJson(c, base, "/api/spools");
+            prefs(c).edit().putString("spools_left", sp.optJSONObject("left") == null ? "{}" : sp.getJSONObject("left").toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** "Mis impresiones" that are also in the Anycubic cloud, with a small picture, to print them with the PC off. */
+    private static void copySaved(Context c, String base) {
+        try {
+            JSONObject all = Server.getJson(c, base, "/api/saved");
+            JSONArray items = all.optJSONArray("items"), out = new JSONArray();
+            JSONObject old = savedCache(c), pics = new JSONObject();
+            JSONArray oldItems = old.optJSONArray("items");
+            for (int i = 0; oldItems != null && i < oldItems.length(); i++) {
+                JSONObject o = oldItems.optJSONObject(i);
+                if (o != null && o.has("img")) pics.put(o.optString("id"), o.optString("img"));
+            }
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject x = items.optJSONObject(i);
+                if (x == null || x.optLong("cloud", 0) == 0) continue;
+                JSONObject y = new JSONObject();
+                for (String k : new String[]{"id", "name", "gcode", "summary", "label", "grams", "cost", "cloud", "paint", "usage", "pinned"})
+                    if (x.has(k)) y.put(k, x.get(k));
+                String id = x.optString("id");
+                if (pics.has(id)) y.put("img", pics.getString(id));
+                else if (x.optBoolean("preview")) {
+                    String img = smallPicture(Server.get(c, base, "/api/saved/" + URLEncoder.encode(id, "UTF-8") + "/preview.png"));
+                    if (!img.isEmpty()) y.put("img", img);
+                }
+                out.put(y);
+            }
+            java.io.File tmp = new java.io.File(c.getFilesDir(), "saved.json.tmp");
+            try (java.io.FileOutputStream f = new java.io.FileOutputStream(tmp)) {
+                f.write(new JSONObject().put("items", out).put("t", System.currentTimeMillis() / 1000).toString()
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            tmp.renameTo(new java.io.File(c.getFilesDir(), "saved.json"));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String smallPicture(byte[] png) {
+        try {
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+            if (b == null) return "";
+            int w = 160, h = Math.max(1, b.getHeight() * w / Math.max(1, b.getWidth()));
+            android.graphics.Bitmap s = android.graphics.Bitmap.createScaledBitmap(b, w, h, true);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            s.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, out);
+            return "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** {"items": [...], "t"} as copied from the PC the last time, or empty. */
+    static JSONObject savedCache(Context c) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(new java.io.File(c.getFilesDir(), "saved.json"))) {
+            return new JSONObject(new String(Server.read(in), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    /** Grams left on each spool ({"slot": grams}), as the PC counted them the last time the app reached it. */
+    static JSONObject spoolsLeft(Context c) {
+        try {
+            return new JSONObject(prefs(c).getString("spools_left", "{}"));
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
     }
 
     static java.io.File cameraPage(Context c) {
@@ -245,6 +323,83 @@ final class Cloud {
         return out;
     }
 
+    private static JSONArray aceUnits(JSONObject info) throws JSONException {
+        Object boxes = info.opt("multi_color_box");
+        JSONArray units = boxes instanceof JSONArray ? (JSONArray) boxes : new JSONArray(), out = new JSONArray();
+        if (boxes instanceof JSONObject) units.put(boxes);
+        for (int i = 0; i < units.length(); i++) {
+            JSONObject box = units.optJSONObject(i);
+            if (box == null) continue;
+            JSONObject d = box.optJSONObject("drying_status");
+            out.put(new JSONObject().put("id", num(box.opt("id"), i)).put("index", i).put("temp", num(box.opt("temp"), -1))
+                    .put("humidity", num(box.opt("humidity"), -1)).put("drying", d != null && num(d.opt("status"), 0) == 1)
+                    .put("dry_temp", d == null ? 0 : num(d.opt("target_temp"), 0))
+                    .put("dry_remain", d == null ? 0 : num(d.opt("remain_time"), 0)));
+        }
+        return out;
+    }
+
+    /** Starts drying ACE unit `index` (0-based) at temp °C for minutes, or stops it with minutes 0 (as ace_drying_order). */
+    static void dry(Context c, int index, int temp, int minutes) throws CloudException {
+        if (minutes > 0 && (temp < 35 || temp > 70 || minutes < 30 || minutes > 24 * 60))
+            throw new CloudException("Temperatura entre 35 y 70 °C y tiempo entre 30 min y 24 h");
+        JSONObject st = status(c);
+        try {
+            JSONObject unit = st.getJSONArray("ace").optJSONObject(index);
+            if (unit == null) throw new CloudException("Ese ACE no existe");
+            boolean on = minutes > 0;
+            JSONObject drying = new JSONObject().put("duration", on ? minutes : 0).put("remain_time", JSONObject.NULL)
+                    .put("status", on ? 1 : 0).put("target_temp", on ? temp : 0);
+            call(c, "POST", "/work/operation/sendOrder", new JSONObject().put("order_id", 1207)
+                    .put("printer_id", idValue(st.getString("id"))).put("project_id", 0)
+                    .put("data", new JSONObject().put("multi_color_box", new JSONArray().put(
+                            new JSONObject().put("id", unit.getInt("id")).put("drying_status", drying)))));
+        } catch (JSONException e) {
+            throw new CloudException(e.getMessage());
+        }
+    }
+
+    /** Sets the material and colour of ACE slot `slot` (1-based), as the printer's screen does (ace_slot_order). */
+    static void setSlot(Context c, int slot, String type, String colour) throws CloudException {
+        if (type == null || type.trim().isEmpty() || type.length() > 20) throw new CloudException("Material no válido");
+        JSONObject st = status(c);
+        try {
+            JSONObject unit = st.getJSONArray("ace").optJSONObject((slot - 1) / 4);
+            if (slot < 1 || unit == null) throw new CloudException("Esa ranura no existe");
+            call(c, "POST", "/work/operation/sendOrder", new JSONObject().put("order_id", 1211)
+                    .put("printer_id", idValue(st.getString("id"))).put("project_id", 0)
+                    .put("data", new JSONObject().put("multi_color_box", new JSONArray().put(new JSONObject()
+                            .put("id", unit.getInt("id")).put("slots", new JSONArray().put(new JSONObject()
+                                    .put("index", (slot - 1) % 4).put("type", type.trim()).put("color", rgbArray(rgb(colour)))))))));
+        } catch (JSONException e) {
+            throw new CloudException(e.getMessage());
+        }
+    }
+
+    /** The printer's last jobs, newest first: [{"name", "state", "ok", "t", "progress"}]. */
+    static JSONArray history(Context c) throws CloudException {
+        try {
+            String id = printer(c).optString("id");
+            Object projects = call(c, "GET", "/work/project/getProjects?page=1&limit=20", null);
+            JSONArray list = projects instanceof JSONArray ? (JSONArray) projects : new JSONArray(), out = new JSONArray();
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject pr = list.optJSONObject(i);
+                if (pr == null || !id.equals(pr.optString("printer_id"))) continue;
+                int st = num(pr.opt("print_status"), 0);
+                boolean running = st == 1 || st == 4 || st == 5 || st == 6;
+                int t = num(pr.opt("end_time"), 0);
+                if (t <= 0) t = num(pr.opt("create_time"), 0);
+                out.put(new JSONObject().put("name", pr.optString("gcode_name").replaceAll("(?i)\\.gcode$", ""))
+                        .put("state", running ? "en marcha" : st == 2 ? "terminada" : "cancelada o fallida")
+                        .put("ok", st == 2).put("running", running).put("t", t).put("progress", num(pr.opt("progress"), -1))
+                        .put("image", pr.optString("img", "").startsWith("https://") ? pr.optString("img") : ""));
+            }
+            return out;
+        } catch (JSONException e) {
+            throw new CloudException("Respuesta no válida de Anycubic Cloud");
+        }
+    }
+
     /** The printer as the phone page shows it: name, state, temperatures, ACE slots and the running job. */
     static JSONObject status(Context c) throws CloudException {
         try {
@@ -258,7 +413,13 @@ final class Cloud {
                     .put("online", num(p.opt("device_status"), 0) == 1).put("busy", busy)
                     .put("nozzle", par == null ? -1 : num(par.opt("curr_nozzle_temp"), -1))
                     .put("bed", par == null ? -1 : num(par.opt("curr_hotbed_temp"), -1))
-                    .put("slots", slots(info));
+                    .put("slots", slots(info)).put("ace", aceUnits(info));
+            JSONObject left = spoolsLeft(c);
+            JSONArray sl = out.getJSONArray("slots");
+            for (int i = 0; i < sl.length(); i++) {
+                String k = String.valueOf(sl.getJSONObject(i).getInt("slot"));
+                if (left.has(k)) sl.getJSONObject(i).put("left", left.getInt(k));
+            }
             if (busy) {
                 Object projects = call(c, "GET", "/work/project/getProjects?page=1&limit=10", null);
                 JSONArray list = projects instanceof JSONArray ? (JSONArray) projects : new JSONArray();
@@ -427,13 +588,26 @@ final class Cloud {
 
     /** Prints a G-code that is already in the cloud (it stays there). Returns the slots used, as text. */
     static String print(Context c, int fileId, String url, int preferSlot, boolean level) throws CloudException {
+        return print(c, fileId, url, null, null, "", preferSlot, level, true);
+    }
+
+    static final String SHORT = "⚠️ Filamento justo";
+
+    /** paint: the G-code's filaments when known (saved prints), else read from url. usage ([{"type","grams"}]) and
+     * name: to check the grams left on the spools (unless force) and to tell the PC which slots it used. */
+    static String print(Context c, long fileId, String url, JSONArray paint, JSONArray usage, String name, int preferSlot,
+                        boolean level, boolean force) throws CloudException {
         JSONObject st = status(c);
         if (!st.optBoolean("online")) throw new CloudException("La impresora «" + st.optString("name") + "» no está conectada");
         if (st.optBoolean("busy")) throw new CloudException("La impresora «" + st.optString("name") + "» está ocupada con otra impresión");
         try {
             JSONArray slots = st.getJSONArray("slots");
-            JSONArray map = slots.length() == 0 ? new JSONArray()
-                    : mapping(url == null || url.isEmpty() ? new JSONArray() : paintInfo(url), slots, preferSlot);
+            if (paint == null) paint = url == null || url.isEmpty() ? new JSONArray() : paintInfo(url);
+            JSONArray map = slots.length() == 0 ? new JSONArray() : mapping(paint, slots, preferSlot);
+            if (!force && usage != null) {
+                String short_ = shortage(c, map, usage);
+                if (!short_.isEmpty()) throw new CloudException(SHORT + ": " + short_ + ".");
+            }
             JSONObject data = new JSONObject().put("filetype", 0).put("file_key", "").put("file_name", "")
                     .put("task_settings", new JSONObject().put("ai_detect", 0).put("camera_timelapse", 0).put("auto_leveling", level ? 1 : 0))
                     .put("file_id", fileId).put("hollow_param", JSONObject.NULL).put("is_delete_file", 0).put("matrix", "")
@@ -466,11 +640,63 @@ final class Cloud {
                     }
                 }
             }
+            rememberSlots(c, name, map);
             StringBuilder used = new StringBuilder();
             for (int i = 0; i < map.length(); i++) used.append(i > 0 ? ", " : "").append("ranura ").append(map.getJSONObject(i).getInt("ams_index") + 1);
             return used.length() > 0 ? used.toString() : "sin ACE";
         } catch (JSONException e) {
             throw new CloudException("No se pudo preparar la orden: " + e.getMessage());
+        }
+    }
+
+    /** Slots without enough grams left for a print, as text ("" when fine or the spools are not counted). */
+    private static String shortage(Context c, JSONArray map, JSONArray usage) throws JSONException {
+        JSONObject left = spoolsLeft(c);
+        if (left.length() == 0) return "";
+        java.util.Map<String, Integer> sameType = new java.util.HashMap<>();
+        for (int i = 0; i < map.length(); i++) {
+            String type = map.getJSONObject(i).optString("material_type").toUpperCase();
+            sameType.put(type, sameType.getOrDefault(type, 0) + 1);
+        }
+        java.util.TreeMap<Integer, Double> need = new java.util.TreeMap<>();
+        for (int i = 0; i < map.length(); i++) {
+            JSONObject m = map.getJSONObject(i);
+            String type = m.optString("material_type").toUpperCase();
+            double g = 0;
+            for (int k = 0; k < usage.length(); k++) {
+                JSONObject u = usage.getJSONObject(k);
+                String ut = u.optString("type").toUpperCase();
+                if (ut.equals(type) || ut.split(" ")[0].equals(type.split(" ")[0])) g += u.optDouble("grams", 0);
+            }
+            if (map.length() == 1) {  // one filament: all the grams
+                g = 0;
+                for (int k = 0; k < usage.length(); k++) g += usage.getJSONObject(k).optDouble("grams", 0);
+            } else g /= Math.max(1, sameType.get(type));
+            int slot = m.getInt("ams_index") + 1;
+            need.put(slot, need.getOrDefault(slot, 0.0) + g);
+        }
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<Integer, Double> e : need.entrySet()) {
+            String k = String.valueOf(e.getKey());
+            if (left.has(k) && e.getValue() > left.getInt(k))
+                out.append(out.length() > 0 ? "; " : "").append(String.format(java.util.Locale.ROOT,
+                        "la ranura %d necesita ~%.0f g y le quedan ~%d g", e.getKey(), e.getValue(), left.getInt(k)));
+        }
+        return out.toString();
+    }
+
+    /** Notes which slot fed each filament, for the PC to take the grams off the right spool later. */
+    private static void rememberSlots(Context c, String name, JSONArray map) {
+        if (name == null || name.isEmpty() || map.length() == 0) return;
+        try {
+            JSONObject m = new JSONObject();
+            for (int i = 0; i < map.length(); i++)
+                m.put(String.valueOf(map.getJSONObject(i).getInt("paint_index")), map.getJSONObject(i).getInt("ams_index") + 1);
+            JSONArray list = new JSONArray(prefs(c).getString("spool_maps", "[]"));
+            list.put(new JSONObject().put("name", name).put("t", System.currentTimeMillis() / 1000).put("map", m));
+            while (list.length() > 50) list.remove(0);
+            prefs(c).edit().putString("spool_maps", list.toString()).apply();
+        } catch (JSONException ignored) {
         }
     }
 }

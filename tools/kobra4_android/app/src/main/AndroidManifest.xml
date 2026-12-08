@@ -66,6 +66,10 @@
         </receiver>
 
         <receiver
+            android:name=".WidgetAction"
+            android:exported="false" />
+
+        <receiver
             android:name=".Kobra4Widget"
             android:exported="true"
             android:label="Kobra 4">

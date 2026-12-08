@@ -28,7 +28,14 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   sin apoyo: aviso "Parece necesitar soportes" en la revisión cuando se laminó sin soportes (arreglo: árbol auto).
 - `../kobra4_android/.../Cloud.java` + `assets/sinpc.html` — modo "sin PC" de la app: Anycubic Cloud directo con el
   token que copia de `/api/cloud/token` (estado, ACE, cámara con la copia de `/camera`, imprimir G-code de la nube,
-  widget y aviso de terminada). Es un puerto parcial de `anycubic_cloud.py`: si cambias uno, mira el otro.
+  widget, avisos de terminada/cancelada/pausa, historial, ACE, y "Mis impresiones" copiadas de `/api/saved` a
+  `files/saved.json` con imagen pequeña). Es un puerto parcial de `anycubic_cloud.py`: si cambias uno, mira el otro.
+  `WidgetAction.java`: botón ⏸️ del widget (PC o nube); ⏹️ abre MainActivity con `EXTRA_STOP`, que pide confirmación.
+- `spools.py` — gramos por bobina (`guardados/bobinas.json`): resta lo usado según el historial de la nube; ranura por
+  el reparto recordado (`remember`, también los que la app manda sin PC vía `POST /api/spools {items}`) o por
+  material+color. `act(force)` avisa con "⚠️ Filamento justo" y la página pregunta.
+- Cola (`guardados/cola.json`, `/api/queue`), álbum de fotos por impresión (`trabajo/fotos/<job>/`, `/api/camera/albums`)
+  y subida de Mis impresiones a la nube (`sync_saved_to_cloud`, `cloud_id` en `info.json`; solo con `anycubic_token`).
 - `motion.py` — simula la velocidad real (Klipper: `SQUARE_CORNER_VELOCITY`, aceleración por tipo de línea,
   `MINIMUM_CRUISE_RATIO`) para la revisión. Basado en pyGCodeDecode (MIT, FAST-LB at KIT): su aviso va en la
   cabecera y en el README. Bandas VFA del usuario en `revision.json` (`/api/review`). Su tiempo cuadra con Orca (~3 %).

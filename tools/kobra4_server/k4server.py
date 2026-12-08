@@ -38,12 +38,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import anycubic_cloud as ac  # noqa: E402
 import gcode_check  # noqa: E402
 import overhangs  # noqa: E402
+import spools  # noqa: E402
 import library  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "26"
+VERSION = "27"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -243,6 +244,8 @@ class Jobs:
         self.cfg = cfg
         self.cloud = ac.Client(cfg.get("anycubic_token", ""))
         self.library = library.Library(cfg["saved_dir"], cfg.get("saved_keep", 30))
+        self.library.on_remove = self._forget_cloud_copy
+        self.spools = spools.Spools(os.path.join(cfg["saved_dir"], "bobinas.json"))
         self.queue: queue.Queue = queue.Queue()
         self.history: list = []
         self.lock = threading.Lock()
@@ -292,8 +295,9 @@ class Jobs:
         when = getattr(self, "photo_time", 0)
         return when if when and time.time() - when < max_age and os.path.isfile(self.photo_path()) else 0
 
-    def camera_snapshot(self) -> str:
-        """Takes a photo with the hidden Edge. Its path, or "" (no Edge, camera off, another photo running...)."""
+    def camera_snapshot(self, album=None) -> str:
+        """Takes a photo with the hidden Edge. Its path, or "" (no Edge, camera off, another photo running...).
+        album: (job id, name) to also keep it in that print's photos."""
         edge = find_edge()
         lock = self.__dict__.setdefault("_snap_lock", threading.Lock())
         if not edge or not lock.acquire(blocking=False):
@@ -312,6 +316,8 @@ class Jobs:
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             ok = self._snap_got.wait(PHOTO_TIMEOUT)
+            if ok and album:
+                self._album_add(album, self.photo_path())
             return self.photo_path() if ok else ""
         except Exception as e:
             log_exception("foto de la cámara", e)
@@ -332,32 +338,211 @@ class Jobs:
             shutil.rmtree(profile, ignore_errors=True)
             lock.release()
 
-    def _photo_later(self):
-        threading.Thread(target=self.camera_snapshot, daemon=True).start()
+    def _photo_later(self, album=None):
+        threading.Thread(target=self.camera_snapshot, args=(album,), daemon=True).start()
+
+    def _albums_dir(self) -> str:
+        return os.path.join(self.cfg["work_dir"], "fotos")
+
+    def _album_add(self, album, photo: str):
+        """Keeps the photo with the others of the same print (the last ALBUMS prints)."""
+        try:
+            job_id, name = album
+            root = self._albums_dir()
+            folder = os.path.join(root, re.sub(r"[^0-9A-Za-z_-]", "", str(job_id)) or "trabajo")
+            os.makedirs(folder, exist_ok=True)
+            shutil.copyfile(photo, os.path.join(folder, f"{int(time.time())}.jpg"))
+            with open(os.path.join(folder, "nombre.txt"), "w", encoding="utf-8") as f:
+                f.write(str(name or ""))
+            folders = sorted((os.path.join(root, d) for d in os.listdir(root)), key=os.path.getmtime, reverse=True)
+            for old in folders[ALBUMS:]:
+                shutil.rmtree(old, ignore_errors=True)
+        except Exception as e:
+            log_exception("álbum de fotos", e)
+
+    def albums(self) -> list:
+        """The photos of the last prints, newest first: [{"id", "name", "photos": [unix time...]}]."""
+        root = self._albums_dir()
+        try:
+            folders = sorted((d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))),
+                             key=lambda d: os.path.getmtime(os.path.join(root, d)), reverse=True)
+        except OSError:
+            return []
+        out = []
+        for d in folders[:ALBUMS]:
+            photos = sorted(int(n[:-4]) for n in os.listdir(os.path.join(root, d)) if re.fullmatch(r"\d+\.jpg", n))
+            try:
+                with open(os.path.join(root, d, "nombre.txt"), encoding="utf-8") as f:
+                    name = f.read().strip()
+            except OSError:
+                name = ""
+            if photos:
+                out.append({"id": d, "name": name, "photos": photos})
+        return out
+
+    def album_photo(self, album_id: str, stamp: str) -> str:
+        if not re.fullmatch(r"[0-9A-Za-z_-]+", album_id or "") or not re.fullmatch(r"\d+", stamp or ""):
+            raise ValueError("Foto no válida")
+        path = os.path.join(self._albums_dir(), album_id, f"{stamp}.jpg")
+        if not os.path.isfile(path):
+            raise ValueError("Esa foto ya no está")
+        return path
+
+    # ---- Mis impresiones in the Anycubic cloud (to print them from the app with the PC off) ----
+
+    def sync_saved_to_cloud(self):
+        """Uploads the saved prints that are not in the user's Anycubic cloud yet (kept there, not temporary)."""
+        if not self.cfg.get("anycubic_token") or not self.cfg.get("saved_to_cloud", True):
+            return
+        lock = self.__dict__.setdefault("_sync_lock", threading.Lock())
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            for entry in self.library.entries():
+                if entry.get("cloud_id"):
+                    continue
+                path = self.library.gcode_path(entry)
+                if not os.path.isfile(path):
+                    continue
+                try:
+                    file_id = self.cloud.upload_file(path, os.path.basename(path), temporary=False)
+                except ac.CloudError as e:
+                    log(f"☁️ No se pudo subir «{entry['name']}» a tu nube de Anycubic: {e}")
+                    break
+                self.library.set_cloud(entry["id"], file_id)
+                log(f"☁️ «{entry['name']}» guardada también en tu nube de Anycubic")
+        except Exception as e:
+            log_exception("subir Mis impresiones a la nube", e)
+        finally:
+            lock.release()
+
+    def _sync_later(self, delay: float = 0):
+        def run():
+            if not self.closed.wait(delay):
+                self.sync_saved_to_cloud()
+        threading.Thread(target=run, daemon=True).start()
+
+    def _forget_cloud_copy(self, info: dict):
+        """A saved print removed (by the user or because it is old): its copy in the cloud goes too."""
+        if info.get("cloud_id"):
+            def run():
+                try:
+                    self.cloud.delete_files([int(info["cloud_id"])])
+                except Exception:
+                    pass
+            threading.Thread(target=run, daemon=True).start()
+
+    # ---- Print queue (saved prints, printed one by one, each after confirming the bed is clear) ----
+
+    def _queue_path(self) -> str:
+        return os.path.join(self.cfg["saved_dir"], "cola.json")
+
+    def queue_items(self) -> list:
+        try:
+            with open(self._queue_path(), encoding="utf-8") as f:
+                ids = json.load(f)
+        except (OSError, ValueError):
+            ids = []
+        out = []
+        for entry_id in ids if isinstance(ids, list) else []:
+            try:
+                info = self.library.get(str(entry_id))
+            except ValueError:
+                continue
+            out.append({"id": info["id"], "name": info["name"], "preview": bool(info.get("preview")),
+                        "summary": info.get("summary") or ""})
+        return out
+
+    def queue_change(self, op: str, entry_id: str = "") -> list:
+        with self.lock:
+            ids = [x["id"] for x in self.queue_items()]
+            if op == "add":
+                self.library.get(entry_id)  # it must exist
+                if entry_id not in ids:
+                    ids.append(entry_id)
+            elif op == "remove":
+                ids = [x for x in ids if x != entry_id]
+            elif op == "up" and entry_id in ids:
+                i = ids.index(entry_id)
+                if i > 0:
+                    ids[i - 1], ids[i] = ids[i], ids[i - 1]
+            elif op == "clear":
+                ids = []
+            else:
+                raise ValueError("Acción desconocida")
+            with open(self._queue_path() + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(ids, f)
+            os.replace(self._queue_path() + ".tmp", self._queue_path())
+        return self.queue_items()
+
+    def queue_next(self, force: bool = False) -> dict:
+        """Prints the first print of the queue (the phone has already confirmed that the bed is clear)."""
+        items = self.queue_items()
+        if not items:
+            raise ValueError("La cola está vacía")
+        check_printer_free(self.printer_status(max_age=0))
+        job = self.add_saved(items[0]["id"])
+        self.act(job["id"], "print", force=force)
+        self.queue_change("remove", items[0]["id"])
+        return job
+
+    # ---- Spools ----
+
+    def spool_shortage(self, job) -> list:
+        """What the spools lack for this print (only for spools whose grams the user entered)."""
+        try:
+            if not self.spools.remaining() or not job.get("_gcode"):
+                return []
+            grams = spools.gcode_grams(job["_gcode"])
+            status = self.printer_status(max_age=30)
+            ace = [ac.AceSlot(s["slot"] - 1, s["loaded"], s["type"], ac.rgb_from_hex(s["color"])) for s in status["slots"]]
+            if job.get("_chosen_slots") and job.get("_paint") and ace:
+                mapping = self.chosen_mapping(job, ace)
+            elif job.get("_mapping"):
+                mapping = job["_mapping"]
+            elif job.get("_paint") and ace:
+                slot = job["_recipe"].get("slot")
+                mapping = ac.auto_slot_mapping(job["_paint"], ace, prefer_slot=int(slot) - 1 if slot else None)
+            else:
+                return []
+            return self.spools.shortage(grams, mapping)
+        except Exception:
+            return []
 
     def _monitor(self):
-        """Notices when the printer's job ends, to send the "finished" notification."""
+        """Watches the printer once a minute: the "finished" notification (with a camera photo and what is next in
+        the queue), the camera photos while printing, and the grams taken off the spools."""
         last = None  # (job id, status) seen while the job was running
         while not self.closed.wait(60):
             try:
                 printer = resolve_printer(self.cloud, self.cfg)
-                job = ac.latest_job(self.cloud.list_projects(), printer.id)
+                projects = self.cloud.list_projects()
+                job = ac.latest_job(projects, printer.id)
             except Exception:
                 continue
+            try:
+                if self.spools.account(projects, lambda: self.printer_status(max_age=300)["slots"]):
+                    self._printer_cache = (0.0, None)
+            except Exception as e:
+                log_exception("bobinas", e)
             if not job:
                 continue
             if job["status"] in ac.JOB_ACTIVE:
                 last = (job["id"], job["status"])
                 if time.time() - getattr(self, "photo_time", 0) >= PHOTO_EVERY:
-                    self._photo_later()
+                    self._photo_later((job["id"], job["name"]))
             elif last and last[0] == job["id"]:
                 last = None
                 self._history_cache = (0.0, None)
-                picture = self.camera_snapshot() or self.picture_of(job["name"])  # the real piece, if the camera answers
+                # the real piece, if the camera answers
+                picture = self.camera_snapshot((job["id"], job["name"])) or self.picture_of(job["name"])
+                nxt = self.queue_items()[:1]
+                after = (f" Siguiente en la cola: {nxt[0]['name']}. Cuando la cama esté libre, imprímela desde el "
+                         "móvil (Mis impresiones → Cola).") if nxt else ""
                 if job["status"] == 2:
-                    notify(self.cfg, f"🎉 Impresión terminada: {job['name']}", picture, camera=True)
+                    notify(self.cfg, f"🎉 Impresión terminada: {job['name']}.{after}", picture, camera=True)
                 else:
-                    notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}", picture, camera=True)
+                    notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}.{after}", picture, camera=True)
 
     def picture_of(self, gcode_name: str) -> str:
         """The picture of the printer's job when this server sent it (the model as sliced), for the notification."""
@@ -394,7 +579,7 @@ class Jobs:
             return next((j for j in self.history if j["id"] == job_id), None)
 
     def act(self, job_id: str, action: str, slots: dict = None, values: dict = None, pick: list = None,
-            name: str = ""):
+            name: str = "", force: bool = False):
         """The phone's answer to a sliced preview: print, upload or discard. `slots` maps each of the model's colours
         (paint index) to the ACE slot (1-8) to print it with, as chosen on the phone."""
         job = self.find(job_id)
@@ -409,6 +594,10 @@ class Jobs:
             ace = [ac.AceSlot(x["slot"] - 1, x["loaded"], x["type"], ac.rgb_from_hex(x["color"])) for x in status["slots"]]
             if ace:
                 self.chosen_mapping(job, ace)  # refuse a wrong choice now, while the job still waits
+        if action == "print" and not force:
+            short = self.spool_shortage(job)
+            if short:
+                raise ValueError(f"{SHORT}: " + "; ".join(short) + ".")
         with self.lock:
             job["ready"] = False
         if action in ("fix", "retune"):
@@ -474,6 +663,9 @@ class Jobs:
                   "nozzle": nozzle, "bed": bed, "job": None, "ace": ac.parse_ace_units(info),
                   "slots": [{"slot": s.index + 1, "loaded": s.loaded, "type": s.material_type,
                              "color": "#" + "".join(f"{c:02X}" for c in s.rgb)} for s in slots]}
+        left = self.spools.remaining()
+        for s in status["slots"]:
+            s["left"] = left.get(str(s["slot"]))
         if printer.busy:
             try:
                 job = ac.latest_job(self.cloud.list_projects(), printer.id)
@@ -623,6 +815,7 @@ class Jobs:
                             "paint_color": list(chosen.rgb), "ams_color": list(chosen.rgb)}]
         self.cloud.start_print(status["id"], file_id, mapping, timelapse=bool(options.get("timelapse")),
                                auto_leveling=bool(options.get("level")), delete_after=False)
+        self.spools.remember(info["name"], mapping)
         self._printer_cache = (0.0, None)
         slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
         notify(self.cfg, f"🖨️ {info['name']} (de la nube) imprimiéndose en {status['name']} ({slots_text})")
@@ -922,10 +1115,12 @@ class Jobs:
             return {}
 
     def save_to_library(self, job, summary: str):
-        """Keeps a copy of the sliced job, to print it again from the phone without slicing."""
+        """Keeps a copy of the sliced job, to print it again from the phone without slicing (and from the app with the
+        PC off: it also goes to the user's Anycubic cloud)."""
         try:
             job["_saved"] = self.library.add(job["file"], job["_gcode"], job.get("_preview", ""), job["_recipe"],
                                              job["recipe"], summary, job.get("_usage") or [], job.get("_paint") or [])
+            self._sync_later(5)
         except Exception as e:  # a full disk never stops a print
             log_exception(f"guardar {job['file']}", e)
 
@@ -1096,6 +1291,7 @@ class Jobs:
             self._set(job, "Enviando a la impresora")
             self.cloud.start_print(printer["id"], file_id, mapping, timelapse=bool(recipe.get("timelapse")),
                                    auto_leveling=bool(recipe.get("auto_leveling")))
+            self.spools.remember(os.path.basename(gcode), mapping)
             slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
             self._set(job, "Imprimiendo", " · ".join(x for x in (summary, slots_text) if x))
             self._printing = {"name": os.path.splitext(os.path.basename(gcode))[0], "preview": job.get("_preview", "")}
@@ -1115,6 +1311,8 @@ class Jobs:
 PHOTO_EVERY = 300     # s between camera photos while printing
 PHOTO_FRESH = 1200    # s a photo is shown for
 PHOTO_TIMEOUT = 45    # s to wait for the camera to send a frame
+ALBUMS = 5            # prints whose photos are kept
+SHORT = "⚠️ Filamento justo"  # start of the error the phone answers with "print anyway?"
 
 
 def find_edge() -> str:
@@ -1366,7 +1564,11 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
 <div class="card"><b>⭐ Mis impresiones</b><div class="st" style="margin-top:4px">Lo que ya has laminado, para imprimirlo otra vez sin volver a laminar. Se guardan las últimas; las fijadas (📌) no se borran nunca.</div>
+<input id="ssearch" placeholder="🔎 Buscar por nombre" oninput="drawSaved()" style="margin-top:8px;width:100%;box-sizing:border-box">
+<div id="queue"></div>
 <div id="saved" class="st">—</div></div>
+<div class="card" id="albumc" style="display:none"><b>🎞️ Así se imprimió</b><div class="st">Las fotos de la cámara (cada 5 min) de las últimas impresiones.</div>
+<select id="albsel" onchange="showAlbum()" style="margin-top:6px"></select><div id="album"></div></div>
 <div class="card"><details id="spendd"><summary><b>💶 Filamento y gasto</b> <span id="spendnow" class="st"></span></summary>
 <div id="spend" class="st" style="margin-top:6px">—</div>
 <div class="st" style="margin-top:10px">Precio de cada material, en € por kilo (lo que te costó la bobina de 1 kg):</div>
@@ -1422,14 +1624,18 @@ $('recipe').onchange=()=>{$('bdel').style.display=USER[$('recipe').value]?'':'no
  $('supports').value=r.enable_support==='1'?(String(r.support_type||'').startsWith('tree')?'tree':'normal'):(r.enable_support==='0'?'no':'');
  $('infill').value=r.sparse_infill_density?parseInt(r.sparse_infill_density):''};
 function drawSlots(){$('slots').innerHTML=[`<div class="slot ${slot=='auto'?'sel':''}" data-s="auto"><div class="dot" style="background:conic-gradient(red,orange,yellow,lime,cyan,blue,magenta,red)"></div>Auto</div>`]
- .concat(slotsData.map(s=>`<div class="slot ${s.loaded?'':'empty'} ${slot==s.slot?'sel':''}" data-s="${s.slot}"><div class="dot" style="background:${s.loaded?esc(s.color):'#eee'}"></div>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</div>`)).join('');
+ .concat(slotsData.map(s=>`<div class="slot ${s.loaded?'':'empty'} ${slot==s.slot?'sel':''}" data-s="${s.slot}"><div class="dot" style="background:${s.loaded?esc(s.color):'#eee'}"></div>${s.slot}: ${s.loaded?esc(s.type):'vacía'}${s.left!=null?`<br><span class="st ${s.left<100?'err':''}">~${s.left} g</span>`:''}</div>`)).join('');
  document.querySelectorAll('.slot').forEach(el=>el.onclick=()=>{const v=el.dataset.s;const s=slotsData.find(x=>x.slot==v);
  if(editing){if(s)editSlot(s);return}if(s&&!s.loaded)return;slot=v;drawSlots();K4View.setColour(slotColour())})}
 let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
 function toggleEdit(){editing=!editing;$('bedit').textContent=editing?'✔ Terminar de editar':'✏️ Editar ranuras';
  $('slotedit').innerHTML=editing?'<div class=st style="margin-top:6px">Toca una ranura para cambiar su material y color.</div>':''}
 function editSlot(s){$('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot}:</b><select id=emat>${MATS.map(m=>`<option ${m==s.type?'selected':''}>${m}</option>`).join('')}</select>
- <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${s.slot})">Guardar</button></div>`}
+ <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${s.slot})">Guardar</button></div>`+
+ `<div class=form><b>Gramos en la bobina:</b><input id=egr type=number min=0 max=10000 step=10 style="width:90px" placeholder="1000" value="${s.left!=null?s.left:''}"><button class=sec onclick="saveSpool(${s.slot})">Guardar gramos</button></div>`+
+ `<div class=st>Pon los gramos al cargar una bobina nueva (1 kg = 1000); cada impresión los irá restando. 0 = no contar.</div>`}
+async function saveSpool(n){const r=await fetch('/api/spools',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,grams:$('egr').value})});
+ if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Gramos guardados ✔</div>';loadPrinter()}
 async function saveSlot(n){const r=await fetch('/api/ace/slot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,type:$('emat').value,color:$('ecol').value})});
  if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Guardado ✔ (tarda unos segundos en verse)</div>';setTimeout(loadPrinter,4000)}
 function drawAce(units){$('ace').innerHTML=units.map(u=>`<div class=ace><b>ACE ${u.index+1}</b> · 💧 ${u.humidity>=0?u.humidity+' %':'—'}${u.temp>=0?' · '+u.temp+' °C':''}<br>`+
@@ -1564,10 +1770,14 @@ async function retune(id,all){const j=(window._jobs||[]).find(z=>z.id==id);if(!j
  if(!Object.keys(values).length){alert('No has cambiado nada');return}
  const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/retune',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({values})});
  if(!r.ok){alert((await jget(r)).error);return}if(window._chg)delete window._chg[id];loadJobs()}
+const SHORT='⚠️ Filamento justo';
 async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
- let body=null;const j=(window._jobs||[]).find(z=>z.id==id);
- if(a=='print'&&j&&j.colors){const sl={};for(const c of j.colors)sl[c.i]=(chosen[id]||{})[c.i]??c.slot;body=JSON.stringify({slots:sl})}
- const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body});if(!r.ok)alert((await jget(r)).error);loadJobs()}
+ const body={};const j=(window._jobs||[]).find(z=>z.id==id);
+ if(a=='print'&&j&&j.colors){const sl={};for(const c of j.colors)sl[c.i]=(chosen[id]||{})[c.i]??c.slot;body.slots=sl}
+ const send=()=>fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ let r=await send();if(!r.ok){const e=(await jget(r)).error||'';
+  if(e.startsWith(SHORT)&&confirm(e+'\n\n¿Imprimir de todas formas?')){body.force=true;r=await send();if(!r.ok)alert((await jget(r)).error)}
+  else if(!e.startsWith(SHORT))alert(e)}loadJobs()}
 async function loadJobs(){try{const f=document.activeElement;if(f&&f.tagName=='INPUT'&&f.type!='checkbox'&&f.closest('#jobs'))return;const j=await jget(await fetch('/api/jobs'));window._jobs=j;
  $('jobs').innerHTML=j.length?j.map(x=>`<div class=job><b>${x.file}</b>${x.preview?`<img src="/api/jobs/${encodeURIComponent(x.id)}/preview.png" style="display:block;width:100%;max-height:240px;object-fit:contain;margin:6px 0;background:#f4f4f6;border-radius:10px">`:''}<span class="st ${x.state=='Error'?'err':''}">${x.time} · ${x.recipe}<br>${x.state}${x.detail?' — '+x.detail:''}</span>`+
  (x.changes&&Object.keys(x.changes).length?changesBox(x):'')+
@@ -1578,11 +1788,32 @@ let savedData=null;
 async function loadSaved(){try{const r=await fetch('/api/saved');const d=await jget(r);if(!r.ok)throw new Error(d.error);savedData=d;drawSaved();drawSpend()}
  catch(e){$('saved').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const day=t=>new Date(t*1000).toLocaleDateString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-function drawSaved(){const it=savedData.items;$('saved').innerHTML=it.length?it.map(x=>`<div class=hist>${x.preview?`<img src="/api/saved/${encodeURIComponent(x.id)}/preview.png" loading=lazy>`:'<img alt="">'}`+
+function drawSaved(){drawQueue();const q=($('ssearch').value||'').trim().toLowerCase();
+ const it=savedData.items.filter(x=>!q||(x.name+' '+(x.label||'')).toLowerCase().includes(q));$('saved').innerHTML=it.length?it.map(x=>`<div class=hist>${x.preview?`<img src="/api/saved/${encodeURIComponent(x.id)}/preview.png" loading=lazy>`:'<img alt="">'}`+
  `<div style="flex:1"><b>${x.pinned?'<span class=pin>📌</span> ':''}${esc(x.name)}</b><br>${esc(x.summary||'')}${x.cost&&!(x.summary||'').includes('€')?' · '+esc(x.cost):''}<br>`+
  `${esc(x.label||'')}<br>${day(x.date)}${x.printed?' · impresa '+x.printed+(x.printed>1?' veces':' vez'):''}`+
  `<div class=form><button class=ok onclick="reprint('${x.id}')">🔁 Imprimir otra vez</button><button class=sec onclick="pinSaved('${x.id}',${!x.pinned})">${x.pinned?'Soltar':'📌 Fijar'}</button>`+
- `<button class=bad onclick="delSaved('${x.id}')">🗑️</button></div></div></div>`).join(''):'Todavía no hay nada: lo que lamines aparecerá aquí.'}
+ `<button class=sec onclick="qOp('add','${x.id}')">➕ Cola</button><button class=bad onclick="delSaved('${x.id}')">🗑️</button></div>`+
+ `${x.cloud?'<div class=st>☁️ También en tu nube de Anycubic (se puede imprimir desde la app sin el PC)</div>':''}</div></div>`).join(''):
+ (savedData.items.length?'Nada coincide con la búsqueda.':'Todavía no hay nada: lo que lamines aparecerá aquí.')}
+function drawQueue(){const q=savedData.queue||[];$('queue').innerHTML=q.length?`<div class=job><b>🧾 Cola (${q.length})</b><div class=st>Se imprimen de una en una: cuando acabe una, retira la pieza y pulsa el botón.</div>`+
+ q.map((x,i)=>`<div class=st>${i+1}. ${esc(x.name)} ${i?`<a href="#" onclick="qOp('up','${x.id}');return false">⬆️</a>`:''} <a href="#" onclick="qOp('remove','${x.id}');return false">✖️</a></div>`).join('')+
+ `<div class=btns><button class=ok onclick="qNext()">Cama libre → imprimir la siguiente</button></div></div>`:''}
+async function qPost(b){const r=await fetch('/api/queue',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const d=await jget(r);if(!r.ok)throw new Error(d.error);return d}
+async function qOp(op,id){try{const d=await qPost({op,id});savedData.queue=d.queue;drawQueue();if(op=='add')$('queue').scrollIntoView({behavior:'smooth'})}catch(e){alert(e.message||e)}}
+async function qNext(){const x=(savedData.queue||[])[0];if(!x||!confirm('¿Imprimir «'+x.name+'»? Comprueba que la cama está libre.'))return;
+ try{await qPost({op:'next'})}catch(e){const m=e.message||String(e);if(!m.startsWith(SHORT)||!confirm(m+'\n\n¿Imprimir de todas formas?')){if(!m.startsWith(SHORT))alert(m);return}
+  try{await qPost({op:'next',force:true})}catch(e2){alert(e2.message||e2);return}}
+ loadSaved();loadJobs();setTimeout(loadPrinter,3000)}
+let albums=[],albTimer=null;
+async function loadAlbums(){try{albums=(await jget(await fetch('/api/camera/albums'))).albums||[]}catch(e){albums=[]}
+ $('albumc').style.display=albums.length?'':'none';if(!albums.length)return;const cur=$('albsel').value;
+ $('albsel').innerHTML=albums.map(a=>`<option value="${esc(a.id)}">${esc(a.name||a.id)} · ${a.photos.length} fotos · ${day(a.photos[a.photos.length-1])}</option>`).join('');
+ if(cur&&albums.some(a=>a.id==cur))$('albsel').value=cur;showAlbum()}
+function showAlbum(){clearInterval(albTimer);const a=albums.find(z=>z.id==$('albsel').value);if(!a)return;let i=0;
+ const draw=()=>{const ts=a.photos[i];$('album').innerHTML=`<img src="/api/camera/albums/${encodeURIComponent(a.id)}/${ts}.jpg" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block">`+
+  `<div class=st>${i+1}/${a.photos.length} · ${new Date(ts*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}</div>`;i=(i+1)%a.photos.length};
+ draw();if(a.photos.length>1)albTimer=setInterval(draw,1200)}
 async function savedPost(id,a){const r=await fetch('/api/saved/'+encodeURIComponent(id)+'/'+a,{method:'POST'});const t=await jget(r);if(!r.ok)throw new Error(t.error);return t}
 async function reprint(id){try{await savedPost(id,'reprint');await loadJobs();$('jobs').scrollIntoView({behavior:'smooth'})}catch(e){alert(e.message||e)}}
 async function pinSaved(id,on){try{await savedPost(id,on?'pin':'unpin');loadSaved()}catch(e){alert(e.message||e)}}
@@ -1656,7 +1887,7 @@ async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿
 if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
 if(window.Kobra4App)$('appset').style.display='';
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();loadBands();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
+loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();loadAlbums();loadBands();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
 </script></body></html>"""
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
@@ -1867,7 +2098,15 @@ def make_handler(cfg: dict, jobs: Jobs):
                                             "material_defaults": {k: {} for k in gcode_check.MATERIALS}})
                 if self.path == "/api/saved":
                     return self._json(200, {"items": jobs.library.listing(), "prices": jobs.library.prices(),
-                                            "materials": library.MATERIALS})
+                                            "materials": library.MATERIALS, "queue": jobs.queue_items()})
+                if self.path == "/api/spools":
+                    return self._json(200, jobs.spools.state())
+                if self.path == "/api/camera/albums":
+                    return self._json(200, {"albums": jobs.albums()})
+                if self.path.startswith("/api/camera/albums/") and self.path.endswith(".jpg"):
+                    bits = self.path.split("/")
+                    with open(jobs.album_photo(bits[4], bits[5][:-4]), "rb") as f:
+                        return self._send(200, f.read(), "image/jpeg")
                 if self.path == "/api/spending":
                     return self._json(200, {"spending": jobs.printer_spending()})
                 if self.path.startswith("/api/jobs/") and self.path.endswith("/preview.png"):
@@ -2007,6 +2246,19 @@ def make_handler(cfg: dict, jobs: Jobs):
                     else:
                         return self._json(404, {"error": "no existe"})
                     return self._json(200, {"ok": True})
+                if self.path == "/api/queue":
+                    body = json.loads(self._read_body(10000) or b"{}")
+                    if body.get("op") == "next":
+                        return self._json(200, escape_job(jobs.queue_next(bool(body.get("force")))))
+                    return self._json(200, {"queue": jobs.queue_change(str(body.get("op") or ""), str(body.get("id") or ""))})
+                if self.path == "/api/spools":
+                    body = json.loads(self._read_body(10000) or b"{}")
+                    if "items" in body:  # mappings of prints the app sent with the PC off
+                        jobs.spools.remember_many(body["items"])
+                        return self._json(200, {"ok": True})
+                    state = jobs.spools.set(int(body["slot"]), body.get("grams"))
+                    jobs._printer_cache = (0.0, None)
+                    return self._json(200, {"left": state})
                 if self.path in ("/api/ace/dry", "/api/ace/slot"):
                     body = json.loads(self._read_body(10000) or b"{}")
                     if self.path == "/api/ace/dry":
@@ -2017,7 +2269,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                     body = self._read_body(20000)
                     data = json.loads(body) if body.strip() else {}
                     job = jobs.act(urllib.parse.unquote(parts[2]), parts[3], data.get("slots"), data.get("values"),
-                                   data.get("pick"), str(data.get("name") or ""))
+                                   data.get("pick"), str(data.get("name") or ""), force=bool(data.get("force")))
                     return self._json(200, escape_job(job))
                 if self.path != "/api/upload":
                     return self._json(404, {"error": "no existe"})
@@ -2212,6 +2464,7 @@ class _Server(ThreadingHTTPServer):
 
 
 def make_server(cfg: dict, jobs: Jobs) -> ThreadingHTTPServer:
+    jobs._sync_later(30)  # saved prints not yet in the user's Anycubic cloud
     try:
         server = _Server((cfg["web"].get("host", "0.0.0.0"), int(cfg["web"]["port"])), make_handler(cfg, jobs))
     except OSError as e:

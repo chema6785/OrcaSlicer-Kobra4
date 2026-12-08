@@ -23,11 +23,16 @@ lo que ya está laminado en tu nube de Anycubic. Para laminar algo nuevo hace fa
 <button class="sec" onclick="Kobra4App.settings()">⚙️ Ajustes</button>
 <button class="sec" onclick="location.href='https://camara.kobra4.invalid/camera'">📷 Cámara</button></div></div>
 <div class="card" id="printer"><span class="st">Cargando la impresora…</span></div>
+<div class="card" id="acec" style="display:none"><b>🧺 ACE</b><div id="ace"></div><div id="slotedit"></div></div>
+<div class="card"><div class="row" style="justify-content:space-between"><b>⭐ Mis impresiones</b><span class="st" id="savedt"></span></div>
+<input id="ssearch" placeholder="🔎 Buscar por nombre" oninput="drawSaved()" style="margin-top:8px;width:100%;box-sizing:border-box;font-size:1em;padding:8px;border-radius:8px;border:1px solid #ccc">
+<div id="saved"></div></div>
 <div class="card"><div class="row" style="justify-content:space-between"><b>☁️ Tu nube de Anycubic</b>
 <button class="sec" onclick="loadFiles()">↻</button></div>
 <div class="row st" style="margin-top:8px">Ranura: <select id="slot"><option value="0">automática (por material y color)</option></select>
 <label><input type="checkbox" id="level"> Nivelar antes</label></div>
 <div id="msg" style="margin-top:6px"></div><div id="files"><span class="st">Cargando…</span></div></div>
+<div class="card"><details id="histd" ontoggle="if(this.open)loadHistory()"><summary><b>📜 Historial</b></summary><div id="hist"><span class="st">Cargando…</span></div></details></div>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -42,11 +47,46 @@ function drawPrinter(){const p=status;if(!p)return;
   (j.progress>=0?`<div class=bar><div style="width:${j.progress}%"></div></div><span class=st>${j.progress} %`+(j.remain_minutes>=0?` · quedan ${Math.floor(j.remain_minutes/60)} h ${j.remain_minutes%60} min`:'')+'</span>':'')+
   `<div class=row style="margin-top:8px">${j.paused?'<button onclick="ctl(\'resume\')">▶️ Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">⏸️ Pausa</button>'}`+
   `<button class=sec onclick="ctl('stop')">⏹️ Detener</button></div></div>`}
- if(p.slots.length)h+='<div style="margin-top:8px">'+p.slots.map(s=>`<span class=slot><span class=dot style="background:${s.loaded?s.color:'transparent'}"></span>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</span>`).join('')+'</div>';
+ if(p.slots.length)h+='<div style="margin-top:8px">'+p.slots.map(s=>`<span class=slot onclick="editSlot(${s.slot})"><span class=dot style="background:${s.loaded?s.color:'transparent'}"></span>${s.slot}: ${s.loaded?esc(s.type):'vacía'}${s.left!=null?` <span class="st ${s.left<100?'err':''}">~${s.left} g</span>`:''}</span>`).join('')+'</div>';
  $('printer').innerHTML=h;
  const sel=$('slot'),keep=sel.value;sel.innerHTML='<option value="0">automática (por material y color)</option>'+
   p.slots.filter(s=>s.loaded).map(s=>`<option value="${s.slot}">${s.slot}: ${esc(s.type)}</option>`).join('');sel.value=keep;if(sel.value!==keep)sel.value='0'}
-function loadPrinter(){later(()=>{try{status=ask(()=>Kobra4App.cloudStatus());drawPrinter()}
+const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
+function drawAce(){const u=(status&&status.ace)||[];$('acec').style.display=u.length?'':'none';
+ $('ace').innerHTML=u.map(a=>`<div style="margin-top:6px"><b>ACE ${a.index+1}</b> · 💧 ${a.humidity>=0?a.humidity+' %':'—'}${a.temp>=0?' · '+a.temp+' °C':''}`+
+  (a.drying?` · <span class=okc>secando a ${a.dry_temp} °C${a.dry_remain?', quedan '+Math.floor(a.dry_remain/60)+' h '+a.dry_remain%60+' min':''}</span><div class=row style="margin-top:6px"><button class=sec onclick="dry(${a.index},0,0)">Parar el secado</button></div>`
+   :`<div class=row style="margin-top:6px"><select id="dt${a.index}">${[45,50,55,60,65].map(v=>`<option ${v==55?'selected':''}>${v}</option>`).join('')}</select> °C
+   <select id="dm${a.index}">${[2,4,6,8,12].map(v=>`<option value=${v*60} ${v==4?'selected':''}>${v} h</option>`).join('')}</select>
+   <button class=sec onclick="dry(${a.index},+$('dt${a.index}').value,+$('dm${a.index}').value)">♨️ Secar</button></div>`)+'</div>').join('')+
+  '<div class=st style="margin-top:6px">Toca una ranura (arriba) para cambiar su material y color.</div>'}
+function dry(i,t,m){if(!confirm(m?`¿Secar el ACE ${i+1} a ${t} °C durante ${m/60} h?`:`¿Parar el secado del ACE ${i+1}?`))return;
+ later(()=>{try{ask(()=>Kobra4App.cloudDry(i,t,m));alert('Hecho ✔ (tarda unos segundos en verse)')}catch(e){alert(e.message)}setTimeout(loadPrinter,4000)})}
+function editSlot(n){const s=status.slots.find(x=>x.slot==n);if(!s||!(status.ace||[]).length)return;
+ $('slotedit').innerHTML=`<div class=row style="margin-top:8px"><b>Ranura ${n}:</b><select id=emat>${MATS.map(m=>`<option ${m==s.type?'selected':''}>${m}</option>`).join('')}</select>
+ <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${n})">Guardar</button></div>`;$('acec').scrollIntoView({behavior:'smooth'})}
+function saveSlot(n){later(()=>{try{ask(()=>Kobra4App.cloudSlot(n,$('emat').value,$('ecol').value));$('slotedit').innerHTML='<div class=okc>Guardado ✔ (tarda unos segundos en verse)</div>'}
+ catch(e){alert(e.message)}setTimeout(loadPrinter,4000)})}
+let saved=[];
+function loadSaved(){try{const d=ask(()=>Kobra4App.savedList());saved=d.items||[];
+ $('savedt').textContent=d.t?'copiado del PC el '+new Date(d.t*1000).toLocaleDateString('es-ES'):'';drawSaved()}catch(e){$('saved').innerHTML='<span class=err>'+esc(e.message)+'</span>'}}
+function drawSaved(){const q=($('ssearch').value||'').trim().toLowerCase();const it=saved.filter(x=>!q||(x.name+' '+(x.label||'')).toLowerCase().includes(q));
+ $('saved').innerHTML=it.length?it.map(x=>`<div class=file>${x.img?`<img src="${x.img}" alt="">`:'<img alt="">'}`+
+  `<div class=n>${x.pinned?'📌 ':''}${esc(x.name)}<div class=st>${esc(x.summary||'')}${x.cost&&!(x.summary||'').includes('€')?' · '+esc(x.cost):''}<br>${esc(x.label||'')}</div></div>`+
+  `<button onclick="printSaved('${esc(x.id)}')">🖨️</button></div>`).join(''):
+  `<span class=st>${saved.length?'Nada coincide con la búsqueda.':'Todavía no hay nada: se copia del PC cuando la app lo encuentra (lo que laminas se sube a tu nube de Anycubic).'}</span>`}
+function printSaved(id,force){const x=saved.find(z=>z.id==id);
+ if(!force&&!confirm('¿Imprimir «'+x.name+'»? Comprueba que la cama está libre.'))return;
+ $('msg').innerHTML='<span class=st>Mandando a la impresora…</span>';document.querySelectorAll('button').forEach(b=>b.disabled=true);
+ later(()=>{let again=false;try{const used=ask(()=>Kobra4App.cloudPrintSaved(id,+$('slot').value,$('level').checked,!!force));
+   $('msg').innerHTML='<span class=okc>🖨️ Imprimiendo «'+esc(x.name)+'» ('+esc(used)+')</span>'}
+  catch(e){if(!force&&e.message.startsWith('⚠️ Filamento justo')&&confirm(e.message+'\n\n¿Imprimir de todas formas?'))again=true;
+   else $('msg').innerHTML='<span class=err>'+esc(e.message)+'</span>'}
+  document.querySelectorAll('button').forEach(b=>b.disabled=false);if(again)printSaved(id,true);else{$('msg').scrollIntoView({behavior:'smooth'});loadPrinter()}})}
+function loadHistory(){later(()=>{try{const h=ask(()=>Kobra4App.cloudHistory());
+ $('hist').innerHTML=h.length?h.map(x=>`<div class=file>${x.image?`<img src="${esc(x.image)}" alt="">`:'<img alt="">'}<div class=n>${esc(x.name)}<div class=st>`+
+  `<span class="${x.ok?'okc':x.running?'':'err'}">${esc(x.state)}</span>${x.t?' · '+new Date(x.t*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}</div></div></div>`).join(''):'<span class=st>Sin impresiones recientes.</span>'}
+ catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message)+'</span>'}})}
+function loadPrinter(){later(()=>{try{status=ask(()=>Kobra4App.cloudStatus());drawPrinter();drawAce()}
  catch(e){$('printer').innerHTML='<span class=err>'+esc(e.message)+'</span>'}})}
 function loadFiles(){$('files').innerHTML='<span class=st>Cargando…</span>';later(()=>{try{files=ask(()=>Kobra4App.cloudFiles());drawFiles()}
  catch(e){$('files').innerHTML='<span class=err>'+esc(e.message)+'</span>'}})}
@@ -63,5 +103,5 @@ function printFile(id){const f=files.find(x=>x.id==id);
   document.querySelectorAll('button').forEach(b=>b.disabled=false);loadPrinter()})}
 function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
  later(()=>{try{ask(()=>Kobra4App.cloudControl(a))}catch(e){alert(e.message)}setTimeout(loadPrinter,1500)})}
-loadPrinter();setTimeout(loadFiles,100);setInterval(loadPrinter,20000);
+loadPrinter();loadSaved();setTimeout(loadFiles,100);setInterval(loadPrinter,20000);
 </script></body></html>

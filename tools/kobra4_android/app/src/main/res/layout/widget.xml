@@ -54,5 +54,41 @@
         android:text="Abre la app para configurarla"
         android:textColor="#444444"
         android:textSize="13sp" />
+
+    <LinearLayout
+        android:id="@+id/widget_buttons"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/widget_pause"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="#E5E7EB"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
+            android:text="⏸️ Pausa"
+            android:textColor="#111111"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/widget_stop"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="#FEE2E2"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
+            android:text="⏹️ Detener"
+            android:textColor="#991B1B"
+            android:textSize="13sp" />
+    </LinearLayout>
     </LinearLayout>
 </LinearLayout>

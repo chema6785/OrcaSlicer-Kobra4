@@ -147,6 +147,21 @@ public class MainActivity extends Activity {
         askNotifications();
         KobraService.start(this);
         load(getIntent().getStringExtra(EXTRA_PATH));
+        if (getIntent().getBooleanExtra(EXTRA_STOP, false)) confirmStop();
+    }
+
+    static final String EXTRA_STOP = "stop";
+
+    /** The widget's ⏹️: stopping cannot be undone, so it asks first. */
+    private void confirmStop() {
+        getIntent().removeExtra(EXTRA_STOP);
+        new android.app.AlertDialog.Builder(this).setTitle("¿Detener la impresión?")
+                .setMessage("No se puede reanudar después.")
+                .setNegativeButton("No", null)
+                .setPositiveButton("Detener", (d, w) -> new Thread(() -> {
+                    String msg = WidgetAction.control(this, "stop");
+                    runOnUiThread(() -> android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show());
+                }).start()).show();
     }
 
     @Override
@@ -154,6 +169,10 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         String path = intent.getStringExtra(EXTRA_PATH);
         if (path != null && web != null) load(path);
+        if (intent.getBooleanExtra(EXTRA_STOP, false)) {
+            setIntent(intent);
+            confirmStop();
+        }
     }
 
     /** Finds which address answers (home or Tailscale) and opens the page there, logged in. */
@@ -336,6 +355,47 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String cloudPrint(int id, String url, int slot, boolean level) {
             return answer(() -> Cloud.print(MainActivity.this, id, url, slot, level));
+        }
+
+        @JavascriptInterface
+        public String cloudPrintSaved(String id, int slot, boolean level, boolean force) {
+            return answer(() -> {
+                org.json.JSONArray items = Cloud.savedCache(MainActivity.this).optJSONArray("items");
+                for (int i = 0; items != null && i < items.length(); i++) {
+                    org.json.JSONObject x = items.getJSONObject(i);
+                    if (!id.equals(x.optString("id"))) continue;
+                    org.json.JSONArray paint = x.optJSONArray("paint");
+                    return Cloud.print(MainActivity.this, x.getLong("cloud"), "", paint == null ? new org.json.JSONArray() : paint,
+                            x.optJSONArray("usage"), x.optString("gcode", x.optString("name")), slot, level, force);
+                }
+                throw new Exception("Esa impresión ya no está guardada");
+            });
+        }
+
+        @JavascriptInterface
+        public String savedList() {
+            return answer(() -> Cloud.savedCache(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public String cloudHistory() {
+            return answer(() -> Cloud.history(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public String cloudDry(int unit, int temp, int minutes) {
+            return answer(() -> {
+                Cloud.dry(MainActivity.this, unit, temp, minutes);
+                return "ok";
+            });
+        }
+
+        @JavascriptInterface
+        public String cloudSlot(int slot, String type, String colour) {
+            return answer(() -> {
+                Cloud.setSlot(MainActivity.this, slot, type, colour);
+                return "ok";
+            });
         }
 
         @JavascriptInterface
