@@ -165,6 +165,26 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
 - `py k4gui.py` abre el programa sin compilar (QR y bandeja con `pip install qrcode pillow pystray`).
 - `py k4server.py --check` comprueba token, impresora, ranuras y recetas con `config.json`.
 
+## Mantener el fork
+
+chema6785 decidió (2026-12-08) mantener el fork por su cuenta, sin esperar a JeyciHouses1986:
+
+- `main` es la versión estable que instala. Cada 1–2 meses (o cuando salga una OrcaSlicer nueva), una rama que fusiona
+  `OrcaSlicer/OrcaSlicer` main (remoto `upstream`) — como `orca-upstream-fixes` (commits escogidos) u `orca-full-merge`
+  (todo) —, compilada con `build_all.yml` por `workflow_dispatch`, y comparada laminando sus modelos reales con el Orca
+  instalado antes de que la instale. Solo pasa a `main` si él lo dice.
+- Vigilar el fork de JeyciHouses1986: traer sus arreglos de la Kobra 4; los generales, devolverlos por PR desde
+  `feature/kobra4-server-mode`.
+- PR 17532 de OrcaSlicer (perfil de la Kobra 4): si se fusiona, conservar los perfiles del fork
+  (`printer_agent: anycubic`) y quedarse con sus correcciones.
+- Aviso semanal: `.github/workflows/kobra4_upstream_watch.yml` (lunes 06:17 UTC; también `workflow_dispatch`) corre
+  `upstream_watch.py`: release y nightly de OrcaSlicer, commits/releases de Jeyci y estado de la PR 17532. Guarda lo
+  visto en el issue "Vigilancia del fork" y comenta lo nuevo (GitHub avisa); con el secreto `KOBRA4_NTFY_TOPIC`,
+  también por ntfy. Action y no tarea de Windows: funciona con el PC apagado y ya tiene token de GitHub.
+- Anycubic Slicer Next (2.0.0.7, basado en OrcaSlicer 2.3.1-alpha) trae casi los mismos perfiles de la Kobra 4. Su
+  purga es fija (280 mm³ ×1) frente a la de Orca por colores (×0,3): con un modelo pintado gasta unas 3 veces más
+  filamento. Sus perfiles se sacan del .deb de su repositorio apt oficial sin instalar nada.
+
 ## Gastar pocos tokens (chema6785 lo pide)
 
 - **Nunca leas `k4server.py` entero** (~1.800 líneas, la página del móvil dentro). Localiza con
