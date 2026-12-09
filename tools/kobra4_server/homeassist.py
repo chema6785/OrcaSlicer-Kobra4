@@ -9,6 +9,7 @@ The WebSocket client is a small standard-library one (RFC 6455: masked text fram
 Sensors go through HA's REST API: `POST /api/states/sensor.kobra4_*`."""
 
 import base64
+import http.client
 import json
 import os
 import secrets
@@ -23,6 +24,7 @@ import urllib.request
 
 SPOOLMAN_ADDON = "2c829f0e_spoolman_ingress"
 CONNECT_TRIES = 3  # attempts to open a connection to Home Assistant before giving up
+RETRY_WAIT = (2, 5)  # s before the 2nd and 3rd attempts: the Nabu Casa tunnel takes a few seconds to come back
 SESSION_AGE = 600  # s an ingress session is reused (HA lets an unused one expire after 15 min)
 LOW_STOCK = 250    # g: below this a material+colour goes on the shopping list
 
@@ -136,6 +138,7 @@ class HomeAssistant:
         self.addon = (addon or SPOOLMAN_ADDON).strip()
         self._ingress = ("", "", 0.0)  # (entry, session, when)
         self.lock = threading.Lock()
+        self._conn, self._conn_lock = None, threading.Lock()  # one kept-alive HTTPS connection for the REST calls
 
     @property
     def configured(self) -> bool:
@@ -151,7 +154,7 @@ class HomeAssistant:
             except (OSError, ssl.SSLError) as e:  # Nabu Casa now and then drops a connection while it opens
                 if attempt == CONNECT_TRIES - 1:
                     raise HAError(f"No se pudo conectar con Home Assistant: {e}")
-                time.sleep(attempt + 1)
+                time.sleep(RETRY_WAIT[attempt])
         try:
             msg = ws.recv()
             if msg.get("type") == "auth_required":
@@ -193,9 +196,37 @@ class HomeAssistant:
             return self._ingress[0], self._ingress[1]
 
     def _http(self, req, timeout=20):
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = resp.read()
-        return json.loads(data) if data.strip() else None
+        """Sends a urllib Request over one connection kept open between calls: through Nabu Casa every new
+        connection is a new TLS handshake through its tunnel, and those are what fail now and then. Raises
+        urllib.error.HTTPError for an error status, OSError or http.client.HTTPException when the connection fails."""
+        parts = urllib.parse.urlsplit(req.full_url)
+        target = parts.path + ("?" + parts.query if parts.query else "")
+        with self._conn_lock:
+            for fresh in (False, True):
+                if self._conn is None or fresh:
+                    if self._conn is not None:
+                        self._conn.close()
+                    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+                    self._conn = kind(parts.hostname, parts.port, timeout=timeout)
+                conn = self._conn
+                kept = conn.sock is not None
+                sent = False
+                try:
+                    conn.request(req.get_method(), target, body=req.data, headers=dict(req.header_items()))
+                    sent = True
+                    resp = conn.getresponse()
+                    data = resp.read()
+                except (http.client.HTTPException, OSError):
+                    conn.close()
+                    self._conn = None
+                    # A kept connection the server had closed meanwhile: once more on a new one, unless a change
+                    # may have got there (it must never be applied twice)
+                    if kept and not fresh and (not sent or req.get_method() == "GET"):
+                        continue
+                    raise
+                if resp.status >= 400:
+                    raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, None)
+                return json.loads(data) if data.strip() else None
 
     def spoolman(self, method: str, path: str, body=None):
         """Spoolman's REST API (path after /api/v1, e.g. "/spool"). Raises HAError."""
@@ -216,11 +247,11 @@ class HomeAssistant:
                 raise HAError(f"Spoolman respondió {e.code}")
             except ValueError as e:
                 raise HAError(f"No se pudo hablar con Spoolman: {e}")
-            except (urllib.error.URLError, OSError) as e:
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 dropped += 1  # a dropped connection, as above: try again (a GET only, never a change twice)
                 if method != "GET" or dropped >= CONNECT_TRIES:
                     raise HAError(f"No se pudo hablar con Spoolman: {e}")
-                time.sleep(dropped)
+                time.sleep(RETRY_WAIT[dropped - 1])
 
     def set_state(self, entity: str, state, attributes: dict = None):
         """Creates or updates an entity's state (it lives until HA restarts; the next update brings it back)."""
@@ -232,7 +263,7 @@ class HomeAssistant:
             return self._http(req)
         except urllib.error.HTTPError as e:
             raise HAError(f"Home Assistant respondió {e.code}" + (" (¿token?)" if e.code == 401 else ""))
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             raise HAError(f"No se pudo hablar con Home Assistant: {e}")
 
 

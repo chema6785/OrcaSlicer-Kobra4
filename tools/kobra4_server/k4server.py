@@ -591,6 +591,12 @@ class Jobs:
             summary["links"] = self.spools.links()
             homeassist.save_json(path, summary)
         except homeassist.HAError as e:
+            last = cached if cached is not None else {}
+            if not last.get("offline") and time.time() - float(last.get("t") or 0) < STOCK_GRACE:
+                # One dropped connection is common through Nabu Casa: keep the fresh copy, try again in a minute
+                self._stock_cache = (time.time() - max(0.0, max_age - 60), last)
+                log(f"  (Spoolman: {e}; sigo con la copia de hace {int((time.time() - float(last.get('t') or 0)) / 60)} min)")
+                return last
             try:
                 with open(path, encoding="utf-8") as f:
                     summary = json.load(f)
@@ -1626,6 +1632,7 @@ class Jobs:
 
 
 PHOTO_EVERY = 300     # s between camera photos while printing
+STOCK_GRACE = 1800    # s a copy of the Spoolman stock still counts as fresh when Home Assistant does not answer
 FAIL_EVERY = 90       # s between them with the failure watch on
 PHOTO_FRESH = 1200    # s a photo is shown for
 PHOTO_TIMEOUT = 45    # s to wait for the camera to send a frame

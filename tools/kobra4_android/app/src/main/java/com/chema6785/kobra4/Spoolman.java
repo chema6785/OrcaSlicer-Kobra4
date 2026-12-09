@@ -90,6 +90,7 @@ final class Spoolman {
     }
 
     private static final int CONNECT_TRIES = 3;  // homeassist.CONNECT_TRIES
+    private static final long[] RETRY_WAIT_MS = {2000, 5000};  // homeassist.RETRY_WAIT
 
     /** Nabu Casa now and then drops a connection while it opens: try again before giving up. */
     private static HaSocket open(String url) throws IOException {
@@ -99,7 +100,7 @@ final class Spoolman {
             } catch (IOException e) {
                 if (attempt >= CONNECT_TRIES) throw e;
                 try {
-                    Thread.sleep(1000L * attempt);
+                    Thread.sleep(RETRY_WAIT_MS[attempt - 1]);
                 } catch (InterruptedException i) {
                     throw e;
                 }
@@ -156,7 +157,7 @@ final class Spoolman {
                 code = conn.getResponseCode();
             } catch (IOException e) {  // a dropped connection: again, but never a change twice
                 if (!"GET".equals(method) || ++dropped >= CONNECT_TRIES) throw new Exception("No se pudo hablar con Spoolman: " + e.getMessage());
-                Thread.sleep(1000L * dropped);
+                Thread.sleep(RETRY_WAIT_MS[dropped - 1]);
                 continue;
             }
             if ((code == 401 || code == 403) && attempt == 0) {  // the session expired

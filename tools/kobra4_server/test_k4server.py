@@ -1340,6 +1340,9 @@ class SpoolmanServer(V27Server):
                 self.assertIn("PLA", texts[0])
                 fake.down = True
                 stock = jobs.stock(max_age=0)
+                self.assertFalse(stock.get("offline"))  # one drop: the copy of a moment ago, no warning
+                with unittest.mock.patch.object(k4server, "STOCK_GRACE", 0):
+                    stock = jobs.stock(max_age=0)
                 self.assertTrue(stock["offline"])
                 self.assertEqual(len(stock["spools"]), 3)  # the last copy (also for the app)
             finally:

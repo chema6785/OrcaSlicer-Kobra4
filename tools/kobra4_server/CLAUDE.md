@@ -37,7 +37,10 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 - `homeassist.py` — Home Assistant por la URL de Nabu Casa con un token de larga duración (`ha_url`, `ha_token`,
   `spoolman_addon` en `config.json`; los pega chema6785 en la ventana, nunca los escribas tú). WebSocket propio
   (RFC 6455, sin librerías) → `supervisor/api` `/addons/<slug>/info` (`ingress_entry`) y `/ingress/session`; luego
-  Spoolman en `<ha>/<ingress_entry>/api/v1/...` con la cookie `ingress_session` (se renueva sola si da 401). Sensores
+  Spoolman en `<ha>/<ingress_entry>/api/v1/...` con la cookie `ingress_session` (se renueva sola si da 401). El PC y HA
+  están en casas distintas (solo Nabu Casa, que corta a veces el saludo TLS): una conexión HTTPS que se mantiene
+  abierta (`_http`), reintentos (`CONNECT_TRIES`, `RETRY_WAIT`; los cambios nunca se repiten) y `STOCK_GRACE` (una
+  copia de menos de 30 min se usa sin avisar). Sensores
   `sensor.kobra4_*` por `POST /api/states` (`Publisher`, solo si cambian). `stock_summary` agrupa por material+color.
   En `spools.py`: `link` ranura→bobina de Spoolman, `pending` (gramos por mandar con `PUT /spool/{id}/use`) y `flush`.
   `Jobs.spoolman_tick` cada minuto (gasto + aviso 🛒 una vez por color); copia en `guardados/stock.json`
