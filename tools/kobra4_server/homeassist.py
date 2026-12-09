@@ -1,0 +1,360 @@
+"""Home Assistant from far away (Nabu Casa): printer sensors and the Spoolman add-on.
+
+Spoolman runs as an HA add-on that only has ingress (no port of its own) and no login of its own, and HA is in another
+house. So nothing opens a port: with an HA long-lived token,
+  1. the HA WebSocket (`/api/websocket`) asks the Supervisor (`supervisor/api`) for the add-on's ingress entry
+     (`/addons/<slug>/info`) and an ingress session (`/ingress/session`);
+  2. Spoolman's REST API is then `https://<ha>/<ingress entry>/api/v1/...` with the cookie `ingress_session=<session>`.
+The WebSocket client is a small standard-library one (RFC 6455: masked text frames out, plain frames in).
+Sensors go through HA's REST API: `POST /api/states/sensor.kobra4_*`."""
+
+import base64
+import json
+import os
+import secrets
+import socket
+import ssl
+import struct
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SPOOLMAN_ADDON = "2c829f0e_spoolman_ingress"
+SESSION_AGE = 600  # s an ingress session is reused (HA lets an unused one expire after 15 min)
+LOW_STOCK = 250    # g: below this a material+colour goes on the shopping list
+
+
+class HAError(Exception):
+    pass
+
+
+# ---- A tiny WebSocket client ----
+
+def ws_frame(text: str, opcode: int = 1) -> bytes:
+    """A masked client frame (every client frame must be masked)."""
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    head = bytes([0x80 | opcode])
+    n = len(data)
+    if n < 126:
+        head += bytes([0x80 | n])
+    elif n < 65536:
+        head += bytes([0x80 | 126]) + struct.pack(">H", n)
+    else:
+        head += bytes([0x80 | 127]) + struct.pack(">Q", n)
+    mask = secrets.token_bytes(4)
+    return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+
+def ws_read(read) -> tuple:
+    """(opcode, payload) of the next frame; `read(n)` returns exactly n bytes. Continuations are joined."""
+    payload, first = b"", None
+    while True:
+        b1, b2 = read(2)
+        opcode, n = b1 & 0x0F, b2 & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", read(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", read(8))[0]
+        mask = read(4) if b2 & 0x80 else b""
+        data = read(n) if n else b""
+        if mask:
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        if opcode >= 8:  # control frames come whole, between fragments too
+            return opcode, data
+        first = opcode if first is None else first
+        payload += data
+        if b1 & 0x80:
+            return first, payload
+
+
+class WebSocket:
+    def __init__(self, url: str, timeout: float = 20):
+        parts = urllib.parse.urlsplit(url)
+        secure = parts.scheme in ("wss", "https")
+        host, port = parts.hostname, parts.port or (443 if secure else 80)
+        sock = socket.create_connection((host, port), timeout=timeout)
+        if secure:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        self.sock = sock
+        key = base64.b64encode(secrets.token_bytes(16)).decode()
+        path = parts.path or "/"
+        hostport = host if parts.port is None else f"{host}:{parts.port}"
+        sock.sendall((f"GET {path} HTTP/1.1\r\nHost: {hostport}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = sock.recv(1)
+            if not chunk:
+                raise HAError("Home Assistant cerró la conexión")
+            head += chunk
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise HAError("Home Assistant no aceptó la conexión: " + head.split(b"\r\n", 1)[0].decode("latin-1"))
+
+    def _read(self, n: int) -> bytes:
+        out = b""
+        while len(out) < n:
+            chunk = self.sock.recv(n - len(out))
+            if not chunk:
+                raise HAError("Home Assistant cerró la conexión")
+            out += chunk
+        return out
+
+    def send(self, obj):
+        self.sock.sendall(ws_frame(json.dumps(obj)))
+
+    def recv(self):
+        while True:
+            opcode, data = ws_read(self._read)
+            if opcode == 8:
+                raise HAError("Home Assistant cerró la conexión")
+            if opcode == 9:  # ping → pong
+                self.sock.sendall(ws_frame(data, 10))
+                continue
+            if opcode in (1, 2):
+                return json.loads(data.decode("utf-8"))
+
+    def close(self):
+        try:
+            self.sock.sendall(ws_frame(b"", 8))
+        except OSError:
+            pass
+        self.sock.close()
+
+
+# ---- Home Assistant ----
+
+class HomeAssistant:
+    """url: the HA address (the Nabu Casa one, https://xxxx.ui.nabu.casa); token: a long-lived access token of an
+    administrator (the Supervisor calls need one)."""
+
+    def __init__(self, url: str, token: str, addon: str = SPOOLMAN_ADDON):
+        self.url = (url or "").strip().rstrip("/")
+        self.token = (token or "").strip()
+        self.addon = (addon or SPOOLMAN_ADDON).strip()
+        self._ingress = ("", "", 0.0)  # (entry, session, when)
+        self.lock = threading.Lock()
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.url.startswith(("http://", "https://")) and self.token)
+
+    def ws_calls(self, calls: list) -> list:
+        """Runs several WebSocket commands in one connection; their results in order. Raises HAError."""
+        ws_url = ("wss:" if self.url.startswith("https") else "ws:") + self.url.split(":", 1)[1] + "/api/websocket"
+        try:
+            ws = WebSocket(ws_url)
+        except (OSError, ssl.SSLError) as e:
+            raise HAError(f"No se pudo conectar con Home Assistant: {e}")
+        try:
+            msg = ws.recv()
+            if msg.get("type") == "auth_required":
+                ws.send({"type": "auth", "access_token": self.token})
+                msg = ws.recv()
+            if msg.get("type") != "auth_ok":
+                raise HAError("Home Assistant no aceptó el token (créalo en tu perfil → Seguridad → Tokens de "
+                              "acceso de larga duración)")
+            out = []
+            for i, call in enumerate(calls, 1):
+                ws.send(dict(call, id=i))
+                while True:
+                    msg = ws.recv()
+                    if msg.get("id") == i and msg.get("type") == "result":
+                        break
+                if not msg.get("success"):
+                    err = msg.get("error") or {}
+                    raise HAError(f"Home Assistant: {err.get('message') or err.get('code') or 'error'}")
+                out.append(msg.get("result"))
+            return out
+        except (OSError, ValueError) as e:
+            raise HAError(f"Se cortó la conexión con Home Assistant: {e}")
+        finally:
+            ws.close()
+
+    def ingress(self, fresh: bool = False) -> tuple:
+        """(ingress entry path, session) of the Spoolman add-on."""
+        with self.lock:
+            entry, session, when = self._ingress
+            if fresh or not session or time.time() - when > SESSION_AGE:
+                info, sess = self.ws_calls([
+                    {"type": "supervisor/api", "endpoint": f"/addons/{self.addon}/info", "method": "get"},
+                    {"type": "supervisor/api", "endpoint": "/ingress/session", "method": "post"}])
+                entry = (info or {}).get("ingress_entry") or (info or {}).get("ingress_url") or ""
+                session = (sess or {}).get("session") or ""
+                if not entry or not session:
+                    raise HAError("El complemento Spoolman no tiene acceso por ingress (¿está instalado y en marcha?)")
+                self._ingress = (entry.rstrip("/"), session, time.time())
+            return self._ingress[0], self._ingress[1]
+
+    def _http(self, req, timeout=20):
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+        return json.loads(data) if data.strip() else None
+
+    def spoolman(self, method: str, path: str, body=None):
+        """Spoolman's REST API (path after /api/v1, e.g. "/spool"). Raises HAError."""
+        for attempt in (0, 1):
+            entry, session = self.ingress(fresh=bool(attempt))
+            req = urllib.request.Request(f"{self.url}{entry}/api/v1{path}", method=method,
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Cookie": f"ingress_session={session}",
+                                                  "Content-Type": "application/json", "User-Agent": "Kobra4Server"})
+            try:
+                return self._http(req)
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403) and not attempt:
+                    continue  # the session expired: ask for a new one
+                raise HAError(f"Spoolman respondió {e.code}")
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                raise HAError(f"No se pudo hablar con Spoolman: {e}")
+
+    def set_state(self, entity: str, state, attributes: dict = None):
+        """Creates or updates an entity's state (it lives until HA restarts; the next update brings it back)."""
+        req = urllib.request.Request(f"{self.url}/api/states/{entity}", method="POST",
+                                     data=json.dumps({"state": state, "attributes": attributes or {}}).encode(),
+                                     headers={"Authorization": f"Bearer {self.token}",
+                                              "Content-Type": "application/json", "User-Agent": "Kobra4Server"})
+        try:
+            return self._http(req)
+        except urllib.error.HTTPError as e:
+            raise HAError(f"Home Assistant respondió {e.code}" + (" (¿token?)" if e.code == 401 else ""))
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise HAError(f"No se pudo hablar con Home Assistant: {e}")
+
+
+# ---- Spoolman data ----
+
+def _hex(colour) -> str:
+    text = str(colour or "").lstrip("#")[:6]
+    return "#" + text.upper() if len(text) == 6 else ""
+
+
+def _rgb(colour) -> list:
+    text = _hex(colour).lstrip("#")
+    return [int(text[i:i + 2], 16) for i in (0, 2, 4)] if text else [0, 0, 0]
+
+
+def colour_distance(a, b) -> float:
+    """A rough perceptual distance between two #RRGGBB colours (weighted RGB, 0-~765)."""
+    (r1, g1, b1), (r2, g2, b2) = _rgb(a), _rgb(b)
+    mean = (r1 + r2) / 2
+    return ((2 + mean / 256) * (r1 - r2) ** 2 + 4 * (g1 - g2) ** 2 + (2 + (255 - mean) / 256) * (b1 - b2) ** 2) ** 0.5
+
+
+SAME_COLOUR = 60  # colour_distance under which two spools count as the same colour
+
+
+def material_key(material: str) -> str:
+    """PLA, PLA+, "PLA Silk" → the family the printer and Spoolman agree on (upper case, first word)."""
+    return (str(material or "").upper().split(" ")[0] or "PLA").replace("PLA+", "PLA")
+
+
+def spool_view(spool: dict) -> dict:
+    """The fields the page, the app and the checks need from a Spoolman spool."""
+    fil = spool.get("filament") or {}
+    vendor = (fil.get("vendor") or {}).get("name") or ""
+    colour = _hex(fil.get("color_hex")) or _hex((str(fil.get("multi_color_hexes") or "").split(",") or [""])[0])
+    left = spool.get("remaining_weight")
+    if left is None and spool.get("initial_weight") is not None:
+        left = float(spool["initial_weight"]) - float(spool.get("used_weight") or 0)
+    return {"id": int(spool.get("id") or 0), "name": " ".join(x for x in (vendor, fil.get("name") or "") if x) or
+            f"Bobina {spool.get('id')}", "material": str(fil.get("material") or "PLA"), "color": colour or "#FFFFFF",
+            "left": round(max(0.0, float(left or 0))), "location": spool.get("location") or "",
+            "archived": bool(spool.get("archived"))}
+
+
+def stock_summary(spools: list, low: float = LOW_STOCK) -> dict:
+    """Spools grouped by material + colour: {"groups": [{"material", "color", "grams", "spools", "low"}],
+    "shopping": [the low groups], "spools": [spool_view...]}. Empty spools still count as a group (with 0 g), so a
+    colour that ran out shows up on the shopping list."""
+    views = [s if "left" in s and "filament" not in s else spool_view(s) for s in spools or []]
+    views = [v for v in views if not v.get("archived")]
+    groups = []
+    for v in sorted(views, key=lambda x: -x["left"]):
+        key = material_key(v["material"])
+        for g in groups:
+            if g["_key"] == key and colour_distance(g["color"], v["color"]) < SAME_COLOUR:
+                g["grams"] += v["left"]
+                g["spools"].append(v["id"])
+                break
+        else:
+            groups.append({"_key": key, "material": v["material"], "color": v["color"], "name": v["name"],
+                           "grams": v["left"], "spools": [v["id"]]})
+    for g in groups:
+        g["low"] = g["grams"] < low
+        g.pop("_key")
+    groups.sort(key=lambda g: (g["material"].upper(), g["color"]))
+    return {"groups": groups, "shopping": [g for g in groups if g["low"]], "spools": views, "low": low,
+            "t": int(time.time())}
+
+
+def same_kind(spools: list, material: str, colour: str, exclude: set = frozenset()) -> list:
+    """Views of the spools with the same material family and colour, fullest first."""
+    key = material_key(material)
+    return sorted((v for v in spools if v["id"] not in exclude and not v.get("archived") and
+                   material_key(v["material"]) == key and colour_distance(v["color"], colour) < SAME_COLOUR),
+                  key=lambda v: -v["left"])
+
+
+# ---- Home Assistant sensors ----
+
+def sensor_states(status: dict, last_notice: str = "") -> list:
+    """[(entity, state, attributes)] for the printer status of Jobs.printer_status (None: printer not reachable)."""
+    if not status:
+        return [("sensor.kobra4_estado", "desconectada", {"friendly_name": "Kobra 4 estado", "icon": "mdi:printer-3d"})]
+    job = status.get("job") or {}
+    state = job.get("state") or ("en línea" if status.get("online") else "desconectada")
+    if status.get("online") and not job and not status.get("busy"):
+        state = "libre"
+    remaining = max(0, int(job.get("remain_minutes", 0) or 0))
+    progress = max(0, int(job.get("progress", 0) or 0))
+    out = [
+        ("sensor.kobra4_estado", state, {"friendly_name": "Kobra 4 estado", "icon": "mdi:printer-3d",
+                                         "archivo": job.get("name") or "", "en_pausa": bool(job.get("paused"))}),
+        ("sensor.kobra4_progreso", progress, {"friendly_name": "Kobra 4 progreso",
+                                                              "unit_of_measurement": "%", "icon": "mdi:progress-clock"}),
+        ("sensor.kobra4_tiempo_restante", remaining,
+         {"friendly_name": "Kobra 4 tiempo restante", "unit_of_measurement": "min", "device_class": "duration",
+          "icon": "mdi:timer-sand"}),
+        ("sensor.kobra4_boquilla", max(0, status.get("nozzle") or 0), {"friendly_name": "Kobra 4 boquilla",
+                                                               "unit_of_measurement": "°C", "device_class": "temperature"}),
+        ("sensor.kobra4_cama", max(0, status.get("bed") or 0), {"friendly_name": "Kobra 4 cama", "unit_of_measurement": "°C",
+                                                        "device_class": "temperature"}),
+        ("sensor.kobra4_archivo", job.get("name") or "—", {"friendly_name": "Kobra 4 archivo", "icon": "mdi:file"}),
+        ("sensor.kobra4_ultimo_aviso", (last_notice or "—")[:250], {"friendly_name": "Kobra 4 último aviso",
+                                                                   "icon": "mdi:bell"}),
+    ]
+    slots = status.get("slots") or []
+    out.append(("sensor.kobra4_ace", sum(1 for s in slots if s.get("loaded")),
+                {"friendly_name": "Kobra 4 ACE (ranuras cargadas)", "icon": "mdi:printer-3d-nozzle",
+                 "ranuras": [{"ranura": s.get("slot"), "material": s.get("type") if s.get("loaded") else "vacía",
+                              "color": s.get("color"), "gramos": s.get("left")} for s in slots]}))
+    return out
+
+
+class Publisher:
+    """Sends the sensors when something changed (or every few minutes, so that they come back after HA restarts)."""
+    EVERY = 300
+
+    def __init__(self, ha: HomeAssistant):
+        self.ha = ha
+        self.sent = {}  # entity → (state, attributes, when)
+
+    def publish(self, status: dict, last_notice: str = "") -> int:
+        n = 0
+        for entity, state, attrs in sensor_states(status, last_notice):
+            old = self.sent.get(entity)
+            if old and old[0] == state and old[1] == attrs and time.time() - old[2] < self.EVERY:
+                continue
+            self.ha.set_state(entity, state, attrs)
+            self.sent[entity] = (state, attrs, time.time())
+            n += 1
+        return n
+
+
+def save_json(path: str, data):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".tmp", path)

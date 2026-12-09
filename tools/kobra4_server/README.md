@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 26 · creado por **chema6785**.*
+*Versión 28 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -74,6 +74,21 @@ retira la pieza y pulsa **Cama libre → imprimir la siguiente** (nunca empieza 
 con el mismo material y el color más parecido), se ven como "~X g" en cada ranura, y antes de imprimir te avisa si
 alguna ranura no tiene bastante.
 
+**📦 Spoolman (opcional, desde la v28):** si tienes [Spoolman](https://github.com/Donkie/Spoolman) como complemento de
+Home Assistant, el inventario vive allí (con la tara de cada bobina vacía, si pesas las bobinas) y Kobra 4 Server lo
+usa en vez de los gramos escritos a mano (ver *Home Assistant y Spoolman*):
+- En *✏️ Editar ranuras*, cada ranura se asocia a **una bobina de Spoolman**: solo salen las bobinas que tienes, y el
+  material y el color de la ranura del ACE se ponen solos.
+- Al terminar cada impresión, los **gramos reales** (del historial de la nube, repartidos por ranura) se restan de esa
+  bobina en Spoolman. Si Spoolman no responde, se guardan y se mandan después.
+- **📦 Stock**: lo que te queda por material y color, y la **🛒 lista de la compra** con los colores por debajo del
+  límite (250 g por defecto). Cuando un color baja del límite te llega un aviso (una vez).
+- **Filamento justo** cuenta también las bobinas de la estantería del mismo material y color: si con ellas llega,
+  solo avisa de que la tengas a mano para cambiarla; si ni con ellas llega, pregunta antes de imprimir.
+- Al elegir la ranura de cada color de un modelo pintado se ven las **bobinas en stock** más parecidas.
+- La app guarda una copia del stock y la lista de la compra para verlas con el PC apagado.
+- Sin Spoolman todo sigue como antes.
+
 **🎞️ Así se imprimió:** las fotos de la cámara (cada 5 min) de las 5 últimas impresiones, pasando como un vídeo.
 
 **💶 Filamento y gasto:** pon el precio por kilo de cada material (PLA, PETG, ABS…) y verás lo que cuesta cada pieza
@@ -94,7 +109,12 @@ a la nube como archivo **temporal**, que la impresora borra al terminar; por eso
 nube. Para guardar un modelo en Mi nube y reimprimirlo cuando quieras, usa "Solo subir a la nube" o "A la nube".
 
 **Enviar un modelo:**
-- Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace directo** al archivo.
+- Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace**: directo al archivo, o la **página del modelo** en
+  **Printables** o **Thingiverse**. El PC baja sus archivos (con varios, salen todos marcados para elegir, como con
+  un ZIP). Thingiverse necesita tu clave de app gratuita (thingiverse.com/developers → crear app → *App Token*) en
+  *Home Assistant, Spoolman y Thingiverse…* del programa. **MakerWorld** no deja descargar desde otros programas:
+  bájalo en el móvil y usa **Compartir → Kobra 4**. Si Printables o Thingiverse rechazan al PC (a veces bloquean
+  programas), el aviso te dice que hagas lo mismo.
 - **Visor 3D:** al elegir un STL, OBJ o 3MF (o un ZIP con ellos, o un archivo compartido desde Android) se ve el modelo
   en 3D sobre la cama de la Kobra 4, antes de laminar. Gira con un dedo, acerca con dos, o usa los botones *Frente*,
   *Lado* y *Arriba*. Debajo salen las **medidas** con la escala elegida y un aviso si no cabe en la cama (260 × 260 ×
@@ -312,6 +332,87 @@ PC no puede sacar una foto de él por su cuenta.
 
 En la app de ntfy puedes cambiar el sonido y la prioridad de ese tema.
 
+## Vigilancia de fallos (cámara)
+
+Con **"Vigilar fallos con la cámara"** en las opciones, mientras imprime el PC saca una foto cada 90 s (en vez de cada
+5 min) y la compara con las anteriores de la misma impresión. Si ve **una maraña de hilos** o **un cambio grande que
+se queda en el mismo sitio de la cama** (pieza despegada o movida) en dos fotos seguidas, te avisa con la foto y los
+botones **⏸️ Pausar** e **Ignorar** (en ntfy, con Tailscale activado; en la página, en la tarjeta de la impresora).
+*Ignorar* lo hace menos estricto para el resto de esa impresión. Con **"Pausar sola si ve un fallo"** pausa sin
+preguntar (nunca detiene: decides tú al ver la foto).
+
+**Experimental.** Probada solo con la foto real de tu cámara transformada (cama movida, cabezal, luz) y fallos
+dibujados encima: en esa simulación avisó en ~1 de cada 3 fallos y dio una falsa alarma en ~1 de cada 10 tramos de 12
+fotos normales. No había fotos de fallos reales para ajustarla. Por eso por defecto solo avisa y no pausa.
+
+Es una comparación de imágenes sencilla, sin inteligencia artificial: mira solo la zona de la cama (arriba a la
+izquierda de la imagen de la Kobra 4), ignora los primeros minutos y no avisa por una sola foto rara. Puede fallar:
+no ve los fallos lentos, y una mano dentro de la impresora o un cambio de luz fuerte pueden parecer un fallo.
+Guarda lo que mide de cada foto en `trabajo\fotos\<impresión>\vigilancia.jsonl` para ajustarlo con impresiones reales.
+
+## Home Assistant y Spoolman
+
+Kobra 4 Server habla con tu Home Assistant por **Nabu Casa** (aunque esté en otra casa), sin abrir puertos:
+
+1. En Home Assistant, en tu perfil → **Seguridad** → **Tokens de acceso de larga duración** → *Crear token*
+   (de un usuario administrador: hace falta para entrar en Spoolman por *ingress*). Cópialo.
+2. En el programa, **Home Assistant, Spoolman y Thingiverse…**: pega la dirección de Nabu Casa
+   (`https://….ui.nabu.casa`) y el token, y pulsa **Probar conexión** (debe decir "token correcto" y cuántas bobinas
+   tiene Spoolman). El token se queda solo en `config.json` de este PC.
+3. Reinicia el servidor.
+
+Spoolman (complemento `2c829f0e_spoolman_ingress`) no tiene contraseña propia ni puerto: el PC pide a Home Assistant
+una sesión de *ingress* y le habla a través de ella.
+
+**Sensores:** cada minuto (solo si algo cambió, y cada 5 min para que vuelvan tras reiniciar HA) se publican
+`sensor.kobra4_estado` (libre, imprimiendo, en pausa, desconectada…; atributos `archivo` y `en_pausa`),
+`sensor.kobra4_progreso` (%), `sensor.kobra4_tiempo_restante` (min), `sensor.kobra4_boquilla` y `sensor.kobra4_cama`
+(°C), `sensor.kobra4_archivo`, `sensor.kobra4_ultimo_aviso` y `sensor.kobra4_ace` (ranuras cargadas; el atributo
+`ranuras` lleva material, color y gramos de cada una). Se apagan en la misma ventana.
+
+Ejemplos de automatizaciones (en *Ajustes → Automatizaciones → YAML*):
+
+```yaml
+- alias: Kobra 4 terminada
+  triggers:
+    - trigger: state
+      entity_id: sensor.kobra4_estado
+      from: imprimiendo
+      to: libre
+  actions:
+    - action: notify.notify
+      data:
+        message: "La Kobra 4 ha terminado {{ state_attr('sensor.kobra4_estado', 'archivo') }}"
+
+- alias: Kobra 4 posible fallo
+  triggers:
+    - trigger: state
+      entity_id: sensor.kobra4_ultimo_aviso
+  conditions:
+    - condition: template
+      value_template: "{{ '🍝' in trigger.to_state.state }}"
+  actions:
+    - action: light.turn_on
+      target:
+        entity_id: light.taller
+      data:
+        color_name: red
+
+- alias: Kobra 4 quedan 10 minutos
+  triggers:
+    - trigger: numeric_state
+      entity_id: sensor.kobra4_tiempo_restante
+      below: 10
+  conditions:
+    - condition: state
+      entity_id: sensor.kobra4_estado
+      state: imprimiendo
+  actions:
+    - action: notify.notify
+      data:
+        message: "A la Kobra 4 le quedan menos de 10 minutos"
+```
+
 ## Recetas (atajos)
 
 Vienen cuatro: "PLA 0.4 estándar", "PLA 0.4 rápido", "PLA 0.4 con soportes" y "PETG 0.4 resistente". Se pueden
@@ -363,7 +464,10 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 ## Seguridad
 
 - La contraseña protege la página; elígela tú si la vas a usar fuera de casa.
-- `config.json` guarda tu token de Anycubic: no lo compartas ni lo subas a GitHub (ya está en `.gitignore`).
+- `config.json` guarda tu token de Anycubic (y, si los pones, el de Home Assistant y la clave de Thingiverse): no lo
+  compartas ni lo subas a GitHub (ya está en `.gitignore`). El token de Home Assistant da acceso a toda tu casa:
+  si dejas de usarlo, bórralo en tu perfil de HA.
+- Los botones *Pausar* / *Ignorar* del aviso de fallo llevan una clave de un solo aviso, que solo sirve para eso.
 - Antes de imprimir, el servidor comprueba que la impresora está conectada y libre, pero no puede saber si la cama
   está vacía.
 
@@ -391,6 +495,13 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   Sigue el planteamiento de [pyGCodeDecode](https://github.com/FAST-LB/pyGCodeDecode), reescrito sin librerías.
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
 - `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
+- `homeassist.py`: Home Assistant por Nabu Casa (WebSocket propio sin librerías para la sesión de *ingress*, sensores
+  por la API REST) y Spoolman (stock, lista de la compra, gasto por bobina).
+- `failwatch.py`: la vigilancia de fallos con las fotos de la cámara (sin librerías: la página de la cámara manda una
+  copia pequeña en gris).
+- `model_links.py`: enlaces de Printables (su API pública) y Thingiverse (su API, con tu clave) a los archivos.
+- `upstream_watch.py` + `.github/workflows/kobra4_upstream_watch.yml`: cada lunes mira OrcaSlicer, el fork de
+  JeyciHouses1986 y la PR 17532, y apunta las novedades en el issue "Vigilancia del fork".
 - `viewer.py`: el visor 3D de la página (WebGL, sin librerías), que lee STL, OBJ, 3MF y ZIP en el propio móvil.
 - `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `kobra4_server_exe.yml` lo compila en
   `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.

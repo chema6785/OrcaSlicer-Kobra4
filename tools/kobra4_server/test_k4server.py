@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -999,8 +1000,15 @@ class SpoolsTest(unittest.TestCase):
             s.account([self.project(9, [20], name="otra.gcode", types="PLA", colours=[[0, 0, 250]])], lambda: slots)
             self.assertEqual(s.remaining()["2"], 200)
             self.assertEqual(s.shortage([500, 1], [{"paint_index": 0, "ams_index": 1}]),
-                             ["la ranura 2 necesita ~500 g y le quedan ~200 g"])
-            self.assertEqual(s.shortage([5], [{"paint_index": 0, "ams_index": 0}]), [])
+                             (["la ranura 2 necesita ~500 g y le quedan ~200 g"], []))
+            self.assertEqual(s.shortage([5], [{"paint_index": 0, "ams_index": 0}]), ([], []))
+            # a spare of the same colour on the shelf: a note, not a problem; too small: still a problem
+            spare = lambda slot: [("la bobina Negra de la estantería", 400)]
+            problems, notes = s.shortage([500], [{"paint_index": 0, "ams_index": 1}], spare=spare)
+            self.assertEqual(problems, [])
+            self.assertIn("ten a mano la bobina Negra de la estantería (~400 g)", notes[0])
+            problems, _ = s.shortage([900], [{"paint_index": 0, "ams_index": 1}], spare=spare)
+            self.assertIn("ni con", problems[0])
             s.set(2, 0)
             self.assertNotIn("2", s.remaining())
             with self.assertRaises(ValueError):
@@ -1096,6 +1104,406 @@ class V27Server(unittest.TestCase):
             finally:
                 jobs.close()
 
+
+# ---- v28: model page links, Spoolman + Home Assistant (fakes), failure watch (fake frames) ----
+
+class FakeHA:
+    """A fake Home Assistant on 127.0.0.1: the WebSocket (auth + supervisor/api), Spoolman behind ingress (cookie
+    ingress_session) and the REST states API."""
+    TOKEN, ENTRY, SESSION = "tok-123", "/api/hassio_ingress/ENTRY", "sess-1"
+
+    def __init__(self, spools=None):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import homeassist
+        fake = self
+        self.spools = spools or []
+        self.states, self.uses, self.sessions, self.down = {}, [], 0, False
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                data = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == "/api/websocket":
+                    return self.websocket()
+                self.spoolman()
+
+            def do_PUT(self):
+                self.spoolman()
+
+            def do_POST(self):
+                if self.path.startswith("/api/states/"):
+                    if self.headers.get("Authorization") != "Bearer " + fake.TOKEN:
+                        return self._json(401, {"message": "no"})
+                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    fake.states[self.path.rsplit("/", 1)[1]] = body
+                    return self._json(200, body)
+                self.spoolman()
+
+            def spoolman(self):
+                if fake.down:
+                    return self._json(502, {})
+                if f"ingress_session={fake.SESSION}" not in self.headers.get("Cookie", ""):
+                    return self._json(401, {})
+                path = self.path.split(fake.ENTRY + "/api/v1", 1)[-1]
+                if path == "/health":
+                    return self._json(200, {"status": "healthy"})
+                if path.startswith("/spool?"):
+                    return self._json(200, fake.spools)
+                if path.endswith("/use") and self.command == "PUT":
+                    sid = int(path.split("/")[2])
+                    grams = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["use_weight"]
+                    fake.uses.append((sid, grams))
+                    for sp in fake.spools:
+                        if sp["id"] == sid:
+                            sp["remaining_weight"] -= grams
+                    return self._json(200, {})
+                self._json(404, {})
+
+            def websocket(self):
+                import base64
+                import hashlib
+                key = self.headers["Sec-WebSocket-Key"]
+                accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+                self.send_response(101)
+                self.send_header("Upgrade", "websocket")
+                self.send_header("Connection", "Upgrade")
+                self.send_header("Sec-WebSocket-Accept", accept.decode())
+                self.end_headers()
+                self.wfile.flush()
+
+                def send(obj):  # server frames are not masked
+                    data = json.dumps(obj).encode()
+                    head = bytes([0x81]) + (bytes([len(data)]) if len(data) < 126 else bytes([126]) + len(data).to_bytes(2, "big"))
+                    self.wfile.write(head + data)
+                    self.wfile.flush()
+
+                def recv():
+                    op, data = homeassist.ws_read(self.rfile.read)
+                    return None if op == 8 else json.loads(data)
+                send({"type": "auth_required"})
+                msg = recv()
+                if msg.get("access_token") != fake.TOKEN:
+                    return send({"type": "auth_invalid"})
+                send({"type": "auth_ok"})
+                while True:
+                    msg = recv()
+                    if msg is None:
+                        return
+                    send({"type": "event", "id": 99})  # noise the client must skip
+                    if msg.get("endpoint") == "/ingress/session":
+                        fake.sessions += 1
+                        send({"id": msg["id"], "type": "result", "success": True, "result": {"session": fake.SESSION}})
+                    elif msg.get("endpoint", "").endswith("/info"):
+                        send({"id": msg["id"], "type": "result", "success": True,
+                              "result": {"ingress_entry": fake.ENTRY}})
+                    else:
+                        send({"id": msg["id"], "type": "result", "success": False, "error": {"message": "nope"}})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def spool(sid, material, colour, left, name="Negro"):
+    return {"id": sid, "remaining_weight": left, "archived": False, "location": "",
+            "filament": {"name": name, "material": material, "color_hex": colour, "vendor": {"name": "Marca"}}}
+
+
+class HomeAssistantTest(unittest.TestCase):
+    def test_websocket_frames(self):
+        import homeassist
+        for text in ("hola", "x" * 300, "y" * 70000):
+            frame = homeassist.ws_frame(text)
+            pos = [0]
+
+            def read(n):
+                pos[0] += n
+                return frame[pos[0] - n:pos[0]]
+            self.assertEqual(homeassist.ws_read(read), (1, text.encode()))
+
+    def test_spoolman_through_ingress_and_sensors(self):
+        import homeassist
+        fake = FakeHA([spool(1, "PLA", "000000", 800)])
+        try:
+            ha = homeassist.HomeAssistant(fake.url, fake.TOKEN)
+            self.assertEqual(ha.spoolman("GET", "/health"), {"status": "healthy"})
+            self.assertEqual(ha.spoolman("GET", "/spool?allow_archived=false")[0]["id"], 1)
+            self.assertEqual(fake.sessions, 1)  # the session is reused
+            fake.SESSION = "sess-2"  # HA forgot it: a new one is asked for once
+            ha.spoolman("PUT", "/spool/1/use", {"use_weight": 12.5})
+            self.assertEqual(fake.uses, [(1, 12.5)])
+            self.assertEqual(fake.sessions, 2)
+            pub = homeassist.Publisher(ha)
+            status = {"online": True, "busy": True, "nozzle": 210, "bed": 60, "job": {
+                "name": "gato.gcode", "state": "imprimiendo", "progress": 40, "remain_minutes": 75, "paused": False},
+                "slots": [{"slot": 1, "loaded": True, "type": "PLA", "color": "#000000", "left": 800}]}
+            self.assertEqual(pub.publish(status, "🎉 algo"), 8)
+            self.assertEqual(fake.states["sensor.kobra4_progreso"]["state"], 40)
+            self.assertEqual(fake.states["sensor.kobra4_tiempo_restante"]["state"], 75)
+            self.assertEqual(fake.states["sensor.kobra4_ace"]["attributes"]["ranuras"][0]["gramos"], 800)
+            self.assertEqual(pub.publish(status, "🎉 algo"), 0)  # nothing changed
+            status["job"]["progress"] = 41
+            self.assertEqual(pub.publish(status, "🎉 algo"), 1)
+            with self.assertRaisesRegex(homeassist.HAError, "token"):
+                homeassist.HomeAssistant(fake.url, "malo").spoolman("GET", "/health")
+        finally:
+            fake.close()
+
+    def test_stock_summary(self):
+        import homeassist
+        stock = homeassist.stock_summary([spool(1, "PLA", "000000", 700), spool(2, "PLA+", "050505", 100),
+                                          spool(3, "PETG", "FF0000", 120, "Rojo"), spool(4, "PLA", "FFFFFF", 900)])
+        groups = {(g["material"], g["color"]): g for g in stock["groups"]}
+        self.assertEqual(groups[("PLA", "#000000")]["grams"], 800)  # PLA and PLA+ black together
+        self.assertEqual([g["name"] for g in stock["shopping"]], ["Marca Rojo"])
+        near = homeassist.same_kind(stock["spools"], "PLA", "#010101", {1})
+        self.assertEqual([v["id"] for v in near], [2])
+
+
+class SpoolmanServer(V27Server):
+    def test_link_use_low_stock_and_offline(self):
+        import k4server
+        fake = FakeHA([spool(5, "PLA", "000000", 300), spool(6, "PLA", "000000", 500), spool(7, "PETG", "FF0000", 900)])
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
+                                             "ha_url": fake.url, "ha_token": fake.TOKEN, "low_stock_grams": 250},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            jobs.set_slot = lambda slot, material, colour: None  # no printer here
+            try:
+                self.assertEqual(jobs.link_spool(2, 5), {"links": {"2": 5}})
+                with self.assertRaises(ValueError):
+                    jobs.link_spool(1, 99)
+                jobs.spools.remember("pieza.gcode", [{"paint_index": 0, "ams_index": 1}])
+                project = {"id": 70, "print_status": 2, "end_time": int(time.time()) + 5, "gcode_name": "pieza.gcode",
+                           "material": 0, "slice_result": json.dumps({"filament used [g]": [60]}),
+                           "slice_param": json.dumps({"filament_type": "PLA"})}
+                with unittest.mock.patch("library.project_usage", lambda p: {"usage": [{"type": "PLA", "grams": 60}]}):
+                    self.assertTrue(jobs.spools.account([project]))
+                fake.down = True  # Spoolman unreachable: the grams wait
+                jobs.spoolman_tick()
+                self.assertEqual(len(jobs.spools.pending()), 1)
+                fake.down = False
+                start = k4server.events_since(-1)["last"]
+                jobs.spoolman_tick()
+                self.assertEqual(fake.uses, [(5, 60.0)])
+                self.assertEqual(jobs.spools.pending(), [])
+                self.assertEqual(jobs._slot_left()["2"], 240)
+                # 240 g of black PLA in the slot + 500 g on the shelf: no low-stock notice (740 g in all)
+                self.assertFalse(any("🛒" in e["text"] for e in k4server.events_since(start)["events"]))
+                # shelf spool counted at print time
+                self.assertEqual(jobs._spares("2", [])[0], ("la bobina Marca Negro de la estantería", 500))
+                fake.spools[1]["remaining_weight"] = 0
+                jobs.spoolman_tick()
+                jobs._stock_cache = (0.0, None)
+                jobs.spoolman_tick()
+                texts = [e["text"] for e in k4server.events_since(start)["events"] if "🛒" in e["text"]]
+                self.assertEqual(len(texts), 1)  # once, not every minute
+                self.assertIn("PLA", texts[0])
+                fake.down = True
+                stock = jobs.stock(max_age=0)
+                self.assertTrue(stock["offline"])
+                self.assertEqual(len(stock["spools"]), 3)  # the last copy (also for the app)
+            finally:
+                jobs.close()
+                fake.close()
+
+
+class FailWatchTest(unittest.TestCase):
+    def scene(self, rng, dx=0, blob=0, head=None):
+        """A fake camera frame like the Kobra 4's: the bed seen from the side (top left) moved dx cells left-right
+        over a still background, a printed block on it, the head somewhere and a tangle of `blob` cells."""
+        import failwatch
+        w, h = failwatch.GRID_W, failwatch.GRID_H
+        grid = []
+        for y in range(h):
+            row = []
+            for x in range(w):
+                xx = x - dx
+                on_bed = 8 <= y < 22 and 0 <= xx < 34
+                bed = 40 + (xx * 5) % 9 + (60 if 14 <= xx < 22 and 6 <= y < 12 else 0)
+                v = bed if on_bed else 150 + y + (x * 3) % 7
+                row.append(v + rng.randint(-4, 4))
+            grid.append(row)
+        if head:
+            hx, hy = head
+            for y in range(hy, min(h, hy + 6)):
+                for x in range(hx, min(w, hx + 6)):
+                    grid[y][x] = 20
+        cx, cy = 18 + dx, 13
+        for i in range(blob):
+            x, y = cx + rng.randint(-4 - blob // 80, 4 + blob // 80), cy + rng.randint(-3, 3)
+            if 0 <= x < w and 0 <= y < h:
+                grid[y][x] = rng.choice((0, 255))
+        return [[max(0, min(255, v)) for v in row] for row in grid]
+
+    def test_normal_print_is_quiet_and_spaghetti_warns(self):
+        import random
+        import failwatch
+        rng = random.Random(4)
+        w = failwatch.Watcher()
+        w.reset("j1")
+        for i in range(14):  # a normal print: the bed and the head move between photos
+            r = w.add(self.scene(rng, dx=rng.randint(-6, 6), head=(rng.randint(5, 50), 0)))
+            self.assertFalse(r["suspect"], (i, r))
+        results = [w.add(self.scene(rng, dx=rng.randint(-6, 6), blob=n)) for n in (250, 400, 550, 700)]
+        self.assertTrue(any(r["suspect"] for r in results), results)
+        self.assertEqual(sum(r["suspect"] for r in results), 1)  # one notice, not one per photo
+        w.ignore()
+        self.assertGreater(w.relax, 1)
+
+    def test_gray_format(self):
+        import failwatch
+        grid = [[(x * y) % 256 for x in range(64)] for y in range(36)]
+        self.assertEqual(failwatch.parse_gray(failwatch.format_gray(grid)), grid)
+        self.assertEqual(failwatch.parse_gray("64x36:nope"), [])
+        self.assertEqual(failwatch.parse_gray("3x3:AAAA"), [])
+
+    def test_server_notice_buttons_and_answer(self):
+        import random
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
+                                             "fail_watch": True, "public_url": "https://pc.ts.net"},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            paused = []
+            jobs.control = lambda a: paused.append(a) or {"ok": True}
+            sent = []
+            try:
+                rng = random.Random(1)
+                with unittest.mock.patch.object(k4server, "notify", lambda c, t, p="", camera=False, actions=None:
+                                                sent.append((t, actions))):
+                    for i in range(8):
+                        jobs._last_gray = FailWatchTest.scene(self, rng, dx=rng.randint(-6, 6))
+                        jobs.watch_frame(("j9", "gato"))
+                    self.assertEqual(sent, [])
+                    for n in (300, 450, 600):
+                        jobs._last_gray = FailWatchTest.scene(self, rng, blob=n)
+                        jobs.watch_frame(("j9", "gato"))
+                self.assertEqual(len(sent), 1)
+                self.assertIn("🍝", sent[0][0])
+                labels = [a[0] for a in sent[0][1]]
+                self.assertEqual(labels, ["⏸️ Pausar", "Ignorar"])
+                token = jobs.fail_alert["token"]
+                self.assertTrue(sent[0][1][0][1].startswith("https://pc.ts.net/api/failwatch?t=" + token))
+                self.assertTrue(jobs.fail_token_ok(token))
+                self.assertFalse(jobs.fail_token_ok("otro"))
+                self.assertNotIn("token", jobs.fail_state())
+                jobs.fail_answer("pause")
+                self.assertEqual(paused, ["pause"])  # pause, never stop
+                self.assertIsNone(jobs.fail_alert)
+                log = os.path.join(cfg["work_dir"], "fotos", "j9", "vigilancia.jsonl")
+                with open(log, encoding="utf-8") as f:
+                    self.assertEqual(len(f.read().splitlines()), 11)
+                req = k4server.ntfy_request({"ntfy_topic": "t", "public_url": "https://pc.ts.net"}, "x",
+                                            actions=sent[0][1])
+                self.assertIn("http%2C+%E2%8F%B8", req.full_url)
+            finally:
+                jobs.close()
+
+
+class ModelLinks(unittest.TestCase):
+    def test_sites(self):
+        import model_links as ml
+        self.assertEqual(ml.site_of("https://www.printables.com/model/36763-gato/files"), ("printables", "36763"))
+        self.assertEqual(ml.site_of("https://www.thingiverse.com/thing:763622"), ("thingiverse", "763622"))
+        self.assertEqual(ml.site_of("https://makerworld.com/es/models/12345"), ("makerworld", "12345"))
+        self.assertIsNone(ml.site_of("https://example.com/a.stl"))
+        with self.assertRaisesRegex(ml.LinkError, "Compartir"):
+            ml.resolve("https://makerworld.com/es/models/12345", (".stl",))
+        with self.assertRaisesRegex(ml.LinkError, "clave de app"):
+            ml.resolve("https://www.thingiverse.com/thing:1", (".stl",))
+
+    def test_printables_api(self):
+        import model_links as ml
+        calls = []
+
+        def opener(req):
+            q = json.loads(req.data)
+            calls.append(q)
+            if "ModelFiles" in q["query"]:
+                return {"data": {"print": {"id": "5", "name": "Gato", "stls": [
+                    {"id": "1", "name": "gato.stl"}, {"id": "2", "name": "base.3mf"}, {"id": "3", "name": "leeme.pdf"}]}}}
+            return {"data": {"getDownloadLink": {"ok": True, "output": {"link": f"https://files/{q['variables']['id']}"}}}}
+        name, files, _ = ml.resolve("https://www.printables.com/model/5-gato", (".stl", ".3mf"), opener=opener)
+        self.assertEqual((name, files), ("Gato", [("gato.stl", "https://files/1"), ("base.3mf", "https://files/2")]))
+        self.assertEqual(calls[1]["variables"], {"id": "1", "modelId": "5", "fileType": "stl", "source": "model_detail"})
+
+        def blocked(req):
+            raise ml.LinkError("La web no deja descargar desde el PC ahora mismo (403). " + ml.PHONE_HINT)
+        with self.assertRaisesRegex(ml.LinkError, "Compartir"):
+            ml.resolve("https://www.printables.com/model/5", (".stl",), opener=blocked)
+
+    def test_download_several_files_makes_a_zip(self):
+        import threading
+        import zipfile
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import k4server
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                body = f"solid {self.path}\n".encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                two = lambda url, exts, token: ("Gato: v2", [("gato.stl", base + "/a"), ("../base.stl", base + "/b")], {})
+                path = k4server.download("https://www.printables.com/model/5", d, resolver=two)
+                self.assertTrue(path.endswith("Gato_ v2.zip"))
+                with zipfile.ZipFile(path) as z:
+                    self.assertEqual(sorted(z.namelist()), ["base.stl", "gato.stl"])
+                one = lambda url, exts, token: ("Gato", [("gato.stl", base + "/a")], {})
+                path = k4server.download("https://www.printables.com/model/5", d, resolver=one)
+                self.assertEqual(os.path.basename(path), "gato.stl")
+                path = k4server.download(base + "/c.stl", d, resolver=lambda *a: None)
+                self.assertEqual(open(path).read(), "solid /c.stl\n")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+class UpstreamWatch(unittest.TestCase):
+    def test_report_only_what_changed(self):
+        import upstream_watch as u
+        pages = {"/repos/OrcaSlicer/OrcaSlicer/releases?per_page=15": [
+                     {"tag_name": "nightly-builds", "prerelease": True, "published_at": "2024-01-01T00:00:00Z",
+                      "assets": [{"updated_at": "2026-12-08T03:00:00Z"}]},
+                     {"tag_name": "v2.6.0-beta", "prerelease": True}, {"tag_name": "v2.5.3", "published_at": "2026-11-28T1"}],
+                 "/repos/JeyciHouses1986/OrcaSlicer-Kobra4/commits?per_page=10": [
+                     {"sha": "bbbbbbbbb", "commit": {"message": "Fix purge\n\nmore"}},
+                     {"sha": "aaaaaaaaa", "commit": {"message": "Old"}}],
+                 "/repos/JeyciHouses1986/OrcaSlicer-Kobra4/releases?per_page=5": [{"tag_name": "v2.6.0-k4.1"}],
+                 "/repos/OrcaSlicer/OrcaSlicer/pulls/17532": {"state": "open", "title": "Kobra 4", "updated_at": "2026-12-01T0"}}
+        state = u.collect(lambda path: pages.get(path, [] if "commits?sha" in path else None))
+        self.assertEqual((state["orca_release"], state["orca_nightly"], state["jeyci_head"]), ("v2.5.3", "2026-12-08", "bbbbbbb"))
+        old = dict(state, jeyci_head="aaaaaaa", pr_state="open")
+        lines, changed = u.report(old, state)
+        self.assertTrue(changed)
+        self.assertEqual(lines[1], "  - `bbbbbbb Fix purge`")  # only the new commit
+        self.assertEqual(u.report(state, state), ([], False))
+        self.assertEqual(u.state_of(u.body_for(state)), state)
 
 if __name__ == "__main__":
     unittest.main()

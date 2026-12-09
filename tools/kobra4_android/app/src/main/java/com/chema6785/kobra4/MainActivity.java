@@ -373,6 +373,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String stockList() {
+            return answer(() -> Cloud.stockCache(MainActivity.this));
+        }
+
+        @JavascriptInterface
         public String savedList() {
             return answer(() -> Cloud.savedCache(MainActivity.this));
         }

@@ -1,0 +1,31 @@
+name: Kobra 4 upstream watch
+
+# Every Monday: new OrcaSlicer releases and nightly activity, new commits and releases in
+# JeyciHouses1986/OrcaSlicer-Kobra4 and the state of OrcaSlicer PR 17532. Changes go as a comment on the issue
+# "Vigilancia del fork" (GitHub notifies the owner) and, with the secret KOBRA4_NTFY_TOPIC, as an ntfy notice.
+# Not named build_*.yml on purpose: changing those starts the full OrcaSlicer build.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/kobra4_server/upstream_watch.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/kobra4_server/upstream_watch.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.KOBRA4_NTFY_TOPIC }}

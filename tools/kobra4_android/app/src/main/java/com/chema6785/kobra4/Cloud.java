@@ -78,6 +78,36 @@ final class Cloud {
             prefs(c).edit().putString("spools_left", sp.optJSONObject("left") == null ? "{}" : sp.getJSONObject("left").toString()).apply();
         } catch (Exception ignored) {
         }
+        copyStock(c, base);
+    }
+
+    /** Spoolman's stock and shopping list as the PC saw it (GET /api/stock), to look at it with the PC off. */
+    private static void copyStock(Context c, String base) {
+        try {
+            JSONObject stock = Server.getJson(c, base, "/api/stock");
+            if (stock.optBoolean("none")) {
+                new java.io.File(c.getFilesDir(), "stock.json").delete();
+                return;
+            }
+            JSONObject out = new JSONObject();
+            for (String k : new String[]{"groups", "shopping", "low", "t", "offline"})
+                if (stock.has(k)) out.put(k, stock.get(k));
+            java.io.File tmp = new java.io.File(c.getFilesDir(), "stock.json.tmp");
+            try (java.io.FileOutputStream f = new java.io.FileOutputStream(tmp)) {
+                f.write(out.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            tmp.renameTo(new java.io.File(c.getFilesDir(), "stock.json"));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The stock copied from the PC the last time ({} without Spoolman). */
+    static JSONObject stockCache(Context c) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(new java.io.File(c.getFilesDir(), "stock.json"))) {
+            return new JSONObject(new String(Server.read(in), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
     }
 
     /** "Mis impresiones" that are also in the Anycubic cloud, with a small picture, to print them with the PC off. */

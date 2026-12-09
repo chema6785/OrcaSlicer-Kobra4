@@ -172,6 +172,14 @@ class App:
         self.open_var = tk.BooleanVar(value=bool(self.cfg.get("start_on_open")))
         ttk.Checkbutton(opts, text="Iniciar el servidor al abrir el programa", variable=self.open_var,
                         command=self.save).grid(row=5, column=0, columnspan=3, sticky="w", padx=6)
+        self.fail_var = tk.BooleanVar(value=bool(self.cfg.get("fail_watch")))
+        ttk.Checkbutton(opts, text="Vigilar fallos con la cámara (experimental: foto cada 90 s, aviso con «Pausar» / «Ignorar»)",
+                        variable=self.fail_var, command=self.save).grid(row=6, column=0, columnspan=3, sticky="w", padx=6)
+        self.autopause_var = tk.BooleanVar(value=bool(self.cfg.get("fail_autopause")))
+        ttk.Checkbutton(opts, text="Pausar sola si ve un fallo (nunca la detiene)", variable=self.autopause_var,
+                        command=self.save).grid(row=7, column=0, columnspan=3, sticky="w", padx=24)
+        ttk.Button(opts, text="Home Assistant, Spoolman y Thingiverse…", command=self.ha_options).grid(
+            row=8, column=0, columnspan=3, sticky="w", padx=6, pady=4)
         opts.columnconfigure(1, weight=1)
 
         ttk.Label(self.root, text=f"Kobra 4 Server v{k4server.VERSION} · creado por {k4server.CREATOR}",
@@ -226,6 +234,11 @@ class App:
         self.cfg["watch"]["folder"] = self.cfg["watch"].get("folder_choice", "") if self.watch_var.get() else ""
         self.cfg["ntfy_topic"] = self.ntfy_var.get().strip()
         self.cfg["start_on_open"] = self.open_var.get()
+        self.cfg["fail_watch"] = self.fail_var.get()
+        self.cfg["fail_autopause"] = self.autopause_var.get()
+        if getattr(self, "jobs", None):  # the running server reads these every time
+            self.jobs.cfg["fail_watch"] = self.cfg["fail_watch"]
+            self.jobs.cfg["fail_autopause"] = self.cfg["fail_autopause"]
         save_settings(self.cfg)
 
     def update_labels(self):
@@ -267,6 +280,64 @@ class App:
                 self.update_labels()
             win.destroy()
         ttk.Button(win, text="Guardar", command=ok).pack(pady=8)
+
+    def ha_options(self):
+        """Home Assistant address and token (Nabu Casa), the Spoolman add-on, the HA sensors and the Thingiverse key.
+        The user pastes the secrets here; they stay in config.json on this PC."""
+        win = tk.Toplevel(self.root)
+        win.title("Home Assistant, Spoolman y Thingiverse")
+        fields = [("ha_url", "Dirección de Home Assistant (la de Nabu Casa, https://….ui.nabu.casa):", False),
+                  ("ha_token", "Token de larga duración de HA (tu perfil → Seguridad → Crear token):", True),
+                  ("spoolman_addon", "Complemento de Spoolman:", False),
+                  ("low_stock_grams", "Avisar cuando un color baje de (g):", False),
+                  ("thingiverse_token", "Clave de app de Thingiverse (opcional, thingiverse.com/developers):", True)]
+        defaults = {"spoolman_addon": "2c829f0e_spoolman_ingress", "low_stock_grams": "250"}
+        variables = {}
+        for key, label, secret in fields:
+            ttk.Label(win, text=label).pack(anchor="w", padx=10, pady=(6, 0))
+            var = tk.StringVar(value=str(self.cfg.get(key) or defaults.get(key, "")))
+            ttk.Entry(win, textvariable=var, width=60, show="•" if secret else "").pack(padx=10, fill="x")
+            variables[key] = var
+        sensors = tk.BooleanVar(value=self.cfg.get("ha_sensors", True))
+        ttk.Checkbutton(win, text="Publicar el estado de la impresora en HA (sensor.kobra4_*)",
+                        variable=sensors).pack(anchor="w", padx=10, pady=6)
+        result = ttk.Label(win, text="Sin Home Assistant, Kobra 4 Server sigue contando los gramos como antes.",
+                           foreground="#444", wraplength=480, justify="left")
+        result.pack(anchor="w", padx=10)
+
+        def store():
+            for key, var in variables.items():
+                value = var.get().strip()
+                if key == "low_stock_grams":
+                    try:
+                        value = max(0, int(float(value.replace(",", ".") or 250)))
+                    except ValueError:
+                        value = 250
+                self.cfg[key] = value
+            self.cfg["ha_sensors"] = sensors.get()
+            save_settings(self.cfg)
+
+        def test():
+            store()
+            result.configure(text="Probando…")
+
+            def work():
+                try:
+                    lines = k4server.ha_report(self.cfg)
+                except Exception as e:
+                    lines = [f"Error: {e}"]
+                self.root.after(0, lambda: result.configure(text="\n".join(lines)))
+            threading.Thread(target=work, daemon=True).start()
+
+        def ok():
+            store()
+            win.destroy()
+            if getattr(self, "jobs", None):
+                self.write_log("Reinicia el servidor (Detener → Iniciar) para usar los cambios de Home Assistant.")
+        row = ttk.Frame(win)
+        row.pack(pady=8)
+        ttk.Button(row, text="Probar conexión", command=test).pack(side="left", padx=4)
+        ttk.Button(row, text="Guardar", command=ok).pack(side="left", padx=4)
 
     def pick_orca(self):
         path = filedialog.askopenfilename(title="Busca orca-slicer.exe", filetypes=[("OrcaSlicer", "orca-slicer.exe"),

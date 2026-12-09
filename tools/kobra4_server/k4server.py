@@ -30,13 +30,17 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anycubic_cloud as ac  # noqa: E402
+import failwatch  # noqa: E402
 import gcode_check  # noqa: E402
+import homeassist  # noqa: E402
+import model_links  # noqa: E402
 import overhangs  # noqa: E402
 import spools  # noqa: E402
 import library  # noqa: E402
@@ -44,7 +48,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "27"
+VERSION = "28"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -246,6 +250,12 @@ class Jobs:
         self.library = library.Library(cfg["saved_dir"], cfg.get("saved_keep", 30))
         self.library.on_remove = self._forget_cloud_copy
         self.spools = spools.Spools(os.path.join(cfg["saved_dir"], "bobinas.json"))
+        self.ha = homeassist.HomeAssistant(cfg.get("ha_url", ""), cfg.get("ha_token", ""),
+                                           cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON)
+        self.ha_sensors = homeassist.Publisher(self.ha)
+        self.watcher = failwatch.Watcher(cfg.get("fail_sensitivity", 1.0))
+        self.fail_alert = None  # {"token", "job", "name", "t", "reasons"} while a failure suspicion is open
+        self._stock_cache = (0.0, None)
         self.queue: queue.Queue = queue.Queue()
         self.history: list = []
         self.lock = threading.Lock()
@@ -269,6 +279,8 @@ class Jobs:
         return bool(wanted) and ip in ("127.0.0.1", "::1") and hmac.compare_digest(token.encode(), wanted.encode())
 
     def save_frame(self, data_url: bytes) -> dict:
+        data_url, _, gray = data_url.partition(b"\n")  # the camera page adds a grey copy for the failure watch
+        self._last_gray = failwatch.parse_gray(gray) if gray.strip() else []
         head, _, b64 = data_url.partition(b",")
         try:
             jpeg = base64.b64decode(b64, validate=True)
@@ -315,9 +327,12 @@ class Jobs:
                                      "--autoplay-policy=no-user-gesture-required", url],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self._last_gray = []
             ok = self._snap_got.wait(PHOTO_TIMEOUT)
             if ok and album:
                 self._album_add(album, self.photo_path())
+                if self.cfg.get("fail_watch"):
+                    self.watch_frame(album)
             return self.photo_path() if ok else ""
         except Exception as e:
             log_exception("foto de la cámara", e)
@@ -488,10 +503,196 @@ class Jobs:
 
     # ---- Spools ----
 
-    def spool_shortage(self, job) -> list:
-        """What the spools lack for this print (only for spools whose grams the user entered)."""
+    # ---- Failure watch (failwatch.py) ----
+
+    def watch_frame(self, album):
+        """Checks the photo just taken of a running print; on a suspicion, a notice with the photo and the buttons
+        "Pausar" / "Ignorar" (or a pause, if the user turned the automatic pause on)."""
         try:
-            if not self.spools.remaining() or not job.get("_gcode"):
+            job_id, name = album
+            grid = getattr(self, "_last_gray", []) or failwatch.gray_from_jpeg(self.photo_path())
+            if not grid:
+                return None
+            if self.watcher.job_id != job_id:
+                self.watcher.reset(job_id)
+                self.fail_alert = None
+            result = self.watcher.add(grid)
+            folder = os.path.join(self._albums_dir(), re.sub(r"[^0-9A-Za-z_-]", "", str(job_id)) or "trabajo")
+            failwatch.log_frame(folder, grid, result)
+            if not result["suspect"]:
+                return result
+            why = " y ".join(result["reasons"])
+            self.fail_alert = {"token": secrets.token_urlsafe(18), "job": job_id, "name": name, "t": int(time.time()),
+                               "reasons": result["reasons"], "paused": False}
+            if self.cfg.get("fail_autopause"):
+                try:
+                    self.control("pause")
+                    self.fail_alert["paused"] = True
+                    notify(self.cfg, f"⏸️ Pausada sola: posible fallo ({why}) en {name}. Mira la foto; reanúdala desde "
+                                     "el móvil si está bien.", self.photo_path(), camera=True)
+                    return result
+                except Exception as e:
+                    log_exception("pausa automática", e)
+            base = (self.cfg.get("public_url") or "").rstrip("/")
+            actions = []
+            if base:
+                link = f"{base}/api/failwatch?t={self.fail_alert['token']}&op="
+                actions = [("⏸️ Pausar", link + "pause"), ("Ignorar", link + "ignore")]
+            notify(self.cfg, f"🍝 ¿Fallo en la impresión? Parece una {why} en {name}. Mira la foto: pausa o ignora.",
+                   self.photo_path(), camera=True, actions=actions)
+            return result
+        except Exception as e:
+            log_exception("vigilancia de fallos", e)
+            return None
+
+    def fail_token_ok(self, token: str) -> bool:
+        alert = self.fail_alert
+        return bool(alert and token) and hmac.compare_digest(token.encode(), alert["token"].encode())
+
+    def fail_answer(self, op: str) -> dict:
+        """The answer to a failure notice: "pause" (never stop) or "ignore"."""
+        alert = self.fail_alert
+        if not alert:
+            raise ValueError("No hay ningún aviso de fallo abierto")
+        if op == "pause":
+            if not alert.get("paused"):
+                self.control("pause")
+            alert["paused"] = True
+        elif op == "ignore":
+            self.watcher.ignore()
+        else:
+            raise ValueError("Acción desconocida")
+        self.fail_alert = None
+        log("🍝 Aviso de fallo: " + ("impresión en pausa" if op == "pause" else "ignorado (vigilaré menos estricto)"))
+        return {"ok": True}
+
+    def fail_state(self):
+        alert = self.fail_alert
+        return {k: v for k, v in alert.items() if k != "token"} if alert else None
+
+    # ---- Spoolman and Home Assistant (homeassist.py) ----
+
+    def stock(self, max_age: float = 120) -> dict:
+        """Spoolman's spools grouped by material + colour (homeassist.stock_summary) plus the slot links, or None
+        without Spoolman. When Spoolman cannot be reached, the last copy (guardados/stock.json) with "offline"."""
+        if not self.ha.configured:
+            return None
+        stamp, cached = self._stock_cache
+        if cached is not None and time.time() - stamp < max_age:
+            return cached
+        path = os.path.join(self.cfg["saved_dir"], "stock.json")
+        try:
+            summary = homeassist.stock_summary(self.ha.spoolman("GET", "/spool?allow_archived=false"),
+                                               float(self.cfg.get("low_stock_grams") or homeassist.LOW_STOCK))
+            summary["links"] = self.spools.links()
+            homeassist.save_json(path, summary)
+        except homeassist.HAError as e:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    summary = json.load(f)
+            except (OSError, ValueError):
+                summary = {"groups": [], "shopping": [], "spools": [], "t": 0}
+            summary.update(offline=True, error=str(e), links=self.spools.links())
+        self._stock_cache = (time.time(), summary)
+        return summary
+
+    def stock_view(self, spool_id) -> dict:
+        stock = self._stock_cache[1] or {}
+        return next((v for v in stock.get("spools") or [] if v["id"] == int(spool_id or 0)), None)
+
+    def link_spool(self, slot: int, spool_id) -> dict:
+        """Links an ACE slot to a Spoolman spool and sets the slot's material and colour to the spool's."""
+        if int(spool_id or 0):
+            self.stock(max_age=30)
+            view = self.stock_view(spool_id)
+            if not view:
+                raise ValueError("Esa bobina no está en Spoolman")
+            self.spools.link(slot, spool_id)
+            try:
+                self.set_slot(slot, view["material"], view["color"])
+            except Exception as e:
+                log(f"  (no se pudo cambiar la ranura {slot} en el ACE: {e})")
+        else:
+            self.spools.link(slot, 0)
+        self._printer_cache = (0.0, None)
+        return {"links": self.spools.links()}
+
+    def spoolman_tick(self):
+        """Once a minute: the grams of finished prints to Spoolman, and the low-stock notice per colour."""
+        if not self.ha.configured:
+            return
+        use = lambda spool_id, grams: self.ha.spoolman("PUT", f"/spool/{spool_id}/use", {"use_weight": grams})
+        sent = self.spools.flush(use) if self.spools.pending() else 0
+        if sent:
+            log(f"🧵 Spoolman: gasto de {sent} bobina(s) anotado")
+        stock = self.stock(max_age=0 if sent else 600)
+        if not stock or stock.get("offline"):
+            return
+        alerted = set(getattr(self, "_low_alerted", None) or stock.get("alerted") or [])
+        low = {f"{g['material']} {g['color']}": g for g in stock["shopping"]}
+        new = [k for k in low if k not in alerted]
+        if new:
+            names = "; ".join(f"{low[k]['material']} {low[k]['name']} {low[k]['color']} (~{low[k]['grams']} g)"
+                              for k in new)
+            notify(self.cfg, f"🛒 Queda poco filamento: {names}. Mira la lista de la compra en el móvil (ACE → Stock).")
+        self._low_alerted = sorted(k for k in alerted | set(new) if k in low)  # a colour that got stock again leaves
+        if stock.get("alerted") != self._low_alerted:
+            stock["alerted"] = self._low_alerted
+            homeassist.save_json(os.path.join(self.cfg["saved_dir"], "stock.json"), stock)
+
+    def publish_sensors(self):
+        if not (self.ha.configured and self.cfg.get("ha_sensors", True)):
+            return
+        try:
+            status = self.printer_status(max_age=30)
+        except Exception:
+            status = None
+        with EVENTS_LOCK:
+            last = EVENTS[-1]["text"] if EVENTS else ""
+        try:
+            self.ha_sensors.publish(status, last)
+        except homeassist.HAError as e:
+            if time.time() - getattr(self, "_ha_error_t", 0) > 3600:  # once an hour in the log, not every minute
+                self._ha_error_t = time.time()
+                log(f"  (Home Assistant: {e})")
+
+    def _slot_left(self) -> dict:
+        """{slot: grams left}: Spoolman's for linked slots, the typed grams for the others."""
+        left = self.spools.remaining()
+        links = self.spools.links()
+        if links and self.stock(max_age=300):
+            for slot, spool_id in links.items():
+                view = self.stock_view(spool_id)
+                if view:
+                    left[slot] = view["left"]
+        return left
+
+    def _spares(self, slot: str, ace_slots: list) -> list:
+        """[(text, grams)] spools of the same material and colour as `slot` that are not in it (Spoolman)."""
+        stock = self.stock(max_age=300)
+        if not stock:
+            return []
+        links = self.spools.links()
+        view = self.stock_view(links.get(slot)) if slot in links else None
+        ace = next((s for s in ace_slots if str(s["slot"]) == slot), None)
+        material = view["material"] if view else (ace or {}).get("type", "")
+        colour = view["color"] if view else (ace or {}).get("color", "")
+        if not material or not colour:
+            return []
+        where = {v: k for k, v in links.items()}
+        out = []
+        for v in homeassist.same_kind(stock["spools"], material, colour, {links.get(slot)}):
+            if v["left"] > 0:
+                place = f"en la ranura {where[v['id']]}" if v["id"] in where else "de la estantería"
+                out.append((f"la bobina {v['name']} {place}", v["left"]))
+        return out
+
+    def spool_shortage(self, job) -> list:
+        """What the spools lack for this print (only for spools whose grams are known: typed or Spoolman). Spares of
+        the same material and colour make it a note (sent as a notice) instead of a problem."""
+        try:
+            left = self._slot_left()
+            if not left or not job.get("_gcode"):
                 return []
             grams = spools.gcode_grams(job["_gcode"])
             status = self.printer_status(max_age=30)
@@ -505,7 +706,10 @@ class Jobs:
                 mapping = ac.auto_slot_mapping(job["_paint"], ace, prefer_slot=int(slot) - 1 if slot else None)
             else:
                 return []
-            return self.spools.shortage(grams, mapping)
+            problems, notes = self.spools.shortage(grams, mapping, left, lambda s: self._spares(s, status["slots"]))
+            for note in notes:
+                notify(self.cfg, f"🧵 {job.get('file', '')}: {note}.")
+            return problems
         except Exception:
             return []
 
@@ -525,15 +729,22 @@ class Jobs:
                     self._printer_cache = (0.0, None)
             except Exception as e:
                 log_exception("bobinas", e)
+            for task in (self.spoolman_tick, self.publish_sensors):
+                try:
+                    task()
+                except Exception as e:
+                    log_exception(task.__name__, e)
             if not job:
                 continue
             if job["status"] in ac.JOB_ACTIVE:
                 last = (job["id"], job["status"])
-                if time.time() - getattr(self, "photo_time", 0) >= PHOTO_EVERY:
+                every = FAIL_EVERY if self.cfg.get("fail_watch") else PHOTO_EVERY
+                if time.time() - getattr(self, "photo_time", 0) >= every:
                     self._photo_later((job["id"], job["name"]))
             elif last and last[0] == job["id"]:
                 last = None
                 self._history_cache = (0.0, None)
+                self.fail_alert = None
                 # the real piece, if the camera answers
                 picture = self.camera_snapshot((job["id"], job["name"])) or self.picture_of(job["name"])
                 nxt = self.queue_items()[:1]
@@ -663,9 +874,12 @@ class Jobs:
                   "nozzle": nozzle, "bed": bed, "job": None, "ace": ac.parse_ace_units(info),
                   "slots": [{"slot": s.index + 1, "loaded": s.loaded, "type": s.material_type,
                              "color": "#" + "".join(f"{c:02X}" for c in s.rgb)} for s in slots]}
-        left = self.spools.remaining()
+        left = self._slot_left()
+        links = self.spools.links()
         for s in status["slots"]:
             s["left"] = left.get(str(s["slot"]))
+            s["spool"] = links.get(str(s["slot"]))
+        status["fail"] = self.fail_state()
         if printer.busy:
             try:
                 job = ac.latest_job(self.cloud.list_projects(), printer.id)
@@ -1309,6 +1523,7 @@ class Jobs:
 
 
 PHOTO_EVERY = 300     # s between camera photos while printing
+FAIL_EVERY = 90       # s between them with the failure watch on
 PHOTO_FRESH = 1200    # s a photo is shown for
 PHOTO_TIMEOUT = 45    # s to wait for the camera to send a frame
 ALBUMS = 5            # prints whose photos are kept
@@ -1389,11 +1604,12 @@ def log_exception(where: str, error: Exception):
             pass
 
 
-def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False):
+def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None):
     """The ntfy request for a notification: the text, the model's picture attached when there is one, and buttons that
     open the phone page and, over HTTPS (Tailscale), the camera. ntfy takes every option as a query parameter, which
     keeps the accents and emojis of the text intact (headers only take ASCII)."""
     params = {"title": "Kobra 4"}
+    extra = [a for a in actions or [] if a[1].startswith(("https://", "http://"))]
     base = (cfg.get("public_url") or "").rstrip("/")
     if base:
         params["click"] = base + "/"
@@ -1402,6 +1618,9 @@ def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False):
             actions.insert(0, "view, 📷 Ver cámara, " + base + "/camera")
             params["click"] = base + "/camera"
         params["actions"] = "; ".join(actions)
+    if extra:  # buttons that call the server (ntfy allows 3 buttons)
+        params["actions"] = "; ".join([f"http, {label}, {link}, method=POST, clear=true" for label, link in extra] +
+                                      params.get("actions", "").split("; ")[:1])
     url = f"https://ntfy.sh/{urllib.parse.quote(cfg['ntfy_topic'])}"
     if picture and os.path.isfile(picture):
         params.update({"message": text, "filename": "kobra4.jpg" if picture.lower().endswith(".jpg") else "kobra4.png"})
@@ -1435,17 +1654,17 @@ def events_since(since: int) -> dict:
     return {"last": last, "events": items}
 
 
-def notify(cfg: dict, text: str, picture: str = "", camera: bool = False):
+def notify(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None):
     log(text)
     add_event(text, picture, camera)
     if not cfg.get("ntfy_topic"):
         return
     try:
-        urllib.request.urlopen(ntfy_request(cfg, text, picture, camera), timeout=20).read()
+        urllib.request.urlopen(ntfy_request(cfg, text, picture, camera, actions), timeout=20).read()
     except Exception as e:
         if picture:  # e.g. a server without attachments: the text alone still gets there
             try:
-                urllib.request.urlopen(ntfy_request(cfg, text, "", camera), timeout=10).read()
+                urllib.request.urlopen(ntfy_request(cfg, text, "", camera, actions), timeout=10).read()
                 return
             except Exception:
                 pass
@@ -1525,7 +1744,7 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 </style></head><body>
 <h1>🖨️ Kobra 4</h1>
 <div class="card"><div id="pst" class="st">Consultando impresora…</div><div id="pjob"></div>
-<div class="slots" id="slots"></div><div id="slotedit"></div><div id="ace"></div>
+<div id="pfail"></div><div class="slots" id="slots"></div><div id="slotedit"></div><div id="ace"></div><div id="stock"></div>
 <div class="btns"><button class="sec" onclick="location.href='/camera'">📷 Cámara</button>
 <button class="sec" id="bedit" onclick="toggleEdit()">✏️ Editar ranuras</button></div></div>
 <div class="card" id="shared" style="display:none"></div>
@@ -1630,7 +1849,10 @@ function drawSlots(){$('slots').innerHTML=[`<div class="slot ${slot=='auto'?'sel
 let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
 function toggleEdit(){editing=!editing;$('bedit').textContent=editing?'✔ Terminar de editar':'✏️ Editar ranuras';
  $('slotedit').innerHTML=editing?'<div class=st style="margin-top:6px">Toca una ranura para cambiar su material y color.</div>':''}
-function editSlot(s){$('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot}:</b><select id=emat>${MATS.map(m=>`<option ${m==s.type?'selected':''}>${m}</option>`).join('')}</select>
+function editSlot(s){if(stock&&(stock.spools||[]).length){const linked=(stock.links||{})[s.slot];
+  $('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot} — bobina de Spoolman:</b><select id=espool><option value="0">(ninguna)</option>${stock.spools.filter(v=>v.left>0||v.id==linked).map(v=>`<option value="${v.id}" ${v.id==linked?'selected':''}>${esc(v.material)} · ${esc(v.name)} · ${esc(v.color)} · ${v.left} g${v.location?' · '+esc(v.location):''}</option>`).join('')}</select>
+  <button onclick="linkSpool(${s.slot})">Guardar</button></div><div class=st>Solo salen los colores que tienes. El material y el color de la ranura se ponen solos; lo que gaste cada impresión se resta en Spoolman.</div>`;return}
+ $('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot}:</b><select id=emat>${MATS.map(m=>`<option ${m==s.type?'selected':''}>${m}</option>`).join('')}</select>
  <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${s.slot})">Guardar</button></div>`+
  `<div class=form><b>Gramos en la bobina:</b><input id=egr type=number min=0 max=10000 step=10 style="width:90px" placeholder="1000" value="${s.left!=null?s.left:''}"><button class=sec onclick="saveSpool(${s.slot})">Guardar gramos</button></div>`+
  `<div class=st>Pon los gramos al cargar una bobina nueva (1 kg = 1000); cada impresión los irá restando. 0 = no contar.</div>`}
@@ -1663,7 +1885,26 @@ async function loadPrinter(){try{const r=await fetch('/api/printer');const p=awa
   (p.photo?`<img src="/api/camera/photo.jpg?t=${p.photo}" alt="Foto de la cámara" onclick="location.href='/camera'" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block">`+
    `<div class=st>📷 Foto de la cámara de las ${new Date(p.photo*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})} (cada 5 min; tócala para verla en directo)</div>`:'')+
   `<div class=btns>${j.paused?'<button class=ok onclick="ctl(\'resume\')">Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">Pausar</button>'}<button class=bad onclick="ctl(\'stop\')">Detener</button></div>`:'';
- drawSlots();drawAce(p.ace||[])}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+ const f=p.fail;$('pfail').innerHTML=f?`<div class=form style="background:#fef2f2;border-radius:10px;padding:8px;margin-top:8px"><b>🍝 ¿Fallo en la impresión?</b> <span class=st>${esc(f.reasons.join(' y '))} (${new Date(f.t*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})})</span>
+  <div class=btns>${f.paused?'<span class=st>Ya está en pausa.</span>':'<button class=bad onclick="failAns(\'pause\')">⏸️ Pausar</button>'}<button class=sec onclick="failAns('ignore')">Ignorar</button></div></div>`:'';
+ drawSlots();drawAce(p.ace||[]);loadStock()}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+async function failAns(op){const r=await fetch('/api/failwatch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op})});
+ if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,1500)}
+let stock=null,stockOpen=false;
+async function loadStock(fresh){try{const r=await fetch('/api/stock'+(fresh?'?fresh=1':''));const d=await jget(r);stock=d.none?null:d}catch(e){stock=null}drawStock()}
+function dotc(c){return `<span class=dot style="display:inline-block;width:16px;height:16px;margin:0 4px -3px 0;background:${esc(c)}"></span>`}
+function drawStock(){if(!stock){$('stock').innerHTML='';return}
+ const low=stock.shopping||[];
+ $('stock').innerHTML=`<div class=btns><button class=sec onclick="stockOpen=!stockOpen;drawStock()">📦 Stock${low.length?` · 🛒 ${low.length} por comprar`:''}</button></div>`+(stockOpen?
+  `<div class=st>${stock.offline?'⚠️ Spoolman no responde ('+esc(stock.error||'')+'); copia del '+new Date((stock.t||0)*1000).toLocaleString('es-ES'):'De Spoolman'} · aviso por debajo de ${stock.low||250} g · <a href="#" onclick="loadStock(1);return false">actualizar</a></div>`+
+  (stock.groups||[]).map(g=>`<div class=st style="margin:3px 0">${dotc(g.color)}<b>${esc(g.material)}</b> ${esc(g.name)} · <span class="${g.low?'err':''}">${g.grams} g</span> (${g.spools.length} bobina${g.spools.length>1?'s':''})</div>`).join('')+
+  (low.length?`<div style="margin-top:6px"><b>🛒 Lista de la compra</b>`+low.map(g=>`<div class=st>${dotc(g.color)}${esc(g.material)} ${esc(g.name)} (${esc(g.color)}) — quedan ${g.grams} g</div>`).join('')+'</div>':''):'')}
+function stockNear(material,color){if(!stock||!stock.spools)return [];const m=String(material||'').toUpperCase().split(' ')[0].replace('PLA+','PLA');
+ const rgb=h=>{h=String(h||'').replace('#','');return [0,2,4].map(i=>parseInt(h.substr(i,2),16)||0)},a=rgb(color);
+ return stock.spools.filter(v=>v.left>0&&String(v.material).toUpperCase().split(' ')[0].replace('PLA+','PLA')==m)
+  .map(v=>[v,rgb(v.color).reduce((t,x,i)=>t+(x-a[i])**2,0)]).sort((x,y)=>x[1]-y[1]).slice(0,3).map(x=>x[0])}
+async function linkSpool(n){const r=await fetch('/api/spoolman/link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,spool:$('espool').value})});
+ if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Bobina guardada ✔ (la ranura cambia en unos segundos)</div>';setTimeout(loadPrinter,4000)}
 async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
  const r=await fetch('/api/printer/'+a,{method:'POST'});if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,1500)}
 const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
@@ -1711,7 +1952,8 @@ function colorPicker(x){const sel=chosen[x.id]||(chosen[x.id]={});const loaded=s
   const cur=sel[c.i]??c.slot;const s=slotsData.find(z=>z.slot==cur);
   return `<div class=form><span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${esc(c.color)}"></span><span>${esc(c.material)}</span> →
   <span class=dot style="display:inline-block;width:22px;height:22px;margin:0;background:${s?esc(s.color):'#fff'}"></span>
-  <select onchange="chosen['${x.id}'][${c.i}]=this.value;loadJobs()">${cur?'':'<option value="">Elige ranura</option>'}${loaded.map(z=>`<option value="${z.slot}" ${z.slot==cur?'selected':''}>Ranura ${z.slot}: ${esc(z.type)}</option>`).join('')}</select></div>`}).join('')+'</div>'}
+  <select onchange="chosen['${x.id}'][${c.i}]=this.value;loadJobs()">${cur?'':'<option value="">Elige ranura</option>'}${loaded.map(z=>`<option value="${z.slot}" ${z.slot==cur?'selected':''}>Ranura ${z.slot}: ${esc(z.type)}</option>`).join('')}</select></div>`+
+  (stock?`<div class=st style="margin:-4px 0 4px 30px">En stock: ${stockNear(c.material,c.color).map(v=>dotc(v.color)+esc(v.name)+' '+v.left+' g'+(Object.values(stock.links||{}).includes(v.id)?'':' (estantería)')).join(' · ')||'nada de ese material'}</div>`:'')}).join('')+'</div>'}
 function chartSvg(c){const W=300,H=70,sv=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="display:block;width:100%;height:70px;margin-top:4px;background:#fff;border-radius:6px">`;
  if(c.kind=='flow'&&c.points.length){const p=c.points,zx=p[p.length-1][0]||1,ym=Math.max(c.limit*1.15,...p.map(q=>q[2]));
   const X=z=>(z/zx*W).toFixed(1),Y=v=>(H-v/ym*H).toFixed(1),line=(k,col)=>`<polyline fill="none" stroke="${col}" stroke-width="1.5" points="${p.map(q=>X(q[0])+','+Y(q[k])).join(' ')}"/>`;
@@ -1924,7 +2166,10 @@ const SNAP=new URLSearchParams(location.search).get('snap');
 function grab(){const v=document.querySelector('#video video');
  if(!v||v.readyState<2||!v.videoWidth)return setTimeout(grab,500);
  setTimeout(()=>{const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
-  c.getContext('2d').drawImage(v,0,0);fetch('/api/camera/frame?snap='+encodeURIComponent(SNAP),{method:'POST',body:c.toDataURL('image/jpeg',0.85)})},1500)}
+  c.getContext('2d').drawImage(v,0,0);fetch('/api/camera/frame?snap='+encodeURIComponent(SNAP),{method:'POST',body:c.toDataURL('image/jpeg',0.85)+'\n'+gray(v)})},1500)}
+// a small grey copy (64x36) for the PC's failure watch: Python has no JPEG decoder
+function gray(v){const W=64,H=36,c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d');x.drawImage(v,0,0,W,H);
+ const d=x.getImageData(0,0,W,H).data;let s='';for(let i=0;i<W*H;i++)s+=String.fromCharCode(Math.round(0.299*d[4*i]+0.587*d[4*i+1]+0.114*d[4*i+2]));return W+'x'+H+':'+btoa(s)}
 async function start(){
  if(!isSecureContext){show('En el navegador, la cámara solo funciona por HTTPS: ábrela con la app Kobra 4, o desde la dirección https://…ts.net de Tailscale (o en el propio PC).');return}
  let A;try{A=await sdk(0)}catch(e){show('No se pudo cargar el reproductor de vídeo. Comprueba la conexión a internet.');return}
@@ -1995,6 +2240,10 @@ def make_handler(cfg: dict, jobs: Jobs):
             if snap and parts.path in ("/camera", "/api/camera", "/api/camera/frame") and \
                     jobs.snap_ok(snap, self.client_address[0]):  # the hidden Edge taking a photo
                 self.path, self.snap = parts.path, True
+                return True
+            token = (urllib.parse.parse_qs(parts.query).get("t") or [""])[0]
+            if token and parts.path == "/api/failwatch" and jobs.fail_token_ok(token):  # the ntfy buttons
+                self.path = parts.path + "?" + parts.query
                 return True
             if not password:
                 return True
@@ -2101,6 +2350,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                                             "materials": library.MATERIALS, "queue": jobs.queue_items()})
                 if self.path == "/api/spools":
                     return self._json(200, jobs.spools.state())
+                if self.path.split("?")[0] == "/api/stock":
+                    fresh = "fresh=1" in self.path
+                    return self._json(200, jobs.stock(max_age=0 if fresh else 120) or {"none": True})
                 if self.path == "/api/camera/albums":
                     return self._json(200, {"albums": jobs.albums()})
                 if self.path.startswith("/api/camera/albums/") and self.path.endswith(".jpg"):
@@ -2228,6 +2480,13 @@ def make_handler(cfg: dict, jobs: Jobs):
                     if not getattr(self, "snap", False):
                         return self._json(403, {"error": "Solo para la foto automática"})
                     return self._json(200, jobs.save_frame(self._read_body(8 * 1024 * 1024)))
+                if self.path.split("?")[0] == "/api/failwatch":
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    body = json.loads(self._read_body(2000) or b"{}")
+                    return self._json(200, jobs.fail_answer(body.get("op") or (query.get("op") or [""])[0]))
+                if self.path == "/api/spoolman/link":
+                    body = json.loads(self._read_body(2000) or b"{}")
+                    return self._json(200, jobs.link_spool(int(body["slot"]), body.get("spool")))
                 if self.path == "/api/review":
                     body = json.loads(self._read_body(10000) or b"{}")
                     return self._json(200, jobs.set_review_settings(body))
@@ -2292,7 +2551,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                     if not name or not os.path.isfile(name):
                         raise ValueError("El archivo compartido ya no está; compártelo otra vez")
                 elif url:
-                    name = download(url, inbox)
+                    name = download(url, inbox, cfg.get("thingiverse_token", ""))
                 else:
                     name = os.path.basename(urllib.parse.unquote(self.headers.get("X-Filename", "modelo.stl")))
                     length = int(self.headers.get("Content-Length", "0"))
@@ -2360,29 +2619,71 @@ def make_handler(cfg: dict, jobs: Jobs):
     return Handler
 
 
-def download(url: str, folder: str) -> str:
+def _fetch(url: str, path: str, headers: dict = None):
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "Mozilla/5.0"})
+    resp = urllib.request.urlopen(req, timeout=60)
+    name = os.path.basename(urllib.parse.unquote(urllib.parse.urlsplit(resp.geturl()).path))
+    disposition = resp.headers.get("Content-Disposition", "")
+    if "filename=" in disposition:
+        name = disposition.split("filename=")[-1].strip('"; ')
+    if path is None:  # a plain link: its own name decides; the caller closes it
+        return resp, name
+    with resp, open(path, "wb") as f:
+        _copy(resp, f)
+    return None, name
+
+
+def _copy(resp, f):
+    total = 0
+    while chunk := resp.read(1 << 20):
+        total += len(chunk)
+        if total > MAX_UPLOAD:
+            raise ValueError("Archivo demasiado grande")
+        f.write(chunk)
+
+
+def safe_name(name: str, default: str = "modelo") -> str:
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", os.path.basename(str(name or ""))).strip(" .")
+    return name[:120] or default
+
+
+def download(url: str, folder: str, thingiverse_token: str = "", resolver=None) -> str:
+    """Downloads a model: a direct file link, or a Printables / Thingiverse model page (several files → a ZIP, so the
+    phone shows the model picker). MakerWorld pages get a clear error."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https"):
         raise ValueError("El enlace debe empezar por http:// o https://")
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        name = os.path.basename(urllib.parse.unquote(urllib.parse.urlsplit(resp.geturl()).path))
-        disposition = resp.headers.get("Content-Disposition", "")
-        if "filename=" in disposition:
-            name = disposition.split("filename=")[-1].strip('"; ')
+    model_exts = tuple(e for e in UPLOAD_EXTENSIONS if e != ".zip")
+    page = (resolver or model_links.resolve)(url, model_exts, thingiverse_token)
+    folder = os.path.join(folder, f"{time.time():.3f}")
+    os.makedirs(folder)
+    if page:
+        title, files, headers = page
+        if len(files) == 1:
+            path = os.path.join(folder, safe_name(files[0][0]))
+            _fetch(files[0][1], path, headers)
+            return path
+        path = os.path.join(folder, safe_name(title) + ".zip")
+        seen = set()
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, link in files:
+                name = safe_name(name)
+                while name.lower() in seen:
+                    name = "_" + name
+                seen.add(name.lower())
+                part = os.path.join(folder, name)
+                _fetch(link, part, headers)
+                z.write(part, name)
+                os.remove(part)
+        return path
+    resp, name = _fetch(url, None)
+    with resp:
         if not name.lower().endswith(UPLOAD_EXTENSIONS):
-            raise ValueError("El enlace no lleva a un STL/3MF/OBJ/STEP/ZIP. Abre la página del modelo y copia el enlace "
-                             "de descarga del archivo.")
-        folder = os.path.join(folder, f"{time.time():.3f}")
-        os.makedirs(folder)
-        path = os.path.join(folder, os.path.basename(name))
+            raise ValueError("El enlace no lleva a un STL/3MF/OBJ/STEP/ZIP. Pega el enlace de la página del modelo "
+                             "(Printables o Thingiverse) o el de descarga del archivo.")
+        path = os.path.join(folder, safe_name(name))
         with open(path, "wb") as f:
-            total = 0
-            while chunk := resp.read(1 << 20):
-                total += len(chunk)
-                if total > MAX_UPLOAD:
-                    raise ValueError("Archivo demasiado grande")
-                f.write(chunk)
+            _copy(resp, f)
     return path
 
 
@@ -2405,6 +2706,28 @@ def check_report(cfg: dict) -> list:
     for r in cfg["recipes"]:
         missing = [r[k] for k in ("printer", "process", "filament") if r[k] not in index and not os.path.isfile(r[k])]
         out.append(f"Receta «{r['name']}»: " + ("OK" if not missing else "no encuentro " + ", ".join(missing)))
+    out.extend(ha_report(cfg))
+    return out
+
+
+def ha_report(cfg: dict) -> list:
+    """Lines checking Home Assistant (token) and Spoolman (ingress) with the options' address and token."""
+    ha = homeassist.HomeAssistant(cfg.get("ha_url", ""), cfg.get("ha_token", ""),
+                                  cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON)
+    if not ha.configured:
+        return ["Home Assistant: sin configurar (Spoolman y sensores apagados)"]
+    out = []
+    try:
+        ha.set_state("sensor.kobra4_prueba", "ok", {"friendly_name": "Kobra 4 prueba de conexión"})
+        out.append("Home Assistant: token correcto ✔")
+    except homeassist.HAError as e:
+        out.append(f"Home Assistant: {e}")
+    try:
+        health = ha.spoolman("GET", "/health")
+        spools_now = ha.spoolman("GET", "/spool?allow_archived=false") or []
+        out.append(f"Spoolman: {(health or {}).get('status', 'ok')} ✔, {len(spools_now)} bobina(s)")
+    except homeassist.HAError as e:
+        out.append(f"Spoolman: {e}")
     return out
 
 

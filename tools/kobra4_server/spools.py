@@ -4,7 +4,11 @@ The user says how many grams a spool had when it was loaded; every print afterwa
 print history has the grams each filament of a job used (`slice_result`, scaled by the millimetres the printer really
 used), but not which ACE slot fed it. So the prints this server or the app send note their filament → slot mapping
 (`remember`); for prints sent from elsewhere (Slicer Next, the printer's screen) the slot is the loaded one with the
-same material and the closest colour."""
+same material and the closest colour.
+
+With Spoolman (Home Assistant add-on), each slot can be linked to a Spoolman spool (`link`): the grams of that slot
+are then queued in `pending` and sent to Spoolman (`flush`, `PUT /spool/{id}/use`), retried while it is unreachable.
+Without Spoolman, the grams typed in the page are used as before."""
 
 import json
 import os
@@ -76,10 +80,12 @@ class Spools:
                 data.setdefault("slots", {})
                 data.setdefault("seen", [])
                 data.setdefault("maps", {})
+                data.setdefault("spoolman", {})
+                data.setdefault("pending", [])
                 return data
         except (OSError, ValueError):
             pass
-        return {"slots": {}, "seen": [], "maps": {}}
+        return {"slots": {}, "seen": [], "maps": {}, "spoolman": {}, "pending": []}
 
     def _save(self, data: dict):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
@@ -105,6 +111,50 @@ class Spools:
                 data["slots"].pop(str(int(slot)), None)
             self._save(data)
         return self.remaining()
+
+    def link(self, slot: int, spool_id) -> dict:
+        """The Spoolman spool loaded in `slot` (1-16) from now on; 0 or empty unlinks it."""
+        if not 1 <= int(slot) <= 16:
+            raise ValueError("Ranura no válida")
+        spool_id = int(spool_id or 0)
+        with self.lock:
+            data = self._load()
+            if spool_id:
+                for k, v in list(data["spoolman"].items()):  # a spool is only in one slot
+                    if v.get("id") == spool_id:
+                        data["spoolman"].pop(k)
+                data["spoolman"][str(int(slot))] = {"id": spool_id, "set": int(time.time())}
+            else:
+                data["spoolman"].pop(str(int(slot)), None)
+            self._save(data)
+        return self.links()
+
+    def links(self) -> dict:
+        """{slot (text): Spoolman spool id}."""
+        return {k: v["id"] for k, v in self._load()["spoolman"].items()}
+
+    def pending(self) -> list:
+        return list(self._load()["pending"])
+
+    def flush(self, use) -> int:
+        """Sends the queued grams: use(spool id, grams) for each (raising when Spoolman is unreachable). How many
+        were sent; the others stay queued."""
+        items = self.pending()
+        done = []
+        for item in items:
+            try:
+                use(int(item["spool"]), float(item["grams"]))
+            except Exception:
+                break  # keep the order; try again later
+            done.append(item)
+        if done:
+            with self.lock:
+                data = self._load()
+                for item in done:
+                    if item in data["pending"]:
+                        data["pending"].remove(item)
+                self._save(data)
+        return len(done)
 
     def remaining(self) -> dict:
         """{slot (1-based, as text): grams left (never below 0)}."""
@@ -145,9 +195,9 @@ class Spools:
         changed = False
         with self.lock:
             data = self._load()
-            if not data["slots"]:
+            if not data["slots"] and not data["spoolman"]:
                 return False
-            since = min(v.get("set", 0) for v in data["slots"].values())
+            since = min(v.get("set", 0) for v in list(data["slots"].values()) + list(data["spoolman"].values()))
             seen = set(data["seen"])
             slots_now = None
             for project in projects if isinstance(projects, list) else []:
@@ -185,6 +235,9 @@ class Spools:
                     entry = data["slots"].get(str(slot)) if slot else None
                     if entry and when >= entry.get("set", 0):
                         entry["used"] = round(entry.get("used", 0.0) + g, 2)
+                    linked = data["spoolman"].get(str(slot)) if slot else None
+                    if linked and when >= linked.get("set", 0):
+                        data["pending"].append({"spool": linked["id"], "grams": round(g, 2), "job": pid})
             data["seen"] = data["seen"][-KEEP_SEEN:]
             if changed:
                 self._save(data)
@@ -202,15 +255,34 @@ class Spools:
             return same[0]["slot"]
         return min(same, key=lambda s: sum((a - b) ** 2 for a, b in zip(_hex_rgb(s.get("color")), rgb)))["slot"]
 
-    def shortage(self, grams: list, mapping: list) -> list:
-        """Messages for the slots that do not have enough left for a print (grams per paint index; mapping as in
-        remember)."""
-        left = self.remaining()
+    @staticmethod
+    def need(grams: list, mapping: list) -> dict:
+        """{slot (text): grams a print takes from it} (grams per paint index; mapping as in remember)."""
         need = {}
         for m in mapping or []:
             i = int(m["paint_index"])
             if i < len(grams) and grams[i] > 0:
                 slot = str(int(m["ams_index"]) + 1)
                 need[slot] = need.get(slot, 0.0) + grams[i]
-        return [f"la ranura {s} necesita ~{need[s]:.0f} g y le quedan ~{left[s]} g"
-                for s in sorted(need) if s in left and need[s] > left[s]]
+        return need
+
+    def shortage(self, grams: list, mapping: list, left: dict = None, spare=None) -> tuple:
+        """(problems, notes) for a print. problems: the slots that do not have enough left (it cannot finish);
+        notes: slots that run out but have a spare of the same material and colour (on the shelf or in another
+        slot) to swap in. left: {slot: grams} (default: the typed grams); spare(slot) → [(text, grams)]."""
+        left = self.remaining() if left is None else left
+        need = self.need(grams, mapping)
+        problems, notes = [], []
+        for s in sorted(need):
+            if s not in left or need[s] <= left[s]:
+                continue
+            text = f"la ranura {s} necesita ~{need[s]:.0f} g y le quedan ~{left[s]} g"
+            extra = spare(s) if spare else []
+            if extra and left[s] + sum(g for _, g in extra) >= need[s]:
+                notes.append(text + "; ten a mano " + ", ".join(f"{t} (~{g:.0f} g)" for t, g in extra[:2]) +
+                             " para cambiarla cuando se acabe")
+            elif extra:
+                problems.append(text + f" (ni con {', '.join(t for t, _ in extra[:2])} llega)")
+            else:
+                problems.append(text)
+        return problems, notes

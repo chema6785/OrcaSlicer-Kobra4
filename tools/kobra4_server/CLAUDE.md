@@ -34,6 +34,24 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 - `spools.py` — gramos por bobina (`guardados/bobinas.json`): resta lo usado según el historial de la nube; ranura por
   el reparto recordado (`remember`, también los que la app manda sin PC vía `POST /api/spools {items}`) o por
   material+color. `act(force)` avisa con "⚠️ Filamento justo" y la página pregunta.
+- `homeassist.py` — Home Assistant por la URL de Nabu Casa con un token de larga duración (`ha_url`, `ha_token`,
+  `spoolman_addon` en `config.json`; los pega chema6785 en la ventana, nunca los escribas tú). WebSocket propio
+  (RFC 6455, sin librerías) → `supervisor/api` `/addons/<slug>/info` (`ingress_entry`) y `/ingress/session`; luego
+  Spoolman en `<ha>/<ingress_entry>/api/v1/...` con la cookie `ingress_session` (se renueva sola si da 401). Sensores
+  `sensor.kobra4_*` por `POST /api/states` (`Publisher`, solo si cambian). `stock_summary` agrupa por material+color.
+  En `spools.py`: `link` ranura→bobina de Spoolman, `pending` (gramos por mandar con `PUT /spool/{id}/use`) y `flush`.
+  `Jobs.spoolman_tick` cada minuto (gasto + aviso 🛒 una vez por color); copia en `guardados/stock.json`
+  (`/api/stock`; la app sin PC la guarda en `files/stock.json`). `--check` y "Probar conexión" usan `ha_report`.
+- `failwatch.py` — vigilancia de fallos: la página de la cámara manda, en la segunda línea del cuerpo de
+  `/api/camera/frame`, una copia gris 64×36 (Python no decodifica JPEG). Recorta la cama (la cámara la ve de lado,
+  arriba a la izquierda, moviéndose en horizontal), alinea con la foto de hace 3 y busca el bloque más cambiado / con
+  más textura; avisa con 2 fotos seguidas en el mismo sitio. Opciones `fail_watch` (foto cada `FAIL_EVERY`) y
+  `fail_autopause` (solo pausa, nunca detiene). Botones de ntfy con clave de un uso (`/api/failwatch?t=`). Cada foto
+  deja sus medidas en `trabajo/fotos/<job>/vigilancia.jsonl`: úsalas para reajustar con fallos reales.
+- `model_links.py` — páginas de Printables (GraphQL público + `getDownloadLink`) y Thingiverse (API con
+  `thingiverse_token` del usuario) → archivos; varios → ZIP (selector de modelos). MakerWorld: error claro (Compartir).
+  Las dos webs están tras Cloudflare y desde este PC devuelven 403 a programas: **no intentes saltarlo** (ni
+  cabeceras de navegador ni Edge oculto); el mensaje manda a descargar en el móvil.
 - Cola (`guardados/cola.json`, `/api/queue`), álbum de fotos por impresión (`trabajo/fotos/<job>/`, `/api/camera/albums`)
   y subida de Mis impresiones a la nube (`sync_saved_to_cloud`, `cloud_id` en `info.json`; solo con `anycubic_token`).
 - `motion.py` — simula la velocidad real (Klipper: `SQUARE_CORNER_VELOCITY`, aceleración por tipo de línea,
