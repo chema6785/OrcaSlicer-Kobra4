@@ -6592,8 +6592,6 @@ void SelectMachineDialog::UpdateStatusCheckWarning_ExtensionTool(MachineObject* 
      m_printoption_title = new Label(this, title);
      m_printoption_title->SetFont(Label::Body_13);
 
-     update_title_display();
-
      m_printoption_tips = new ScalableButton(this, wxID_ANY, "icon_qusetion", wxEmptyString, wxDefaultSize, wxDefaultPosition, wxBU_EXACTFIT | wxNO_BORDER, true);
      m_printoption_tips->SetMinSize(wxSize(FromDIP(18), FromDIP(18)));
      m_printoption_tips->SetMaxSize(wxSize(FromDIP(18), FromDIP(18)));
@@ -6607,7 +6605,7 @@ void SelectMachineDialog::UpdateStatusCheckWarning_ExtensionTool(MachineObject* 
      sizer->Add(m_printoption_item, 0, wxALIGN_RIGHT | wxALIGN_CENTER_VERTICAL, 0);
 
      SetSizer(sizer);
-     Layout();
+     update_title_display();
      Fit();
 
      update_tooltip(tips);
@@ -6684,6 +6682,7 @@ void PrintOption::update_options(std::vector<POItem> ops, const wxString &tips)
     if (m_ops != ops) {
         m_ops = ops;
         m_printoption_item->update_options(ops);
+        update_title_display();
     }
 
     update_tooltip(tips);
@@ -6722,9 +6721,15 @@ void PrintOption::update_title_display()
         return;
     }
 
+    // Measure with the title's own font, and let the title use the room its half of the options grid leaves beside
+    // the choice buttons (about 330 DIP per column), so translated titles such as the Spanish one for
+    // "Auto Bed Leveling" are not cut when they fit.
     wxGCDC dc;
+    dc.SetFont(m_printoption_title->GetFont());
     wxSize titleSize = dc.GetTextExtent(m_full_title);
     int maxTitleWidth = FromDIP(150);
+    if (m_printoption_item)
+        maxTitleWidth = std::max(maxTitleWidth, FromDIP(320) - m_printoption_item->GetMinSize().x - FromDIP(24));
 
     wxString displayTitle = m_full_title;
     if (titleSize.x > maxTitleWidth) {
@@ -6735,6 +6740,7 @@ void PrintOption::update_title_display()
     }
 
     m_printoption_title->SetLabel(displayTitle);
+    Layout();
 }
 
 void PrintOption::msw_rescale()
