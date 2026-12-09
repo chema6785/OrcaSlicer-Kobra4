@@ -250,6 +250,11 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
   misma etiqueta otra vez encuentra su bobina en vez de repetirla, así que también sirve para decir "esta va en la
   ranura 3". Necesita el PC y Spoolman (ver *Home Assistant y Spoolman*) y un móvil con NFC encendido. El formato de
   la etiqueta es el que la comunidad sacó de las del ACE Pro; si una del ACE 2 Pro sale mal leída, avísame.
+  El filamento se llama con el **nombre de color de Anycubic** (Orange, Peach Pink, Beige, Spring Leaf…, sacados
+  de las tablas de colores de su tienda para PLA, PLA+ y PETG) y guarda el código de la bobina (SKU, p. ej.
+  `AHPLRR-108`) como referencia; dos colores distintos de Anycubic son siempre filamentos distintos. Los añadidos
+  antes con un nombre genérico ("PLA Naranja") se renombran solos al abrir el programa, salvo los que hayas
+  cambiado tú.
   Si en ese momento Home Assistant no responde, la bobina queda **en espera** (⏳) y se añade sola en cuanto vuelva
   la conexión, con su ranura; te llega un aviso.
 

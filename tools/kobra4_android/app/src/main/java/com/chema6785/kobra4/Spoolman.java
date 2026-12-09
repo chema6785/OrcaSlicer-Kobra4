@@ -214,6 +214,24 @@ final class Spoolman {
         }
     }
 
+    /** nfc_spools.ANYCUBIC_COLOURS: Anycubic's own colour names by the exact colour its tags carry. */
+    private static final String[] ANYCUBIC_COLOURS = {
+        "212721", "Black", "EFF0F1", "White", "FFFFFF", "White", "B1B3B3", "Grey", "97999B", "Grey",
+        "7E868A", "Dark Grey", "75787B", "Texture Grey", "8A8D8F", "Texture Silver", "CE3845", "Red", "C8102E", "Red",
+        "E10600", "Bright Red", "F3E500", "Yellow", "FFC196", "Peach Pink", "FF7F32", "Orange", "FF8DA1", "Pink",
+        "FB637E", "Pink", "CF4F80", "Magenta", "6A6DCD", "Purple", "5B618F", "Interstellar Violet", "23A3C7", "Cyan",
+        "009CBD", "Tropical Turquoise", "003594", "Blue", "0084D4", "Lake Blue", "89A84F", "Spring Leaf",
+        "009639", "Green", "75CB5D", "Green Flash", "43523B", "Forest Green", "78D64B", "Lime Green", "D4B996", "Beige",
+        "927968", "Brown", "A9754F", "Peanut Brown", "F9DFB9", "Cream",
+    };
+
+    /** nfc_spools.official_name */
+    static String officialName(String colour) {
+        String h = colour == null ? "" : colour.replace("#", "").toUpperCase(Locale.ROOT);
+        for (int i = 0; i < ANYCUBIC_COLOURS.length; i += 2) if (ANYCUBIC_COLOURS[i].equals(h)) return ANYCUBIC_COLOURS[i + 1];
+        return "";
+    }
+
     /** nfc_spools.colour_name */
     static String colourName(String colour) {
         int[] c = rgb(colour);
@@ -295,13 +313,18 @@ final class Spoolman {
             JSONObject v = f.optJSONObject("vendor");
             if (v != null && "anycubic".equalsIgnoreCase(v.optString("name").trim())
                     && material.equalsIgnoreCase(f.optString("material").trim())
-                    && distance(f.optString("color_hex"), colour) < SAME_COLOUR / 2)
+                    && (officialName(colour).isEmpty() ? distance(f.optString("color_hex"), colour) < SAME_COLOUR / 2
+                        : colour.equalsIgnoreCase(hex(f.optString("color_hex")))))
                 filament = f;
         }
         if (filament == null) {
-            JSONObject body = new JSONObject().put("name", material + " " + colourName(colour)).put("vendor_id", vendor.getInt("id"))
+            String official = officialName(colour);
+            JSONObject body = new JSONObject().put("name", material + " " + (official.isEmpty() ? colourName(colour) : official))
+                    .put("vendor_id", vendor.getInt("id"))
                     .put("material", material).put("color_hex", colour.substring(1)).put("density", density(material))
                     .put("diameter", diameter).put("weight", weight);
+            String sku = tag.optString("sku").replaceAll("[^\\w\\-]", "");
+            if (!sku.isEmpty()) body.put("article_number", sku.length() > 24 ? sku.substring(0, 24) : sku);
             JSONArray nozzle = tag.optJSONArray("nozzle"), bed = tag.optJSONArray("bed");
             if (nozzle != null && nozzle.optInt(0) > 0 && nozzle.optInt(0) <= nozzle.optInt(1) && nozzle.optInt(1) <= 500)
                 body.put("settings_extruder_temp", (nozzle.optInt(0) + nozzle.optInt(1)) / 2);

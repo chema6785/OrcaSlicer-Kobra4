@@ -1485,7 +1485,7 @@ class OrcaBridgeTest(V27Server):
 
 
 class NfcSpools(unittest.TestCase):
-    TAG = {"uid": "04ab12", "material": "PLA+", "color": "#89A84F", "nozzle": [200, 210], "bed": [50, 60],
+    TAG = {"uid": "04ab12", "sku": "AHPLSL-101", "material": "PLA+", "color": "#89A84F", "nozzle": [200, 210], "bed": [50, 60],
            "diameter": 1.75, "length": 330, "weight": 1000}
 
     class Spoolman:
@@ -1510,6 +1510,10 @@ class NfcSpools(unittest.TestCase):
                     self.filaments.append({"id": len(self.filaments) + 1, "vendor": vendor, **body})
                     return self.filaments[-1]
                 return self.filaments
+            if path.startswith("/filament/") and method == "PATCH":
+                filament = next(f for f in self.filaments if f["id"] == int(path.rsplit("/", 1)[1]))
+                filament.update(body)
+                return filament
             if path.startswith("/field/spool"):
                 if not self.allow_fields:
                     raise homeassist.HAError("Spoolman respondió 404")
@@ -1532,7 +1536,8 @@ class NfcSpools(unittest.TestCase):
         self.assertEqual(sm.vendors[0]["name"], "Anycubic")
         f = sm.filaments[0]
         self.assertEqual((f["name"], f["color_hex"], f["density"], f["settings_extruder_temp"], f["weight"]),
-                         ("PLA+ Verde", "89A84F", 1.24, 205, 1000))
+                         ("PLA+ Spring Leaf", "89A84F", 1.24, 205, 1000))  # Anycubic's own name
+        self.assertEqual(f["article_number"], "AHPLSL-101")
         self.assertEqual(json.loads(sm.spools[0]["extra"]["nfc"]), "04AB12")
         self.assertIn("NFC 04AB12", sm.spools[0]["comment"])
 
@@ -1546,6 +1551,21 @@ class NfcSpools(unittest.TestCase):
         self.assertEqual(other["spool"]["left"], 1000)  # no grams given: a full spool
         self.assertEqual(len(sm.filaments), 1)  # its filament is reused
         self.assertEqual(len(sm.vendors), 1)
+
+    def test_anycubic_colours_keep_their_own_names(self):
+        import nfc_spools
+        sm = self.Spoolman()
+        nfc_spools.add(sm, {**self.TAG, "uid": "01", "material": "PLA", "color": "#FF7F32"})
+        nfc_spools.add(sm, {**self.TAG, "uid": "02", "material": "PLA", "color": "#FFC196"})
+        nfc_spools.add(sm, {**self.TAG, "uid": "03", "material": "PLA", "color": "#927968"})
+        nfc_spools.add(sm, {**self.TAG, "uid": "04", "material": "PLA", "color": "#123456"})  # not Anycubic's
+        self.assertEqual([f["name"] for f in sm.filaments],
+                         ["PLA Orange", "PLA Peach Pink", "PLA Brown", "PLA " + nfc_spools.colour_name("#123456")])
+        # Filaments added before the names were known get them, unless the user renamed them
+        sm.filaments[0]["name"], sm.filaments[1]["name"] = "PLA Naranja", "Mi naranja"
+        self.assertEqual(nfc_spools.rename_filaments(sm), 1)
+        self.assertEqual([f["name"] for f in sm.filaments[:2]], ["PLA Orange", "Mi naranja"])
+        self.assertEqual(nfc_spools.rename_filaments(sm), 0)
 
     def test_an_old_spoolman_without_extra_fields_still_finds_the_tag(self):
         import nfc_spools

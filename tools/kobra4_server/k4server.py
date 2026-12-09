@@ -699,6 +699,15 @@ class Jobs:
             return
         if self.nfc_queue():
             self.nfc_flush()
+        if not getattr(self, "_names_done", False):  # once per run: Anycubic's own names for older NFC filaments
+            try:
+                renamed = nfc_spools.rename_filaments(self.ha.spoolman)
+                self._names_done = True
+                if renamed:
+                    self._stock_cache = (0.0, None)
+                    log(f"🏷️ Spoolman: {renamed} filamento(s) con el nombre de color de Anycubic")
+            except homeassist.HAError:
+                pass
         use = lambda spool_id, grams: self.ha.spoolman("PUT", f"/spool/{spool_id}/use", {"use_weight": grams})
         sent =self.spools.flush(use) if self.spools.pending() else 0
         if sent:

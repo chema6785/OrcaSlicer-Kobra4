@@ -72,7 +72,12 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   24/29, diámetro y metros 30, gramos 31; formato descrito por la comunidad, sin copiar código: ACE-RFID y
   anycubic-nfc-filament no tienen licencia) y llama a `window.k4Tag` de la página; `POST /api/spoolman/nfc` crea
   fabricante, filamento y bobina (marcada con "NFC <uid>" en el comentario y el campo extra `nfc`) o la encuentra, y la
-  enlaza a la ranura elegida (`Jobs.add_nfc_spool`).
+  enlaza a la ranura elegida (`Jobs.add_nfc_spool`). Nombre del filamento: `ANYCUBIC_COLOURS` (hex exacto → nombre
+  oficial, de las tablas de store.anycubic.com: pla-basic-refill, pla-plus-filament, petg-filament,
+  pla-basic-special-color-filament; leídas con Chrome, la descarga por Python la bloquea el modo automático), si no
+  `colour_name`; con nombre oficial el filamento se busca por hex exacto. SKU → `article_number`. La nube da el SKU
+  de lo cargado en `multi_color_box[].slots[].sku` (sin nombre). `rename_filaments` (una vez por arranque en
+  `spoolman_tick`) renombra los que aún tienen el nombre genérico. `Spoolman.java` lleva la misma tabla.
 - `../kobra4_android/.../Spoolman.java` + `HaSocket.java` — "Spoolman sin el PC" (casilla de Ajustes, apagada por
   defecto): la app copia `ha_url`/`ha_token`/`spoolman_addon` de `GET /api/ha/access` (solo con la casilla; al
   quitarla los borra) y en `sinpc.html` da de alta bobinas NFC y lee el stock por la misma ingress que
