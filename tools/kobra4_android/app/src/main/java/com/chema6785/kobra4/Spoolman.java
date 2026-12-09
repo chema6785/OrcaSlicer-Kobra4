@@ -89,12 +89,30 @@ final class Spoolman {
         }
     }
 
+    private static final int CONNECT_TRIES = 3;  // homeassist.CONNECT_TRIES
+
+    /** Nabu Casa now and then drops a connection while it opens: try again before giving up. */
+    private static HaSocket open(String url) throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return new HaSocket(url, 20000);
+            } catch (IOException e) {
+                if (attempt >= CONNECT_TRIES) throw e;
+                try {
+                    Thread.sleep(1000L * attempt);
+                } catch (InterruptedException i) {
+                    throw e;
+                }
+            }
+        }
+    }
+
     /** (entry, session) of the Spoolman add-on's ingress. */
     private static synchronized String[] ingress(Context c, boolean fresh) throws Exception {
         if (fresh || session.isEmpty() || System.currentTimeMillis() - sessionAt > SESSION_AGE_MS) {
             String addon = Server.prefs(c).getString("ha_addon", DEFAULT_ADDON);
             JSONArray r;
-            try (HaSocket ws = new HaSocket(Server.prefs(c).getString("ha_url", ""), 20000)) {
+            try (HaSocket ws = open(Server.prefs(c).getString("ha_url", ""))) {
                 r = ws.run(Server.prefs(c).getString("ha_token", ""),
                         new JSONObject().put("type", "supervisor/api").put("endpoint", "/addons/" + addon + "/info").put("method", "get"),
                         new JSONObject().put("type", "supervisor/api").put("endpoint", "/ingress/session").put("method", "post"));
@@ -117,7 +135,8 @@ final class Spoolman {
     static Object call(Context c, String method, String path, JSONObject body) throws Exception {
         if (!ready(c)) throw new Exception("Activa \"Spoolman sin el PC\" en ⚙️ Ajustes y abre la app una vez con el PC encendido");
         String url = Server.prefs(c).getString("ha_url", "").replaceAll("/+$", "");
-        for (int attempt = 0; ; attempt++) {
+        int dropped = 0;
+        for (int attempt = 0; ; ) {
             String[] ing = ingress(c, attempt > 0);
             HttpURLConnection conn = (HttpURLConnection) new URL(url + ing[0] + "/api/v1" + path).openConnection();
             conn.setConnectTimeout(15000);
@@ -132,8 +151,18 @@ final class Spoolman {
                     o.write(body.toString().getBytes(StandardCharsets.UTF_8));
                 }
             }
-            int code = conn.getResponseCode();
-            if ((code == 401 || code == 403) && attempt == 0) continue;  // the session expired
+            int code;
+            try {
+                code = conn.getResponseCode();
+            } catch (IOException e) {  // a dropped connection: again, but never a change twice
+                if (!"GET".equals(method) || ++dropped >= CONNECT_TRIES) throw new Exception("No se pudo hablar con Spoolman: " + e.getMessage());
+                Thread.sleep(1000L * dropped);
+                continue;
+            }
+            if ((code == 401 || code == 403) && attempt == 0) {  // the session expired
+                attempt = 1;
+                continue;
+            }
             if (code >= 400) throw new Exception("Spoolman respondió " + code);
             String text = new String(Server.read(conn.getInputStream()), StandardCharsets.UTF_8).trim();
             if (text.isEmpty()) return null;

@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 
 SPOOLMAN_ADDON = "2c829f0e_spoolman_ingress"
+CONNECT_TRIES = 3  # attempts to open a connection to Home Assistant before giving up
 SESSION_AGE = 600  # s an ingress session is reused (HA lets an unused one expire after 15 min)
 LOW_STOCK = 250    # g: below this a material+colour goes on the shopping list
 
@@ -143,10 +144,14 @@ class HomeAssistant:
     def ws_calls(self, calls: list) -> list:
         """Runs several WebSocket commands in one connection; their results in order. Raises HAError."""
         ws_url = ("wss:" if self.url.startswith("https") else "ws:") + self.url.split(":", 1)[1] + "/api/websocket"
-        try:
-            ws = WebSocket(ws_url)
-        except (OSError, ssl.SSLError) as e:
-            raise HAError(f"No se pudo conectar con Home Assistant: {e}")
+        for attempt in range(CONNECT_TRIES):
+            try:
+                ws = WebSocket(ws_url)
+                break
+            except (OSError, ssl.SSLError) as e:  # Nabu Casa now and then drops a connection while it opens
+                if attempt == CONNECT_TRIES - 1:
+                    raise HAError(f"No se pudo conectar con Home Assistant: {e}")
+                time.sleep(attempt + 1)
         try:
             msg = ws.recv()
             if msg.get("type") == "auth_required":
@@ -194,7 +199,9 @@ class HomeAssistant:
 
     def spoolman(self, method: str, path: str, body=None):
         """Spoolman's REST API (path after /api/v1, e.g. "/spool"). Raises HAError."""
-        for attempt in (0, 1):
+        dropped = 0
+        attempt = 0
+        while True:
             entry, session = self.ingress(fresh=bool(attempt))
             req = urllib.request.Request(f"{self.url}{entry}/api/v1{path}", method=method,
                                          data=None if body is None else json.dumps(body).encode(),
@@ -204,10 +211,16 @@ class HomeAssistant:
                 return self._http(req)
             except urllib.error.HTTPError as e:
                 if e.code in (401, 403) and not attempt:
+                    attempt = 1
                     continue  # the session expired: ask for a new one
                 raise HAError(f"Spoolman respondió {e.code}")
-            except (urllib.error.URLError, OSError, ValueError) as e:
+            except ValueError as e:
                 raise HAError(f"No se pudo hablar con Spoolman: {e}")
+            except (urllib.error.URLError, OSError) as e:
+                dropped += 1  # a dropped connection, as above: try again (a GET only, never a change twice)
+                if method != "GET" or dropped >= CONNECT_TRIES:
+                    raise HAError(f"No se pudo hablar con Spoolman: {e}")
+                time.sleep(dropped)
 
     def set_state(self, entity: str, state, attributes: dict = None):
         """Creates or updates an entity's state (it lives until HA restarts; the next update brings it back)."""

@@ -1263,6 +1263,30 @@ class HomeAssistantTest(unittest.TestCase):
         finally:
             fake.close()
 
+    def test_a_dropped_connection_is_tried_again(self):
+        import homeassist
+        import ssl
+        fake = FakeHA([spool(1, "PLA", "000000", 800)])
+        real, calls = homeassist.WebSocket, []
+
+        def flaky(url):  # Nabu Casa dropped the TLS handshake once (seen on the real one)
+            calls.append(url)
+            if len(calls) == 1:
+                raise ssl.SSLError("UNEXPECTED_EOF_WHILE_READING")
+            return real(url)
+        try:
+            with unittest.mock.patch.object(homeassist, "WebSocket", flaky), \
+                    unittest.mock.patch.object(homeassist.time, "sleep", lambda s: None):
+                ha = homeassist.HomeAssistant(fake.url, fake.TOKEN)
+                self.assertEqual(ha.spoolman("GET", "/health"), {"status": "healthy"})
+                self.assertEqual(len(calls), 2)
+                calls.clear()
+                with unittest.mock.patch.object(homeassist, "WebSocket", lambda url: (_ for _ in ()).throw(OSError("down"))):
+                    with self.assertRaisesRegex(homeassist.HAError, "No se pudo conectar"):
+                        homeassist.HomeAssistant(fake.url, fake.TOKEN).spoolman("GET", "/health")
+        finally:
+            fake.close()
+
     def test_stock_summary(self):
         import homeassist
         stock = homeassist.stock_summary([spool(1, "PLA", "000000", 700), spool(2, "PLA+", "050505", 100),
