@@ -346,6 +346,16 @@ def colour_distance(a, b) -> float:
 SAME_COLOUR = 60  # colour_distance under which two spools count as the same colour
 
 
+def same_colour(a, b) -> bool:
+    """Close enough to be one colour, unless both are Anycubic colours with different names (their Brown and Texture
+    Grey are only ~55 apart)."""
+    import nfc_spools  # it imports this module
+    na, nb = nfc_spools.official_name(a), nfc_spools.official_name(b)
+    if na and nb:
+        return na == nb
+    return colour_distance(a, b) < SAME_COLOUR
+
+
 def material_key(material: str) -> str:
     """PLA, PLA+, "PLA Silk" → the family the printer and Spoolman agree on (upper case, first word)."""
     return (str(material or "").upper().split(" ")[0] or "PLA").replace("PLA+", "PLA")
@@ -375,7 +385,7 @@ def stock_summary(spools: list, low: float = LOW_STOCK) -> dict:
     for v in sorted(views, key=lambda x: -x["left"]):
         key = material_key(v["material"])
         for g in groups:
-            if g["_key"] == key and colour_distance(g["color"], v["color"]) < SAME_COLOUR:
+            if g["_key"] == key and same_colour(g["color"], v["color"]):
                 g["grams"] += v["left"]
                 g["spools"].append(v["id"])
                 break
@@ -394,7 +404,7 @@ def same_kind(spools: list, material: str, colour: str, exclude: set = frozenset
     """Views of the spools with the same material family and colour, fullest first."""
     key = material_key(material)
     return sorted((v for v in spools if v["id"] not in exclude and not v.get("archived") and
-                   material_key(v["material"]) == key and colour_distance(v["color"], colour) < SAME_COLOUR),
+                   material_key(v["material"]) == key and same_colour(v["color"], colour)),
                   key=lambda v: -v["left"])
 
 

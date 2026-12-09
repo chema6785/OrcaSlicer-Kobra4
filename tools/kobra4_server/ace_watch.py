@@ -57,6 +57,8 @@ def auto_links(status: dict, seen: dict, links: dict, spools: list) -> list:
     only a notice (several spools fit)."""
     now = slot_states(status)
     changed = [s for s in status.get("slots") or [] if not seen or seen.get(str(s["slot"])) != now[str(s["slot"])]]
+    # A loaded slot still without a spool is tried again (its spool may have been added to Spoolman since), quietly
+    retry = [s for s in status.get("slots") or [] if s not in changed and s.get("loaded") and str(s["slot"]) not in links]
 
     def fitting(s, exclude):
         return homeassist.same_kind(spools, s.get("type") or "", s.get("color") or "", exclude) if s.get("loaded") else []
@@ -68,7 +70,7 @@ def auto_links(status: dict, seen: dict, links: dict, spools: list) -> list:
         if key in taken and not any(v["id"] == taken[key] for v in fitting(s, set())):
             taken.pop(key)
     out = [(str(s["slot"]), 0, "") for s in changed if str(s["slot"]) in links and str(s["slot"]) not in taken]
-    for s in changed:
+    for s in changed + retry:
         key = str(s["slot"])
         if not s.get("loaded") or key in taken:
             continue
@@ -78,7 +80,7 @@ def auto_links(status: dict, seen: dict, links: dict, spools: list) -> list:
             out = [o for o in out if o[0] != key] + [
                 (key, fits[0]["id"], f"🔗 Ranura {key}: enlazada a la bobina {fits[0]['name']} de Spoolman "
                                      f"(~{fits[0]['left']:.0f} g)")]
-        elif len(fits) > 1:
+        elif len(fits) > 1 and s in changed:
             out.append((key, None, f"🔗 Ranura {key}: hay {len(fits)} bobinas de {s.get('type')} de ese color en "
                                    f"Spoolman; elige cuál es en la página (ACE → toca la ranura)"))
     return out

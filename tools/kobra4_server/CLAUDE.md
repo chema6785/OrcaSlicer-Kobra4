@@ -136,6 +136,12 @@ probarlo antes (también el Orca compilado) y solo entonces pasarlo a `main` (fu
   `Kobra4Server.exe` run 48271728940 y `Kobra4.apk` run 48271733312 (commit 8f79f6d3, los últimos). Orca entero
   (`build_all.yml`) run 48261173285 sobre el commit 1e44dc13 (incluye todo el C++; lo posterior solo tocó Python y
   Java): estaba en marcha; si falla, `gh run view <id> --log-failed | tail -80`. El C++ nunca se compiló en local.
+- **Probado con lo real (2026-12-09):** Orca `build_all.yml` run 48333052460 (commit ba750f57, portátil en
+  Descargas): recuadro de bobinas en el diálogo, token compartido, ACE como Anycubic PLA, nivelación/resonancia/flujo;
+  una impresión de 34 min sin huecos en los sensores de HA, fotos cada 6 min y aviso final con foto; 15 bobinas
+  dadas de alta por NFC con su nombre oficial. Arreglado después: ranuras vistas antes de existir su bobina en
+  Spoolman no se enlazaban (`auto_links` reintenta las cargadas sin enlace) y Brown / Texture Grey se sumaban como
+  un color (`homeassist.same_colour`). Lo impreso antes de enlazar no se resta (a propósito).
 - **Por probar con lo real:** lectura NFC de una bobina del ACE 2 Pro (el formato es el de la comunidad, del ACE Pro;
   si sale mal, comparar con los bytes leídos), el campo extra `nfc` de Spoolman (`/field/spool/nfc`; si falla, queda
   la marca en el comentario), "Spoolman sin el PC" en el móvil, el enlace solo al cargar una bobina, el aviso de

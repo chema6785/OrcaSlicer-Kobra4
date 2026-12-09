@@ -1323,6 +1323,10 @@ class HomeAssistantTest(unittest.TestCase):
         self.assertEqual([g["name"] for g in stock["shopping"]], ["Marca Rojo"])
         near = homeassist.same_kind(stock["spools"], "PLA", "#010101", {1})
         self.assertEqual([v["id"] for v in near], [2])
+        # Anycubic's Brown and Texture Grey are close in RGB but are two colours
+        stock = homeassist.stock_summary([spool(1, "PLA", "927968", 1000), spool(2, "PLA+", "75787B", 1000)])
+        self.assertEqual(len(stock["groups"]), 2)
+        self.assertEqual(homeassist.same_kind(stock["spools"], "PLA", "#927968"), [stock["spools"][0]])
 
 
 class SpoolmanServer(V27Server):
@@ -1825,6 +1829,10 @@ class AceWatchTest(unittest.TestCase):
         # a different colour in a linked slot unlinks it
         other = self.status(slots=(("PLA", "#0000FF"), None, None, None))
         self.assertEqual(ace_watch.auto_links(other, seen, {"1": 7}, spools), [("1", 0, "")])
+        # the slot was seen before its spool was in Spoolman: once it is, the unchanged slot gets linked
+        self.assertEqual(ace_watch.auto_links(st, seen, {}, []), [])
+        out = ace_watch.auto_links(st, seen, {}, spools)
+        self.assertEqual([o[:2] for o in out], [("1", 7)])  # slot 2 (two fit) stays quiet: no notice every minute
 
     def test_print_cost_needs_every_filament_priced(self):
         jobs = unittest.mock.MagicMock()

@@ -232,6 +232,13 @@ final class Spoolman {
         return "";
     }
 
+    /** homeassist.same_colour: two Anycubic colours with different names never count as one. */
+    static boolean sameColour(String a, String b) {
+        String na = officialName(a), nb = officialName(b);
+        if (!na.isEmpty() && !nb.isEmpty()) return na.equals(nb);
+        return distance(a, b) < SAME_COLOUR;
+    }
+
     /** nfc_spools.colour_name */
     static String colourName(String colour) {
         int[] c = rgb(colour);
@@ -364,7 +371,7 @@ final class Spoolman {
             JSONObject into = null;
             for (JSONObject g : groups)
                 if (g.getString("_key").equals(materialKey(v.getString("material")))
-                        && distance(g.getString("color"), v.getString("color")) < SAME_COLOUR) into = g;
+                        && sameColour(g.getString("color"), v.getString("color"))) into = g;
             if (into != null) {
                 into.put("grams", into.getLong("grams") + v.getLong("left"));
             } else {
