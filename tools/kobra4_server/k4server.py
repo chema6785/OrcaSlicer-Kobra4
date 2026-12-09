@@ -1213,8 +1213,7 @@ class Jobs:
         name = os.path.basename(info["name"]) or "modelo.stl"
         if not name.lower().endswith(UPLOAD_EXTENSIONS):
             raise ValueError("Ese archivo no es un modelo que se pueda laminar")
-        folder = os.path.join(self.cfg["work_dir"], "entrada", f"{time.time():.3f}")
-        os.makedirs(folder)
+        folder = new_folder(os.path.join(self.cfg["work_dir"], "entrada"))
         path = os.path.join(folder, name)
         with urllib.request.urlopen(info["url"], timeout=120) as resp, open(path, "wb") as f:
             shutil.copyfileobj(resp, f)
@@ -1699,6 +1698,20 @@ PHOTO_FRESH = 1200    # s a photo is shown for
 PHOTO_TIMEOUT = 45    # s to wait for the camera to send a frame
 ALBUMS = 5            # prints whose photos are kept
 SHORT = "⚠️ Filamento justo"  # start of the error the phone answers with "print anyway?"
+
+
+def new_folder(parent: str) -> str:
+    """A new folder in parent named by the time (ms), unique even for two in the same millisecond."""
+    os.makedirs(parent, exist_ok=True)
+    stamp = f"{time.time():.3f}"
+    for i in range(1000):
+        path = os.path.join(parent, stamp if not i else f"{stamp}-{i}")
+        try:
+            os.mkdir(path)
+            return path
+        except FileExistsError:
+            continue
+    raise OSError(f"No se pudo crear una carpeta en {parent}")
 
 
 def find_edge() -> str:
@@ -2684,8 +2697,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                         raise ValueError("Archivo vacío")
                     if not name.lower().endswith(UPLOAD_EXTENSIONS):
                         name += ".zip" if data[:4] == b"PK\x03\x04" else ".stl"
-                    folder = os.path.join(cfg["work_dir"], "entrada", f"{time.time():.3f}")
-                    os.makedirs(folder)
+                    folder = new_folder(os.path.join(cfg["work_dir"], "entrada"))
                     path = os.path.join(folder, name)
                     with open(path, "wb") as f:
                         f.write(data)
@@ -2807,8 +2819,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                         raise ValueError("Formato no admitido: usa STL, 3MF, OBJ, STEP o un ZIP con ellos")
                     if not 0 < length <= MAX_UPLOAD:
                         raise ValueError("Archivo vacío o demasiado grande")
-                    folder = os.path.join(inbox, f"{time.time():.3f}")
-                    os.makedirs(folder)
+                    folder = new_folder(inbox)
                     name = os.path.join(folder, name)
                     with open(name, "wb") as f:
                         remaining = length
@@ -2851,8 +2862,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                 filename = os.path.basename(item[0]) or "modelo.stl"
                 if not filename.lower().endswith(UPLOAD_EXTENSIONS):
                     filename += ".zip" if item[1][:4] == b"PK\x03\x04" else ".stl" if item[1][:5].lower() == b"solid" or len(item[1]) > 84 else ""
-                folder = os.path.join(cfg["work_dir"], "entrada", f"{time.time():.3f}")
-                os.makedirs(folder)
+                folder = new_folder(os.path.join(cfg["work_dir"], "entrada"))
                 path = os.path.join(folder, filename)
                 with open(path, "wb") as f:
                     f.write(item[1])
@@ -2903,8 +2913,7 @@ def download(url: str, folder: str, thingiverse_token: str = "", resolver=None) 
         raise ValueError("El enlace debe empezar por http:// o https://")
     model_exts = tuple(e for e in UPLOAD_EXTENSIONS if e != ".zip")
     page = (resolver or model_links.resolve)(url, model_exts, thingiverse_token)
-    folder = os.path.join(folder, f"{time.time():.3f}")
-    os.makedirs(folder)
+    folder = new_folder(folder)
     if page:
         title, files, headers = page
         if len(files) == 1:
