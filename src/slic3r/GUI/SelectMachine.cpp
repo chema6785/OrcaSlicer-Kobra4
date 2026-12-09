@@ -698,6 +698,11 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
         _L("This checks the flatness of heatbed. Leveling makes extruded height uniform.\n*Automatic mode: Run a leveling check(about 10 seconds). Skip if surface is fine."),
         ops_auto, "bed_leveling");
 
+    // Orca: printers whose print order can measure the resonances before printing (Anycubic Kobra 4)
+    auto option_vibration_cali = new PrintOption(m_options_other, _L("Resonance Compensation"),
+                                                 _L("Measures the printer's resonances before printing, to reduce ringing."),
+                                                 ops_no_auto, "vibration_cali");
+
     auto option_flow_dynamics_cali =
         new PrintOption(m_options_other, _L("Flow Dynamics Calibration"),
                         _L("This process determines the dynamic flow values to improve overall print quality.\n*Automatic mode: Skip if the filament was calibrated recently."),
@@ -722,11 +727,13 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
     m_sizer_options = new wxGridSizer(0, 2, FromDIP(5), FromDIP(10));
     m_sizer_options->Add(option_timelapse, 0, wxEXPAND);
     m_sizer_options->Add(option_auto_bed_level, 0, wxEXPAND);
+    m_sizer_options->Add(option_vibration_cali, 0, wxEXPAND);
     m_sizer_options->Add(option_flow_dynamics_cali, 0, wxEXPAND);
     m_sizer_options->Add(option_nozzle_offset_cali_cali, 0, wxEXPAND);
 
     m_checkbox_list_order.push_back(option_timelapse);
     m_checkbox_list_order.push_back(option_auto_bed_level);
+    m_checkbox_list_order.push_back(option_vibration_cali);
     m_checkbox_list_order.push_back(option_flow_dynamics_cali);
     m_checkbox_list_order.push_back(option_nozzle_offset_cali_cali);
     m_checkbox_list_order.push_back(option_pa_value);
@@ -737,6 +744,7 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
 
     m_checkbox_list["timelapse"]     = option_timelapse;
     m_checkbox_list["bed_leveling"]  = option_auto_bed_level;
+    m_checkbox_list["vibration_cali"] = option_vibration_cali;
     m_checkbox_list["flow_cali"]     = option_flow_dynamics_cali;
     m_checkbox_list["nozzle_offset_cali"] = option_nozzle_offset_cali_cali;
     m_checkbox_list["pa_value"]      = option_pa_value;
@@ -750,6 +758,7 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
     }
 
     option_auto_bed_level->Hide();
+    option_vibration_cali->Hide();
     option_flow_dynamics_cali->Hide();
     option_nozzle_offset_cali_cali->Hide();
     option_pa_value->Hide();
@@ -3148,6 +3157,9 @@ void SelectMachineDialog::update_option_opts(MachineObject *obj)
         m_checkbox_list["bed_leveling"]->Hide();
     }
 
+    /*vibration_cali*/
+    m_checkbox_list["vibration_cali"]->Show(obj->is_support_vibration_compensation);
+
     /*nozzle_offset_cali*/
     bool support_cali_nozzle_offset = obj->GetConfig()->SupportCalibrationNozzleOffset();
     if (support_cali_nozzle_offset) {
@@ -3765,7 +3777,7 @@ void SelectMachineDialog::on_send_print()
         MachineBedTypeString[0],
         (m_checkbox_list["bed_leveling"]->getValue() == "on"),
         (m_checkbox_list["flow_cali"]->getValue() == "on"),
-        false,
+        (m_checkbox_list["vibration_cali"]->IsShown() && m_checkbox_list["vibration_cali"]->getValue() == "on"),
         timelapse_option,
         true,
         m_ext_change_assist,
@@ -6729,7 +6741,7 @@ void PrintOption::update_title_display()
     wxSize titleSize = dc.GetTextExtent(m_full_title);
     int maxTitleWidth = FromDIP(150);
     if (m_printoption_item)
-        maxTitleWidth = std::max(maxTitleWidth, FromDIP(320) - m_printoption_item->GetMinSize().x - FromDIP(24));
+        maxTitleWidth = std::max(maxTitleWidth, FromDIP(330) - m_printoption_item->GetMinSize().x - FromDIP(22));
 
     wxString displayTitle = m_full_title;
     if (titleSize.x > maxTitleWidth) {

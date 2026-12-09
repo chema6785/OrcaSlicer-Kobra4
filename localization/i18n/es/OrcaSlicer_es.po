@@ -13245,6 +13245,10 @@ msgstr "Capacidad de movimiento"
 msgid "Resonance Compensation"
 msgstr "Compensación de resonancia"
 
+# AI Translated
+msgid "Measures the printer's resonances before printing, to reduce ringing."
+msgstr "Mide las resonancias de la impresora antes de imprimir, para reducir las ondulaciones (ringing)."
+
 msgid "Resonance Avoidance Speed"
 msgstr "Velocidad de prevención de resonancia"
 

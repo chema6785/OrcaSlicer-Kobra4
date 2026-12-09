@@ -3303,6 +3303,9 @@ int MachineObject::parse_json(std::string tunnel, std::string payload, bool key_
                     }
                 }
 
+                if (jj.contains("support_vibration_compensation") && jj["support_vibration_compensation"].is_boolean())
+                    is_support_vibration_compensation = jj["support_vibration_compensation"].get<bool>();
+
                 if (jj.contains("support_bed_leveling")) {
                     if (jj["support_bed_leveling"].is_number_integer()) {
                         is_support_bed_leveling = jj["support_bed_leveling"].get<int>();

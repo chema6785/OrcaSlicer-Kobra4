@@ -110,10 +110,19 @@ std::string        hex_from_rgb(const std::array<int, 3>& rgb);
 // and "sourceColor"/"targetColor"/"filamentType") into the order's slot mapping. Filaments without a tray are left out.
 std::vector<SlotMapping> slot_mapping_from_ams_mapping_info(const std::string& ams_mapping_info);
 
-// The body of /work/operation/sendOrder that prints the uploaded cloud file `file_id` on `printer_id`, recording a
-// timelapse with the printer's camera when `timelapse` is set, and levelling the bed first when `auto_leveling` is set.
+// What the printer does around the print, as the print dialog chose: record a timelapse with its camera, and before
+// printing level the bed, measure the resonances, and calibrate the flow (the same task_settings Slicer Next sends)
+struct TaskSettings
+{
+    bool timelapse{false};
+    bool auto_leveling{false};
+    bool vibration_compensation{false};
+    bool flow_calibration{false};
+};
+
+// The body of /work/operation/sendOrder that prints the uploaded cloud file `file_id` on `printer_id`
 nlohmann::json start_print_order(const std::string& printer_id, int64_t file_id, const std::vector<SlotMapping>& mapping,
-                                 bool timelapse = false, bool auto_leveling = false);
+                                 const TaskSettings& settings = {});
 
 // Orders on the running job `project_id`: pause (2), resume (3) and stop (4)
 enum class JobOrder { pause = 2, resume = 3, stop = 4 };

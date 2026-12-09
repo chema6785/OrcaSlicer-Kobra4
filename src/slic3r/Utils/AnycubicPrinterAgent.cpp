@@ -132,12 +132,15 @@ nlohmann::json AnycubicPrinterAgent::status_payload(const AnycubicCloud::Printer
     // The file goes to the cloud, never to the printer's storage, but the send dialog wants storage to be present.
     // Every push sets it twice, from "sdcard" and from home_flag bits 8-9.
     print["sdcard"]             = true;
-    print["home_flag"]          = DevStorage::HAS_SDCARD_NORMAL << 8;
+    // Bit 16: the print order can calibrate the flow first, which shows the dialog's Flow Dynamics Calibration on/off
+    print["home_flag"]          = (DevStorage::HAS_SDCARD_NORMAL << 8) | (1 << 16);
     print["support_send_to_sd"] = false;
     // The printer records it with its camera when the print order asks
     print["support_timelapse"]  = true;
     // The print order can ask the printer to level the bed before printing (1: an on/off choice, no automatic mode)
     print["support_bed_leveling"] = 1;
+    // It can also measure the resonances first (an on/off choice too)
+    print["support_vibration_compensation"] = true;
     print["nozzle_temp_range"]  = {0, 300};
     print["bed_temp_range"]     = {0, 110};
     payload["t_utc"]            = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -738,9 +741,14 @@ bool AnycubicPrinterAgent::print_uploaded_file(const PrintParams& params, const 
     if (!client || printer_id.empty() || file_id < 0)
         return false;
 
-    const auto  order = AnycubicCloud::start_print_order(printer_id, file_id,
-                                                         AnycubicCloud::slot_mapping_from_ams_mapping_info(params.ams_mapping_info),
-                                                         params.task_record_timelapse, params.task_bed_leveling);
+    AnycubicCloud::TaskSettings settings;
+    settings.timelapse              = params.task_record_timelapse;
+    settings.auto_leveling          = params.task_bed_leveling;
+    settings.vibration_compensation = params.task_vibration_cali;
+    settings.flow_calibration       = params.task_flow_cali;
+    const auto order = AnycubicCloud::start_print_order(printer_id, file_id,
+                                                        AnycubicCloud::slot_mapping_from_ams_mapping_info(params.ams_mapping_info),
+                                                        settings);
     WasCancelledFn cancelled;
     {
         std::lock_guard<std::mutex> lock(m_cloud_mutex);

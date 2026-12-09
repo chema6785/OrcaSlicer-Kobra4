@@ -168,12 +168,24 @@ TEST_CASE("The start order prints the uploaded file with the slot mapping", "[An
     CHECK(start_print_order("12", 99, {})["ams_info"].is_null());
 }
 
-TEST_CASE("The start order asks for a timelapse only when the dialog does", "[AnycubicCloud]")
+TEST_CASE("The start order asks for each task setting only when the dialog does", "[AnycubicCloud]")
 {
-    CHECK(start_print_order("12", 99, {})["data"]["task_settings"]["camera_timelapse"] == 0);
-    CHECK(start_print_order("12", 99, {}, true)["data"]["task_settings"]["camera_timelapse"] == 1);
-    CHECK(start_print_order("12", 99, {})["data"]["task_settings"]["auto_leveling"] == 0);
-    CHECK(start_print_order("12", 99, {}, false, true)["data"]["task_settings"]["auto_leveling"] == 1);
+    const auto off = start_print_order("12", 99, {})["data"]["task_settings"];
+    CHECK(off["camera_timelapse"] == 0);
+    CHECK(off["auto_leveling"] == 0);
+    CHECK(off["vibration_compensation"] == 0);
+    CHECK(off["flow_calibration"] == 0);
+
+    TaskSettings settings;
+    settings.timelapse              = true;
+    settings.auto_leveling          = true;
+    settings.vibration_compensation = true;
+    settings.flow_calibration       = true;
+    const auto on = start_print_order("12", 99, {}, settings)["data"]["task_settings"];
+    CHECK(on["camera_timelapse"] == 1);
+    CHECK(on["auto_leveling"] == 1);
+    CHECK(on["vibration_compensation"] == 1);
+    CHECK(on["flow_calibration"] == 1);
 }
 
 TEST_CASE("The camera opens with Agora credentials for one viewing", "[AnycubicCloud]")
