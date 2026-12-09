@@ -172,6 +172,9 @@ probarlo antes (también el Orca compilado) y solo entonces pasarlo a `main` (fu
 - La página del móvil es una cadena dentro de `k4server.py`: tras tocarla, comprueba el JavaScript (por ejemplo
   extrayendo el `<script>` y pasando `node --check`).
 - Nunca se imprime sin confirmar en el móvil que la cama está libre.
+- **Token de Anycubic:** iniciar sesión en un Orca ("Log in to Anycubic" en Conexión, icono de señal junto a «Impresora»)
+  caduca el token de los demás (el servidor y el otro Orca). Se guarda en `printhost_apikey` del perfil de impresora
+  solo al guardar el perfil; un Orca portátil lo guarda en su `data_dir` (`autodetect.find_token(orca_path)`).
 - **3MF de Bambu Studio / MakerWorld** (`slice_model` reintenta solo): siempre `--allow-newer-file` (si no, error -24
   con 3MF de un Bambu Studio más nuevo); "Unknown label object id!" → se relamina con `gcode_label_objects=0` y
   `exclude_object=0`; "`clave: valor not in range`" → se lamina una copia del 3MF sin esa clave en
