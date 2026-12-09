@@ -100,6 +100,35 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
+## Estado actual: v29 en pruebas (2026-12-09)
+
+Todo está en la rama **`ccr-cc2e6432-068w3t`** de `chema6785/OrcaSlicer-Kobra4`, **no en `main`**. chema6785 quiere
+probarlo antes (también el Orca compilado) y solo entonces pasarlo a `main` (fusionar la rama y subir).
+
+- **Qué trae la v29:** las 4 opciones del diálogo de imprimir de Orca (nivelación, compensación de resonancia,
+  time-lapse, calibración de flujo; el texto ya no se corta), puente Orca ↔ servidor (`orca_bridge.py`,
+  `Kobra4Bridge.cpp`: gramos por ranura, faltas, coste de la impresión, humedad, compra y gasto del mes), alta de
+  bobinas por NFC (`nfc_spools.py`, `AceTag.java`), "Spoolman sin el PC" en la app (`Spoolman.java`, `HaSocket.java`),
+  ranura elegida sin PC que llega al PC después, aviso de humedad del ACE y enlace solo de bobinas (`ace_watch.py`), y
+  la conexión a Home Assistant que se mantiene abierta con reintentos.
+- **Compilado desde la rama** (`workflow_dispatch`, descargar con `gh run download <id> -n <artefacto>`):
+  `Kobra4Server.exe` run 48271728940 y `Kobra4.apk` run 48271733312 (commit 8f79f6d3, los últimos). Orca entero
+  (`build_all.yml`) run 48261173285 sobre el commit 1e44dc13 (incluye todo el C++; lo posterior solo tocó Python y
+  Java): estaba en marcha; si falla, `gh run view <id> --log-failed | tail -80`. El C++ nunca se compiló en local.
+- **Por probar con lo real:** lectura NFC de una bobina del ACE 2 Pro (el formato es el de la comunidad, del ACE Pro;
+  si sale mal, comparar con los bytes leídos), el campo extra `nfc` de Spoolman (`/field/spool/nfc`; si falla, queda
+  la marca en el comentario), "Spoolman sin el PC" en el móvil, el enlace solo al cargar una bobina, el aviso de
+  humedad y el diálogo de Orca con el servidor abierto.
+- **Fallos SSL con Home Assistant:** el PC y HA están en casas distintas, solo por Nabu Casa
+  (`https://osnf4ofbizvqtpw82m3ohya17ojw9y6k.ui.nabu.casa`, servidor eu-1). Medido en el historial de
+  `sensor.kobra4_tiempo_restante` (se manda cada minuto): ~4 % de envíos perdidos desde el PC (con la versión
+  anterior, una conexión nueva por llamada). Desde fuera, 60/60 conexiones nuevas bien y una conexión mantenida sirvió
+  60 llamadas: los cortes parecen del lado del PC (su internet o un antivirus que revisa HTTPS). Para comprobar el
+  arreglo: tras una hora imprimiendo con la versión nueva, mirar huecos de más de ~2 min en ese sensor (descontando
+  reinicios de HA) y el registro del programa ("Spoolman: … sigo con la copia").
+- La sesión en la nube no pudo usar el ASUS (Remote Control no ofrece sus carpetas a sesiones en la nube); por eso se
+  sigue en una sesión en el propio PC.
+
 ## Reglas importantes (aprendidas probando con el Orca real)
 
 - La línea de comandos de Orca es más estricta que su ventana: no le pases `"nil"` ni valores fuera de rango
