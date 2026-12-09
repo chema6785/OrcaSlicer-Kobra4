@@ -66,12 +66,13 @@ def find_orca() -> str:
     return ""
 
 
-def token_from_presets(user_dir: str):
+def token_from_presets(*user_dirs: str):
     """The Anycubic token the fork keeps in the API key of the Kobra 4 printer preset, and that preset's host.
 
-    Several presets may have one; the most recently saved Kobra 4 one wins."""
+    Several presets may have one (also in several Orca data folders); the most recently saved Kobra 4 one wins."""
     best = None
-    for path in glob.glob(os.path.join(user_dir, "*", "machine", "*.json")):
+    paths = [p for d in user_dirs if d for p in glob.glob(os.path.join(d, "*", "machine", "*.json"))]
+    for path in paths:
         try:
             with open(path, encoding="utf-8") as f:
                 preset = json.load(f)
@@ -87,8 +88,17 @@ def token_from_presets(user_dir: str):
     return (best[1], best[2]) if best else ("", "")
 
 
-def find_token():
-    return token_from_presets(os.path.join(orca_data_dir(), "user"))
+def portable_data_dir(orca_path: str) -> str:
+    """The data folder of a portable Orca: "data_dir" next to its orca-slicer.exe, if there is one."""
+    folder = os.path.join(os.path.dirname(orca_path or ""), "data_dir")
+    return folder if orca_path and os.path.isdir(folder) else ""
+
+
+def find_token(orca_path: str = ""):
+    """The token of the installed Orca and, when orca_path is a portable Orca, of its own data folder: logging in
+    again in one of them gives a new token and the old one stops working, so the newest wins."""
+    portable = portable_data_dir(orca_path)
+    return token_from_presets(os.path.join(orca_data_dir(), "user"), portable and os.path.join(portable, "user"))
 
 
 def local_ip() -> str:

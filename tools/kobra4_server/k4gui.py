@@ -250,11 +250,11 @@ class App:
     # ---- Actions ----
 
     def detect(self, initial=False):
-        token, host = ad.find_token()
-        if token:
-            self.cfg["anycubic_token"] = token
         if not self.cfg.get("orca_path") or not os.path.isfile(self.cfg["orca_path"]):
             self.cfg["orca_path"] = ad.find_orca()
+        token, host = ad.find_token(self.cfg.get("orca_path", ""))  # also a portable Orca's own data folder
+        if token:
+            self.cfg["anycubic_token"] = token
         self.cfg.setdefault("watch", {}).setdefault("folder_choice", self.cfg["watch"].get("folder", ""))
         save_settings(self.cfg)
         self.update_labels()
@@ -347,6 +347,8 @@ class App:
             self.cfg.pop("profiles_dir", None)
             save_settings(self.cfg)
             self.update_labels()
+            if ad.portable_data_dir(self.cfg["orca_path"]):
+                self.detect()  # a portable Orca keeps its own login: its token may be the newer one
 
     def pick_folder(self):
         path = filedialog.askdirectory(title="Carpeta donde dejarás los modelos")
