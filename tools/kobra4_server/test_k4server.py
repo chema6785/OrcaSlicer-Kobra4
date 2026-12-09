@@ -1391,6 +1391,85 @@ class OrcaBridgeTest(V27Server):
             self.assertFalse(os.path.exists(orca_bridge.path_for(cfg)))  # gone when the server closes
 
 
+class NfcSpools(unittest.TestCase):
+    TAG = {"uid": "04ab12", "material": "PLA+", "color": "#89A84F", "nozzle": [200, 210], "bed": [50, 60],
+           "diameter": 1.75, "length": 330, "weight": 1000}
+
+    class Spoolman:
+        """Spoolman's REST API in memory."""
+        def __init__(self, fields=True):
+            self.vendors, self.filaments, self.spools, self.fields, self.calls = [], [], [], [], []
+            self.allow_fields = fields
+
+        def __call__(self, method, path, body=None):
+            import homeassist
+            self.calls.append((method, path.split("?")[0]))
+            if path.startswith("/spool") and method == "GET":
+                return self.spools
+            if path == "/vendor":
+                if method == "POST":
+                    self.vendors.append({"id": len(self.vendors) + 1, **body})
+                    return self.vendors[-1]
+                return self.vendors
+            if path == "/filament":
+                if method == "POST":
+                    vendor = next(v for v in self.vendors if v["id"] == body["vendor_id"])
+                    self.filaments.append({"id": len(self.filaments) + 1, "vendor": vendor, **body})
+                    return self.filaments[-1]
+                return self.filaments
+            if path.startswith("/field/spool"):
+                if not self.allow_fields:
+                    raise homeassist.HAError("Spoolman respondió 404")
+                if method == "POST":
+                    self.fields.append({"key": path.rsplit("/", 1)[1], **body})
+                return self.fields
+            if path == "/spool" and method == "POST":
+                filament = next(f for f in self.filaments if f["id"] == body["filament_id"])
+                self.spools.append({"id": 100 + len(self.spools), "filament": filament, **body})
+                return self.spools[-1]
+            raise AssertionError(path)
+
+    def test_a_tag_adds_its_spool_once(self):
+        import nfc_spools
+        sm = self.Spoolman()
+        first = nfc_spools.add(sm, {**self.TAG, "left": "800"})
+        self.assertTrue(first["created"])
+        self.assertEqual((first["spool"]["material"], first["spool"]["color"], first["spool"]["left"]),
+                         ("PLA+", "#89A84F", 800))
+        self.assertEqual(sm.vendors[0]["name"], "Anycubic")
+        f = sm.filaments[0]
+        self.assertEqual((f["name"], f["color_hex"], f["density"], f["settings_extruder_temp"], f["weight"]),
+                         ("PLA+ Verde", "89A84F", 1.24, 205, 1000))
+        self.assertEqual(json.loads(sm.spools[0]["extra"]["nfc"]), "04AB12")
+        self.assertIn("NFC 04AB12", sm.spools[0]["comment"])
+
+        again = nfc_spools.add(sm, self.TAG)  # the same tag: found, not added twice
+        self.assertFalse(again["created"])
+        self.assertEqual(again["spool"]["id"], first["spool"]["id"])
+        self.assertEqual(len(sm.spools), 1)
+
+        other = nfc_spools.add(sm, {**self.TAG, "uid": "04CD"})  # a second spool of the same colour
+        self.assertTrue(other["created"])
+        self.assertEqual(other["spool"]["left"], 1000)  # no grams given: a full spool
+        self.assertEqual(len(sm.filaments), 1)  # its filament is reused
+        self.assertEqual(len(sm.vendors), 1)
+
+    def test_an_old_spoolman_without_extra_fields_still_finds_the_tag(self):
+        import nfc_spools
+        sm = self.Spoolman(fields=False)
+        nfc_spools.add(sm, self.TAG)
+        self.assertNotIn("extra", sm.spools[0])
+        self.assertFalse(nfc_spools.add(sm, self.TAG)["created"])  # through the comment
+
+    def test_bad_tags_are_refused(self):
+        import nfc_spools
+        with self.assertRaises(ValueError):
+            nfc_spools.tag_of({"uid": "04AB"})
+        tag = nfc_spools.tag_of({"uid": "04ab", "material": "PETG", "weight": 99999, "nozzle": [300, 200]})
+        self.assertEqual((tag["weight"], tag["nozzle"], tag["color"]), (1000, None, "#FFFFFF"))
+        self.assertEqual(nfc_spools.colour_name("#050505"), "Negro")
+
+
 class FailWatchTest(unittest.TestCase):
     def scene(self, rng, dx=0, blob=0, head=None):
         """A fake camera frame like the Kobra 4's: the bed seen from the side (top left) moved dx cells left-right

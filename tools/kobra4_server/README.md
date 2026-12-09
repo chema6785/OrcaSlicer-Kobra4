@@ -241,6 +241,13 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
   una ranura) y los gramos que quedan en cada bobina. La notificación fija y el widget siguen funcionando, y avisa
   cuando termina, se cancela o se pausa (¿filamento acabado?). Para laminar algo nuevo hace falta el PC.
 - El widget lleva **⏸️ Pausa / ▶️ Reanudar** y **⏹️ Detener** (este pide confirmación en la app).
+- **🏷️ Bobinas Anycubic por NFC (desde la v29):** con la app abierta, acerca la parte de atrás del móvil a la
+  etiqueta de la bobina (en el lateral del carrete). Sale una tarjeta con el material, el color, el peso y las
+  temperaturas; escribe los gramos que le quedan si no está nueva, elige una ranura si la vas a cargar ya, y
+  **➕ Añadir a Spoolman**: el servidor crea la bobina (y, la primera vez, el fabricante Anycubic y ese filamento). La
+  misma etiqueta otra vez encuentra su bobina en vez de repetirla, así que también sirve para decir "esta va en la
+  ranura 3". Necesita el PC y Spoolman (ver *Home Assistant y Spoolman*) y un móvil con NFC encendido. El formato de
+  la etiqueta es el que la comunidad sacó de las del ACE Pro; si una del ACE 2 Pro sale mal leída, avísame.
 
 La página no se amplía con los dedos ni con la letra grande del sistema: se ve siempre ajustada al ancho del móvil,
 entre la barra de arriba y los botones de abajo de Android.
@@ -519,6 +526,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   por la API REST) y Spoolman (stock, lista de la compra, gasto por bobina).
 - `failwatch.py`: la vigilancia de fallos con las fotos de la cámara (sin librerías: la página de la cámara manda una
   copia pequeña en gris).
+- `nfc_spools.py`: alta en Spoolman de una bobina leída por NFC en la app (`AceTag.java` lee la etiqueta).
 - `orca_bridge.py`: el puente con el fork del PC (archivo `orca_bridge.json`, rutas `/api/orca/check` y
   `/api/orca/sent`, enlace `/orca`). En el fork, `src/slic3r/Utils/Kobra4Bridge.cpp` y el diálogo de imprimir.
 - `model_links.py`: enlaces de Printables (su API pública) y Thingiverse (su API, con tu clave) a los archivos.

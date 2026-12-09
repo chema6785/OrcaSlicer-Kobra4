@@ -44,6 +44,7 @@ import model_links  # noqa: E402
 import overhangs  # noqa: E402
 import spools  # noqa: E402
 import library  # noqa: E402
+import nfc_spools  # noqa: E402
 import orca_bridge  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
@@ -618,6 +619,22 @@ class Jobs:
             self.spools.link(slot, 0)
         self._printer_cache = (0.0, None)
         return {"links": self.spools.links()}
+
+    def add_nfc_spool(self, body: dict) -> dict:
+        """The app read an Anycubic spool's RFID tag: the spool goes into Spoolman (or is found there) and, with
+        "slot", is linked to that ACE slot."""
+        if not self.ha.configured:
+            raise ValueError("Para dar de alta bobinas, conecta Spoolman (Home Assistant) en la ventana del programa")
+        try:
+            result = nfc_spools.add(self.ha.spoolman, body)
+        except homeassist.HAError as e:
+            raise ValueError(str(e))
+        self._stock_cache = (0.0, None)
+        slot = int(body.get("slot") or 0)
+        if slot:
+            self.link_spool(slot, result["spool"]["id"])
+            result["slot"] = slot
+        return result
 
     def spoolman_tick(self):
         """Once a minute: the grams of finished prints to Spoolman, and the low-stock notice per colour."""
@@ -1892,6 +1909,20 @@ function drawSlots(){$('slots').innerHTML=[`<div class="slot ${slot=='auto'?'sel
  .concat(slotsData.map(s=>`<div class="slot ${s.loaded?'':'empty'} ${slot==s.slot?'sel':''}" data-s="${s.slot}"><div class="dot" style="background:${s.loaded?esc(s.color):'#eee'}"></div>${s.slot}: ${s.loaded?esc(s.type):'vacía'}${s.left!=null?`<br><span class="st ${s.left<100?'err':''}">~${s.left} g</span>`:''}</div>`)).join('');
  document.querySelectorAll('.slot').forEach(el=>el.onclick=()=>{const v=el.dataset.s;const s=slotsData.find(x=>x.slot==v);
  if(editing){if(s)editSlot(s);return}if(s&&!s.loaded)return;slot=v;drawSlots();K4View.setColour(slotColour())})}
+// The app read an Anycubic spool's RFID tag (AceTag.java): add it to Spoolman and, if chosen, put it in a slot
+function k4Tag(t){tagNow=t;const o=$('tagcard')||document.body.appendChild(Object.assign(document.createElement('div'),{id:'tagcard'}));
+ o.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:50;background:#fff;box-shadow:0 -4px 18px #0003;padding:14px 16px 18px;border-radius:14px 14px 0 0';
+ const temp=a=>a&&a[0]?`${a[0]}–${a[1]} °C`:'—';
+ o.innerHTML=`<b>🏷️ Bobina ${esc(t.brand=='AC'?'Anycubic':t.brand||'Anycubic')} ${esc(t.material)}</b> <span class="dot" style="display:inline-block;vertical-align:middle;width:18px;height:18px;border-radius:50%;border:1px solid #ccc;background:${esc(t.color)}"></span> <span class=st>${esc(t.color)}</span>
+ <div class=st>${t.weight} g · boquilla ${temp(t.nozzle)} · cama ${temp(t.bed)} · ${t.diameter} mm</div>
+ <label class=st style="display:block;margin-top:8px">Gramos que le quedan <input id=tagleft inputmode=decimal value="${t.weight}" style="width:90px"></label>
+ <label class=st style="display:block;margin-top:6px">Ponerla en la ranura <select id=tagslot><option value="">— ninguna —</option>${(slotsData||[]).map(s=>`<option value="${s.slot}">${s.slot}${s.loaded?' ('+esc(s.type)+')':' (vacía)'}</option>`).join('')}</select></label>
+ <div class=btns style="margin-top:10px"><button onclick="addTag()">➕ Añadir a Spoolman</button> <button class=sec onclick="$('tagcard').remove()">Cerrar</button></div><div id=tagmsg class=st></div>`}
+let tagNow=null;
+async function addTag(){$('tagmsg').textContent='Guardando…';try{const r=await fetch('/api/spoolman/nfc',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify(Object.assign({},tagNow,{left:$('tagleft').value,slot:$('tagslot').value}))});const d=await jget(r);if(!r.ok)throw new Error(d.error);
+ $('tagmsg').innerHTML=(d.created?'✔ Añadida a Spoolman: ':'Ya estaba en Spoolman: ')+'<b>'+esc(d.spool.name)+'</b> (~'+d.spool.left+' g)'+(d.slot?' · en la ranura '+d.slot:'');
+ loadPrinter();loadStock(true)}catch(e){$('tagmsg').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
 function toggleEdit(){editing=!editing;$('bedit').textContent=editing?'✔ Terminar de editar':'✏️ Editar ranuras';
  $('slotedit').innerHTML=editing?'<div class=st style="margin-top:6px">Toca una ranura para cambiar su material y color.</div>':''}
@@ -2545,6 +2576,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                 if self.path in ("/api/orca/check", "/api/orca/sent"):
                     body = json.loads(self._read_body(100000) or b"{}")
                     return self._json(200, jobs.orca_check(body) if self.path.endswith("check") else jobs.orca_sent(body))
+                if self.path == "/api/spoolman/nfc":
+                    return self._json(200, jobs.add_nfc_spool(json.loads(self._read_body(10000) or b"{}")))
                 if self.path == "/api/spoolman/link":
                     body = json.loads(self._read_body(2000) or b"{}")
                     return self._json(200, jobs.link_spool(int(body["slot"]), body.get("spool")))

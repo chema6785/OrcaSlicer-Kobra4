@@ -7,6 +7,9 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.nfc.NfcAdapter;
+import android.nfc.Tag;
+import android.nfc.tech.MifareUltralight;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -162,6 +165,73 @@ public class MainActivity extends Activity {
                     String msg = WidgetAction.control(this, "stop");
                     runOnUiThread(() -> android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show());
                 }).start()).show();
+    }
+
+    /* While the app is in front, the phone reads the RFID tag of an Anycubic spool held against it and passes it to
+       the page (window.k4Tag), which offers to add the spool to Spoolman or put it in an ACE slot. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        NfcAdapter nfc = NfcAdapter.getDefaultAdapter(this);
+        if (nfc != null && web != null)
+            nfc.enableReaderMode(this, this::onTag, NfcAdapter.FLAG_READER_NFC_A | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null);
+    }
+
+    @Override
+    protected void onPause() {
+        NfcAdapter nfc = NfcAdapter.getDefaultAdapter(this);
+        if (nfc != null) nfc.disableReaderMode(this);
+        super.onPause();
+    }
+
+    /** Runs on the NFC thread. */
+    private void onTag(Tag tag) {
+        AceTag spool = null;
+        try {
+            spool = AceTag.parse(readPages(tag), AceTag.hex(tag.getId()));
+        } catch (Exception ignored) {  // moved away too soon, or not a tag of this kind
+        }
+        final AceTag found = spool;
+        runOnUiThread(() -> {
+            if (found == null) {
+                toast("Esa etiqueta no es de una bobina Anycubic (o se apartó el móvil antes de leerla)");
+                return;
+            }
+            web.evaluateJavascript("window.k4Tag?(k4Tag(" + found.toJson() + "),1):0", handled -> {
+                if (!"1".equals(handled))
+                    toast("Bobina " + found.material + " leída. Para darla de alta en Spoolman, abre la app con el PC encendido");
+            });
+        });
+    }
+
+    /** Pages 4-31 of the tag, 4 pages per READ: through MifareUltralight, or plain NfcA where the phone does not
+     * offer it (the READ command is the same, 0x30 and the first page). */
+    private static byte[] readPages(Tag tag) throws java.io.IOException {
+        byte[] data = new byte[AceTag.PAGES * 4];
+        MifareUltralight ultralight = MifareUltralight.get(tag);
+        android.nfc.tech.NfcA nfca = ultralight == null ? android.nfc.tech.NfcA.get(tag) : null;
+        android.nfc.tech.TagTechnology chip = ultralight != null ? ultralight : nfca;
+        if (chip == null) return null;
+        try {
+            chip.connect();
+            for (int i = 0; i < AceTag.PAGES; i += 4) {
+                int page = AceTag.FIRST_PAGE + i;
+                byte[] got = ultralight != null ? ultralight.readPages(page)
+                        : nfca.transceive(new byte[]{0x30, (byte) page});
+                if (got == null || got.length < 16) return null;
+                System.arraycopy(got, 0, data, i * 4, 16);
+            }
+            return data;
+        } finally {
+            try {
+                chip.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void toast(String text) {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show();
     }
 
     @Override

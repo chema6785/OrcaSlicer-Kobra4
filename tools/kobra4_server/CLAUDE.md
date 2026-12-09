@@ -48,6 +48,12 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   más textura; avisa con 2 fotos seguidas en el mismo sitio. Opciones `fail_watch` (foto cada `FAIL_EVERY`) y
   `fail_autopause` (solo pausa, nunca detiene). Botones de ntfy con clave de un uso (`/api/failwatch?t=`). Cada foto
   deja sus medidas en `trabajo/fotos/<job>/vigilancia.jsonl`: úsalas para reajustar con fallos reales.
+- `nfc_spools.py` + `../kobra4_android/.../AceTag.java` — la app lee la etiqueta RFID de las bobinas Anycubic
+  (`MainActivity.onTag`, modo lector NFC mientras está delante; páginas 4–31: material 15–18, color 20 en ABGR, temperaturas
+  24/29, diámetro y metros 30, gramos 31; formato descrito por la comunidad, sin copiar código: ACE-RFID y
+  anycubic-nfc-filament no tienen licencia) y llama a `window.k4Tag` de la página; `POST /api/spoolman/nfc` crea
+  fabricante, filamento y bobina (marcada con "NFC <uid>" en el comentario y el campo extra `nfc`) o la encuentra, y la
+  enlaza a la ranura elegida (`Jobs.add_nfc_spool`).
 - `orca_bridge.py` — puente con el fork del PC: al arrancar se escribe `orca_bridge.json` junto a `trabajo`
   (`%LOCALAPPDATA%\Kobra4Server`) con puerto y clave nueva (`Jobs.orca_token`); se borra al cerrar. Solo desde
   127.0.0.1 con `X-Kobra4-Token`, y solo `/api/orca/*` (`check`: ranuras, faltas, repuestos, compra y gasto del mes;
