@@ -87,7 +87,7 @@ TEST_CASE("ACE slots are numbered across units and empty slots are not loaded", 
     const auto slots = parse_ace_slots(nlohmann::json::parse(R"({
         "multi_color_box": [
             {"id": 1, "slots": [
-                {"index": 0, "type": "PLA", "color": [0, 0, 0], "edit_status": 0},
+                {"index": 0, "type": "PLA", "color": [0, 0, 0], "edit_status": 0, "sku": "AHPLBK-107"},
                 {"index": 1, "type": "PETG", "color": [255, 255, 255], "edit_status": 2}
             ]},
             {"id": 2, "slots": [
@@ -99,6 +99,8 @@ TEST_CASE("ACE slots are numbered across units and empty slots are not loaded", 
     CHECK(slots[0].index == 0);
     CHECK(slots[0].loaded);
     CHECK(slots[0].material_type == "PLA");
+    CHECK(slots[0].sku == "AHPLBK-107"); // an Anycubic spool: the ACE read its tag
+    CHECK(slots[2].sku.empty());
     CHECK_FALSE(slots[1].loaded);
     CHECK(slots[2].index == 6);
     CHECK(slots[2].loaded);

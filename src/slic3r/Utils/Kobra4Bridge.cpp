@@ -112,6 +112,12 @@ bool check(const std::vector<FilamentUse>& uses, std::function<void(nlohmann::js
     });
 }
 
+void share_token(const std::string& token)
+{
+    if (!token.empty())
+        post("/api/orca/token", nlohmann::json{{"token", token}}, nullptr);
+}
+
 void notify_sent(const std::string& name, const std::vector<std::pair<int, int>>& mapping)
 {
     if (!name.empty() && !mapping.empty())

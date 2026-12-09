@@ -826,13 +826,20 @@ class Jobs:
         the problems (a slot runs out) and notes (a spare of the same colour to swap in), Spoolman's shopping list
         and what this month cost so far."""
         grams, mapping = orca_bridge.grams_of(body), orca_bridge.mapping_of(body)
-        status = self.printer_status(max_age=30)
+        try:
+            status = self.printer_status(max_age=30)
+        except Exception as e:  # an expired token or the cloud down: still the cost and this month, with the reason
+            status, failed = {"slots": []}, str(e)
+        else:
+            failed = ""
         left = self._slot_left()
         for s in status["slots"]:
             s["left"] = left.get(str(s["slot"]))
         problems, notes = self.spools.shortage(grams, mapping, left, lambda s: self._spares(s, status["slots"]))
         humid = ace_watch.humidity_warnings(status, {m["ams_index"] + 1 for m in mapping})
         notes += [h["text"] for h in humid]
+        if failed:
+            notes.insert(0, "⚠️ " + failed)
         stock = self.stock(max_age=300) or {}
         return {"cost": self.print_cost(grams, mapping, status["slots"]), "humid": bool(humid),
                 "slots": orca_bridge.slot_lines(status["slots"], self.spools.need(grams, mapping)),
@@ -875,6 +882,30 @@ class Jobs:
         month = datetime.now().strftime("%Y-%m")
         return next((m for m in self.library.spending(cached, 1) if m["month"] == month),
                     {"month": month, "prints": 0, "grams": 0.0, "cost": library.money(0.0), "unpriced": 0})
+
+    on_token = None  # the window sets it to save a token Orca handed over
+
+    def set_token(self, token: str):
+        """Uses this Anycubic token from now on (no restart needed)."""
+        self.cfg["anycubic_token"] = token
+        self.cloud = ac.Client(token)
+        self._printer_cache = (0.0, None)
+
+    def orca_login(self, body: dict) -> dict:
+        """Orca's Anycubic token (it holds it in memory until its printer preset is saved, and a new login there
+        expires this server's): taken when it works and is not the one in use."""
+        token = str(body.get("token") or "").strip()
+        if len(token) < 20 or token == self.cfg.get("anycubic_token"):
+            return {"ok": True, "changed": False}
+        try:
+            ac.Client(token).list_printers()
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        self.set_token(token)
+        log("🔑 Token de Anycubic tomado de Orca")
+        if self.on_token:
+            self.on_token(token)
+        return {"ok": True, "changed": True}
 
     def orca_sent(self, body: dict) -> dict:
         """Orca sent a print to the Kobra 4: remember its slots, so its grams come off the right spools."""
@@ -2739,6 +2770,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     body = json.loads(self._read_body(2000) or b"{}")
                     return self._json(200, jobs.fail_answer(body.get("op") or (query.get("op") or [""])[0]))
+                if self.path == "/api/orca/token":
+                    return self._json(200, jobs.orca_login(json.loads(self._read_body(10000) or b"{}")))
                 if self.path in ("/api/orca/check", "/api/orca/sent"):
                     body = json.loads(self._read_body(100000) or b"{}")
                     return self._json(200, jobs.orca_check(body) if self.path.endswith("check") else jobs.orca_sent(body))

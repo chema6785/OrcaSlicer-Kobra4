@@ -255,6 +255,8 @@ class App:
         token, host = ad.find_token(self.cfg.get("orca_path", ""))  # also a portable Orca's own data folder
         if token:
             self.cfg["anycubic_token"] = token
+            if getattr(self, "jobs", None):
+                self.jobs.set_token(token)  # the running server too, not only the next start
         self.cfg.setdefault("watch", {}).setdefault("folder_choice", self.cfg["watch"].get("folder", ""))
         save_settings(self.cfg)
         self.update_labels()
@@ -264,6 +266,12 @@ class App:
         elif not self.cfg.get("anycubic_token"):
             k4server.log("Falta el token: en el fork, abre la impresora física, pulsa «Log in to Anycubic» "
                          "y luego «Leer del fork».")
+
+    def took_orca_token(self, token: str):
+        """Saves the token Orca handed over through the bridge, so the next start has it too."""
+        self.cfg["anycubic_token"] = token
+        save_settings(self.cfg)
+        self.update_labels()
 
     def paste_token(self):
         win = tk.Toplevel(self.root)
@@ -276,6 +284,8 @@ class App:
             value = txt.get("1.0", "end").strip()
             if value:
                 self.cfg["anycubic_token"] = value
+                if getattr(self, "jobs", None):
+                    self.jobs.set_token(value)
                 save_settings(self.cfg)
                 self.update_labels()
             win.destroy()
@@ -432,6 +442,7 @@ class App:
         try:
             cfg = self.run_cfg()
             jobs = k4server.Jobs(cfg)
+            jobs.on_token = lambda token: self.root.after(0, self.took_orca_token, token)
             self.jobs = jobs
             self.server = k4server.make_server(cfg, jobs)
         except (OSError, ValueError) as e:

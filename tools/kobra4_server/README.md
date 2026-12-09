@@ -28,7 +28,9 @@ El PC tiene que estar encendido con Kobra 4 Server abierto: es quien lamina y ha
 
 - **Iniciar / Detener** el servidor y **Comprobar impresora** (token, estado, ranuras del ACE y recetas).
 - **Conexión:** "Leer del fork" vuelve a leer el token (por ejemplo, tras volver a iniciar sesión en el fork) y
-  "Pegar token…" permite ponerlo a mano. "Cambiar…" busca `orca-slicer.exe` si está en otro sitio.
+  "Pegar token…" permite ponerlo a mano; los dos valen al momento, sin detener el servidor. Con el fork v29 abierto
+  no hace falta: al conectarse a la impresora, Orca le pasa su token al servidor (si funciona, se guarda solo y el
+  registro dice "🔑 Token de Anycubic tomado de Orca"). "Cambiar…" busca `orca-slicer.exe` si está en otro sitio.
 - **Móvil:** la dirección, el QR, la contraseña y el acceso desde fuera de casa con Tailscale.
 - **Opciones:** nivelar la cama antes de cada impresión, carpeta vigilada, avisos de ntfy, arrancar con Windows e
   iniciar el servidor al abrir.

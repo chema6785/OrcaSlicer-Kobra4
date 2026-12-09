@@ -45,6 +45,7 @@ struct AceSlot
     bool               loaded = false;
     std::string        material_type; // "PLA", "PETG", ...
     std::array<int, 3> rgb{0, 0, 0};
+    std::string        sku;           // an Anycubic spool's product code from its RFID tag ("AHPLBK-107"), else empty
 };
 
 // An ACE unit's state in /v2/printer/info: its dryer and humidity

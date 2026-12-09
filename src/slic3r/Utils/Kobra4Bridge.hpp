@@ -58,6 +58,10 @@ bool check(const std::vector<FilamentUse>& uses, std::function<void(nlohmann::js
 // Tells the server, in the background, which slots the print `name` uses; nothing happens without a server
 void notify_sent(const std::string& name, const std::vector<std::pair<int, int>>& mapping);
 
+// Hands the server this Orca's Anycubic token in the background: a login here expires the server's, and the preset
+// keeps the new one only in memory until it is saved. The server takes it only if it works; nothing without a server
+void share_token(const std::string& token);
+
 // The server's page on the spools and the month's spending, signed in for this PC; empty without a server
 std::string spools_page_url();
 

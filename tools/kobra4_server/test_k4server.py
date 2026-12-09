@@ -1440,6 +1440,24 @@ class OrcaBridgeTest(V27Server):
 
                 jobs.orca_sent({"name": "pieza.gcode", "map": body["map"]})
                 self.assertEqual(jobs.spools._load()["maps"]["pieza"]["map"], {"0": 1, "1": 2, "2": 3})
+
+                def expired(max_age=8.0):
+                    raise RuntimeError("Anycubic rechazó el token")
+                jobs.printer_status = expired  # Orca still gets this month and the reason, not an error
+                answer = jobs.orca_check(body)
+                self.assertEqual(answer["slots"], [])
+                self.assertIn("rechazó el token", answer["notes"][0])
+                self.assertEqual(answer["month"]["prints"], 0)
+
+                import anycubic_cloud
+                saved = []
+                jobs.on_token = saved.append
+                with unittest.mock.patch.object(anycubic_cloud.Client, "list_printers", return_value=[]):
+                    self.assertTrue(jobs.orca_login({"token": "t" * 30})["changed"])  # Orca's new login
+                    self.assertFalse(jobs.orca_login({"token": "t" * 30})["changed"])  # already in use
+                with unittest.mock.patch.object(anycubic_cloud.Client, "list_printers", side_effect=RuntimeError("expired")):
+                    self.assertFalse(jobs.orca_login({"token": "x" * 30})["ok"])  # a dead one is not taken
+                self.assertEqual((jobs.cfg["anycubic_token"], saved), ("t" * 30, ["t" * 30]))
             finally:
                 jobs.close()
 

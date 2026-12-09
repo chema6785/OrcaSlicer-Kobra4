@@ -25,6 +25,7 @@
 #include <boost/nowide/fstream.hpp>
 
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/log/trivial.hpp>
 #include <nlohmann/json.hpp>
 
@@ -100,6 +101,22 @@ const char* gcode_state(const AnycubicCloud::Printer& printer, const std::option
     case Job::cancelled: return "FAILED";
     default: return "IDLE";
     }
+}
+
+// The filament_id of Anycubic's own system preset for a material ("Anycubic PLA @Anycubic Kobra 4 0.4 nozzle"), for
+// a slot holding an Anycubic spool (the ACE read its RFID tag, so the cloud gives its SKU); "" when there is none.
+std::string anycubic_filament_id(const std::string& material_type)
+{
+    auto* bundle = GUI::wxGetApp().preset_bundle;
+    std::string type = boost::algorithm::trim_copy(material_type);
+    if (bundle == nullptr || type.empty())
+        return {};
+    for (const std::string& name : {type == "TPU" ? std::string("TPU for ACE") : type, type}) {
+        const Preset* preset = bundle->filaments.find_preset("Anycubic " + name + " @Anycubic Kobra 4 0.4 nozzle");
+        if (preset != nullptr && preset->is_system && !preset->filament_id.empty())
+            return preset->filament_id;
+    }
+    return {};
 }
 } // namespace
 
@@ -375,6 +392,7 @@ int AnycubicPrinterAgent::connect_printer(const PrinterConnectionParams& params)
     }
     if (token.empty())
         token = params.password;
+    Kobra4Bridge::share_token(token);
 
     stop_connection_thread();
     init_device_info(params.dev_id, params.host, params.username, token, false, params.port);
@@ -470,7 +488,12 @@ std::vector<MoonrakerPrinterAgent::AmsTrayData> AnycubicPrinterAgent::ace_trays(
             const auto choice  = choices.find(slot.index);
             const bool chosen  = choice != choices.end() && !choice->second.filament_id.empty() &&
                                 choice->second.material_type == slot.material_type && choice->second.rgb == slot.rgb;
-            tray.tray_info_idx = chosen ? choice->second.filament_id : map_filament_type_to_generic_id(slot.material_type);
+            // The filament the user picked for this spool; else Anycubic's own preset for an Anycubic spool (it has a
+            // SKU); else the generic one of its material
+            std::string id = chosen ? choice->second.filament_id : std::string();
+            if (id.empty() && !slot.sku.empty())
+                id = anycubic_filament_id(slot.material_type);
+            tray.tray_info_idx = id.empty() ? map_filament_type_to_generic_id(slot.material_type) : id;
         }
         max_index = std::max(max_index, slot.index);
         trays.push_back(std::move(tray));

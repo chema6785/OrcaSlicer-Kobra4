@@ -3154,15 +3154,25 @@ void SelectMachineDialog::update_kobra4_spools(MachineObject *obj)
 {
     NetworkAgent *agent         = wxGetApp().getAgent();
     const auto    printer_agent = agent ? agent->get_printer_agent() : nullptr;
-    const bool    kobra4        = obj && printer_agent && printer_agent->get_agent_info().id == ANYCUBIC_PRINTER_AGENT_ID;
+    // Not tied to the machine object: an offline or not yet listed Kobra 4 still has its filaments and this month
+    const bool    kobra4        = printer_agent && printer_agent->get_agent_info().id == ANYCUBIC_PRINTER_AGENT_ID;
 
     std::vector<Kobra4Bridge::FilamentUse> uses;
     std::string                            key;
     if (kobra4 && m_print_type == PrintFromType::FROM_NORMAL) {
+        // m_filaments has no weights when sending a fresh slice (used_g is 0): share the plate's total weight out by
+        // each filament's share of the model volume (filament_stats, mm3 per filament)
+        const PrintStatistics &stats = m_plater->get_partplate_list().get_current_fff_print().print_statistics();
+        double volume = 0;
+        for (const auto &[index, mm3] : stats.filament_stats)
+            volume += mm3;
         for (const FilamentInfo &filament : m_filaments) {
             Kobra4Bridge::FilamentUse use;
             use.paint_index = filament.id;
             use.grams       = filament.used_g;
+            const auto share = stats.filament_stats.find(size_t(std::max(filament.id, 0)));
+            if (use.grams <= 0 && share != stats.filament_stats.end() && volume > 0)
+                use.grams = stats.total_weight * share->second / volume;
             for (const FilamentInfo &mapped : m_ams_mapping_result) {
                 // Only the ACE slots, as the print order gets them: no slot is -1, the external spool a high number
                 if (mapped.id == filament.id && mapped.tray_id >= 0 && mapped.tray_id < 64)
@@ -3187,25 +3197,31 @@ void SelectMachineDialog::update_kobra4_spools(MachineObject *obj)
                                    show_kobra4_spools(answer);
                            });
                        });
+    BOOST_LOG_TRIVIAL(info) << "Kobra4Bridge: print dialog, kobra4=" << kobra4 << " machine=" << (obj != nullptr)
+                            << " filaments=" << uses.size() << " asked=" << asked;
     if (!asked)
         show_kobra4_spools(nlohmann::json());
 }
 
 void SelectMachineDialog::show_kobra4_spools(const nlohmann::json &answer)
 {
-    const bool show = answer.is_object() && answer.contains("slots") && answer["slots"].is_array() &&
-                      !answer["slots"].empty();
+    // The slots need the filaments mapped to the ACE; without them the cost and this month's spending still show
+    const bool has_slots = answer.is_object() && answer.contains("slots") && answer["slots"].is_array() &&
+                           !answer["slots"].empty();
+    const bool show      = has_slots || (answer.is_object() && answer.contains("month") && answer["month"].is_object());
+    BOOST_LOG_TRIVIAL(info) << "Kobra4Bridge: answer " << (has_slots ? "with" : "without") << " slots";
     if (!show) {
         if (m_kobra4_panel->IsShown()) {
             m_kobra4_panel->Hide();
             m_scroll_area->Layout();
+            update_scroll_area_size();
         }
         return;
     }
 
     wxString text;
     bool     lacking = false;
-    for (const auto &slot : answer["slots"]) {
+    for (const auto &slot : has_slots ? answer["slots"] : nlohmann::json::array()) {
         const int      number = slot.contains("slot") && slot["slot"].is_number_integer() ? slot["slot"].get<int>() : 0;
         const wxString kind   = wxString::FromUTF8(slot.contains("type") && slot["type"].is_string() ? slot["type"].get<std::string>() : "");
         const int      need   = slot.contains("need") && slot["need"].is_number() ? int(slot["need"].get<double>() + 0.5) : 0;
@@ -3259,6 +3275,9 @@ void SelectMachineDialog::show_kobra4_spools(const nlohmann::json &answer)
     m_kobra4_panel->Show();
     m_kobra4_panel->Layout();
     m_scroll_area->Layout();
+    // The scroll area has a fixed size (min = max) made for the content without the panel: grow it, else the
+    // panel stays below its bottom edge, out of sight
+    update_scroll_area_size();
 }
 
 void SelectMachineDialog::update_option_opts(MachineObject *obj)
@@ -3566,7 +3585,9 @@ void SelectMachineDialog::start_timelapse_storage_check(MachineObject* obj)
     // start polling timer
     m_timelapse_check_elapsed_ms = 0;
     if (!m_timelapse_check_timer) {
-        m_timelapse_check_timer = new wxTimer(this);
+        // Orca: an id of its own: with wxID_ANY this Bind caught every timer of the dialog, so on_timer (the AMS
+        // refresh and the Kobra 4 spools) stopped running once a print with time-lapse was opened
+        m_timelapse_check_timer = new wxTimer(this, wxWindow::NewControlId());
         Bind(wxEVT_TIMER, &SelectMachineDialog::on_timelapse_storage_check_timer, this, m_timelapse_check_timer->GetId());
     }
     m_timelapse_check_timer->Start(m_timelapse_check_interval_ms);

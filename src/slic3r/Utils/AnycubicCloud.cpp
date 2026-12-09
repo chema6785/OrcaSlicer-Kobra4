@@ -194,7 +194,8 @@ std::vector<AceSlot> parse_ace_slots(const nlohmann::json& printer_info)
             AceSlot slot;
             slot.index         = int(unit) * 4 + json_int(item, "index");
             slot.material_type = json_string(item, "type");
-            slot.loaded        = json_int(item, "edit_status", slot_edit_status_empty) != slot_edit_status_empty;
+            slot.sku           = json_string(item, "sku");
+            slot.loaded     = json_int(item, "edit_status", slot_edit_status_empty) != slot_edit_status_empty;
             auto colour        = item.find("color");
             if (colour != item.end() && colour->is_array() && colour->size() >= 3)
                 for (size_t i = 0; i < 3; ++i)
