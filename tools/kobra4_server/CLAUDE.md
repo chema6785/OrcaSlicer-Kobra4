@@ -142,6 +142,17 @@ probarlo antes (también el Orca compilado) y solo entonces pasarlo a `main` (fu
   60 llamadas: los cortes parecen del lado del PC (su internet o un antivirus que revisa HTTPS). Para comprobar el
   arreglo: tras una hora imprimiendo con la versión nueva, mirar huecos de más de ~2 min en ese sensor (descontando
   reinicios de HA) y el registro del programa ("Spoolman: … sigo con la copia").
+- **Navegador oculto que no se cerraba (arreglado):** cada foto dejaba abierto el navegador (el `taskkill /T` del
+  primer proceso no alcanza a los que Chrome/Edge lanzan aparte): 60 copias, 16 GB, Windows sin memoria. Ahora
+  `kill_snapshot_browsers` cierra todo proceso con el perfil `k4foto-` tras cada foto y al arrancar.
+- **Fallos SSL medidos en el PC (2026-12-09), sin resolver:** a Nabu Casa, el SSL de Python (OpenSSL, el del .exe)
+  falla a rachas (`SSLEOFError`/`ConnectionResetError` en el saludo; 1–29 de 30 en ráfaga cada 0,3 s), también con
+  la memoria ya libre, mientras `curl` (Schannel de Windows) va 30/30 a la vez y otras webs van bien. No hay proxy
+  ni antivirus aparte de Defender. Con 1 s entre conexiones, 10/10. Los 3 reintentos en ~7 s no cubren una racha.
+  Arreglo: `winhttp.py` (WinHTTP/Schannel por ctypes: `Session.request`, `WebSocket`); `HomeAssistant._go_native`
+  lo activa 6 h (`NATIVE_STICKY`) en cuanto falla un saludo de OpenSSL (en `_open_ws` y en `_http` si no se llegó a
+  enviar). Probado con el HA real: 30/30 REST y 10/10 WebSocket. Los fallos de conexión son `HAOffline` (también
+  502/503/504): la bobina NFC va a `guardados/nfc_pendientes.json` y `Jobs.nfc_flush` la añade en `spoolman_tick`.
 - La sesión en la nube no pudo usar el ASUS (Remote Control no ofrece sus carpetas a sesiones en la nube); por eso se
   sigue en una sesión en el propio PC.
 
@@ -168,7 +179,7 @@ probarlo antes (también el Orca compilado) y solo entonces pasarlo a `main` (fu
 - En cada trabajo del historial, `material` son los mm de filamento gastados de verdad (también canceladas y USB) y
   `slice_result` los gramos previstos por ranura: el gasto sale de ahí (`library.project_usage`).
 - La cámara es WebRTC de Agora: solo un navegador con el vídeo abierto ve un fotograma. Las fotos (`Jobs.camera_snapshot`)
-  las saca un Edge oculto que abre `http://127.0.0.1:<puerto>/camera?snap=<token de un uso>` (127.0.0.1 es contexto
+  las saca un Chrome oculto (Edge si no hay; en el PC de chema6785 Edge daba fallos) que abre `http://127.0.0.1:<puerto>/camera?snap=<token de un uso>` (127.0.0.1 es contexto
   seguro); la página manda el fotograma a `/api/camera/frame` y se sirve en `/api/camera/photo.jpg`. Cada 5 min
   imprimiendo y al terminar (aviso con la foto real); `/api/printer` lleva `photo` (hora) para la página y el widget. Los avisos
   llevan la imagen del modelo y un botón para abrir la cámara (necesita HTTPS: Tailscale).

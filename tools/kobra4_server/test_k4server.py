@@ -1276,6 +1276,7 @@ class HomeAssistantTest(unittest.TestCase):
             return real(url)
         try:
             with unittest.mock.patch.object(homeassist, "WebSocket", flaky), \
+                    unittest.mock.patch.object(homeassist.winhttp, "available", lambda: False), \
                     unittest.mock.patch.object(homeassist.time, "sleep", lambda s: None):
                 ha = homeassist.HomeAssistant(fake.url, fake.TOKEN)
                 self.assertEqual(ha.spoolman("GET", "/health"), {"status": "healthy"})
@@ -1284,6 +1285,32 @@ class HomeAssistantTest(unittest.TestCase):
                 with unittest.mock.patch.object(homeassist, "WebSocket", lambda url: (_ for _ in ()).throw(OSError("down"))):
                     with self.assertRaisesRegex(homeassist.HAError, "No se pudo conectar"):
                         homeassist.HomeAssistant(fake.url, fake.TOKEN).spoolman("GET", "/health")
+        finally:
+            fake.close()
+
+    @unittest.skipUnless(sys.platform == "win32", "WinHTTP is Windows only")
+    def test_windows_tls_takes_over_when_openssl_fails(self):
+        import homeassist
+        import ssl
+        fake = FakeHA([spool(1, "PLA", "000000", 800)])
+        switched = []
+
+        def broken(url):  # Python's TLS keeps failing (seen on chema6785's PC with Nabu Casa)
+            raise ssl.SSLError("UNEXPECTED_EOF_WHILE_READING")
+        try:
+            with unittest.mock.patch.object(homeassist, "WebSocket", broken):
+                ha = homeassist.HomeAssistant(fake.url, fake.TOKEN)
+                ha.on_native = switched.append
+                self.assertEqual(ha.spoolman("GET", "/health"), {"status": "healthy"})
+                self.assertTrue(ha._native_on())
+                self.assertEqual(len(switched), 1)
+                ha.spoolman("PUT", "/spool/1/use", {"use_weight": 2.5})
+                self.assertEqual(fake.uses, [(1, 2.5)])
+                ha.set_state("sensor.kobra4_x", 3)
+                self.assertEqual(fake.states["sensor.kobra4_x"]["state"], 3)
+                fake.down = True
+                with self.assertRaises(homeassist.HAOffline):
+                    ha.spoolman("GET", "/health")
         finally:
             fake.close()
 
@@ -1349,6 +1376,45 @@ class SpoolmanServer(V27Server):
                 jobs.close()
                 fake.close()
 
+    def test_nfc_spool_waits_when_home_assistant_is_out_of_reach(self):
+        import homeassist
+        import k4server
+        import nfc_spools
+        fake = FakeHA([spool(5, "PLA", "D4B996", 1000)])
+        tag = {"uid": "04AABBCC", "material": "PLA", "color": "#D4B996", "weight": 1000, "slot": 3}
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
+                                             "ha_url": fake.url, "ha_token": fake.TOKEN}, os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            jobs.set_slot = lambda slot, material, colour: None
+            added = []
+
+            def add(spoolman, body):
+                if fake.down:
+                    raise homeassist.HAOffline("No se pudo conectar con Home Assistant: EOF")
+                added.append(body["uid"])
+                return {"spool": homeassist.spool_view(fake.spools[0]), "created": True}
+            try:
+                with unittest.mock.patch.object(nfc_spools, "add", add):
+                    fake.down = True
+                    answer = jobs.add_nfc_spool(dict(tag))
+                    self.assertEqual((answer["queued"], answer["slot"]), (True, 3))
+                    jobs.add_nfc_spool(dict(tag))  # read twice: still one in the queue
+                    self.assertEqual(len(jobs.nfc_queue()), 1)
+                    jobs.spoolman_tick()
+                    self.assertEqual(len(jobs.nfc_queue()), 1)
+                    fake.down = False
+                    start = k4server.events_since(-1)["last"]
+                    jobs.spoolman_tick()
+                    self.assertEqual(jobs.nfc_queue(), [])
+                    self.assertEqual(added, ["04AABBCC"])
+                    self.assertEqual(jobs.spools.links(), {"3": 5})
+                    self.assertTrue(any("estaba en espera" in e["text"] for e in k4server.events_since(start)["events"]))
+                with self.assertRaises(ValueError):
+                    jobs.add_nfc_spool({"uid": "", "material": ""})  # a bad tag is not queued
+            finally:
+                jobs.close()
+                fake.close()
 
 class OrcaBridgeTest(V27Server):
     def test_check_tells_what_each_slot_lacks_and_sent_remembers_the_slots(self):

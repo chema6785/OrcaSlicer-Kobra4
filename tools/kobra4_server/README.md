@@ -215,8 +215,10 @@ un objeto a mitad de impresión).
 La página recuerda tus últimas elecciones.
 
 **📷 Foto de la cámara (desde la v26):** mientras imprime, el PC saca una foto de la cámara cada 5 minutos con un
-Microsoft Edge oculto (viene con Windows; tarda unos 10 s) y la página la enseña bajo el progreso. Al terminar saca otra:
-el aviso de "terminada" lleva la **foto de la pieza de verdad** en vez de la imagen del modelo. Si no hay Edge o la
+Google Chrome oculto (o Microsoft Edge si no hay Chrome; tarda unos 10 s) y la página la enseña bajo el progreso. Tras
+cada foto cierra todos los procesos de ese navegador oculto (desde la v29; antes quedaban abiertos y llenaban la
+memoria), y al arrancar cierra los que quedaran de antes. Al terminar saca otra:
+el aviso de "terminada" lleva la **foto de la pieza de verdad** en vez de la imagen del modelo. Si no hay navegador o la
 cámara no contesta, todo sigue igual, sin foto.
 
 ## La app de Android (opcional)
@@ -248,6 +250,8 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
   misma etiqueta otra vez encuentra su bobina en vez de repetirla, así que también sirve para decir "esta va en la
   ranura 3". Necesita el PC y Spoolman (ver *Home Assistant y Spoolman*) y un móvil con NFC encendido. El formato de
   la etiqueta es el que la comunidad sacó de las del ACE Pro; si una del ACE 2 Pro sale mal leída, avísame.
+  Si en ese momento Home Assistant no responde, la bobina queda **en espera** (⏳) y se añade sola en cuanto vuelva
+  la conexión, con su ranura; te llega un aviso.
 
   **Sin el PC:** en ⚙️ Ajustes de la app, marca *Spoolman sin el PC* (viene apagado). La próxima vez que la app
   encuentre el PC copia la dirección y el token de Home Assistant, y desde entonces la pantalla "sin PC" da de alta
@@ -377,6 +381,9 @@ Kobra 4 Server habla con tu Home Assistant por **Nabu Casa** (aunque esté en ot
 
 Spoolman (complemento `2c829f0e_spoolman_ingress`) no tiene contraseña propia ni puerto: el PC pide a Home Assistant
 una sesión de *ingress* y le habla a través de ella.
+
+Si el SSL de Python falla con Nabu Casa (pasa a rachas en algunos PC), el programa cambia solo al **SSL de Windows**
+(WinHTTP, el mismo que usan los navegadores) durante 6 horas; en el registro sale "🔒 … uso el de Windows".
 
 **Sensores:** cada minuto (solo si algo cambió, y cada 5 min para que vuelvan tras reiniciar HA) se publican
 `sensor.kobra4_estado` (libre, imprimiendo, en pausa, desconectada…; atributos `archivo` y `en_pausa`),
@@ -545,6 +552,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
 - `homeassist.py`: Home Assistant por Nabu Casa (WebSocket propio sin librerías para la sesión de *ingress*, sensores
   por la API REST) y Spoolman (stock, lista de la compra, gasto por bobina).
+- `winhttp.py`: HTTPS y WebSocket con el SSL de Windows (WinHTTP por ctypes), de respaldo cuando falla el de Python.
 - `failwatch.py`: la vigilancia de fallos con las fotos de la cámara (sin librerías: la página de la cámara manda una
   copia pequeña en gris).
 - `nfc_spools.py`: alta en Spoolman de una bobina leída por NFC en la app (`AceTag.java` lee la etiqueta).

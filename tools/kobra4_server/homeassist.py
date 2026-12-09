@@ -16,21 +16,29 @@ import secrets
 import socket
 import ssl
 import struct
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import winhttp
+
 SPOOLMAN_ADDON = "2c829f0e_spoolman_ingress"
 CONNECT_TRIES = 3  # attempts to open a connection to Home Assistant before giving up
 RETRY_WAIT = (2, 5)  # s before the 2nd and 3rd attempts: the Nabu Casa tunnel takes a few seconds to come back
 SESSION_AGE = 600  # s an ingress session is reused (HA lets an unused one expire after 15 min)
 LOW_STOCK = 250    # g: below this a material+colour goes on the shopping list
+NATIVE_STICKY = 6 * 3600  # s Windows' own TLS (winhttp.py) stays in use after an OpenSSL handshake failed
 
 
 class HAError(Exception):
     pass
+
+
+class HAOffline(HAError):
+    """Home Assistant could not be reached (not an answer from it): what failed can be tried again later."""
 
 
 # ---- A tiny WebSocket client ----
@@ -139,6 +147,30 @@ class HomeAssistant:
         self._ingress = ("", "", 0.0)  # (entry, session, when)
         self.lock = threading.Lock()
         self._conn, self._conn_lock = None, threading.Lock()  # one kept-alive HTTPS connection for the REST calls
+        self._native_until, self._native = 0.0, None  # Windows' TLS instead of OpenSSL until then (winhttp.py)
+        self.on_native = None  # called once when switching, for the log
+
+    def _native_on(self) -> bool:
+        return time.time() < self._native_until and winhttp.available()
+
+    def _go_native(self, error) -> bool:
+        """After an OpenSSL failure: Windows' own TLS from now on, if there is one (on Windows)."""
+        if not winhttp.available():
+            return False
+        if not self._native_on() and self.on_native:
+            self.on_native(error)
+        self._native_until = time.time() + NATIVE_STICKY
+        return True
+
+    def _open_ws(self, url: str):
+        if self._native_on():
+            return winhttp.WebSocket(url)
+        try:
+            return WebSocket(url)
+        except (OSError, ssl.SSLError) as e:
+            if not self._go_native(e):
+                raise
+            return winhttp.WebSocket(url)
 
     @property
     def configured(self) -> bool:
@@ -149,11 +181,11 @@ class HomeAssistant:
         ws_url = ("wss:" if self.url.startswith("https") else "ws:") + self.url.split(":", 1)[1] + "/api/websocket"
         for attempt in range(CONNECT_TRIES):
             try:
-                ws = WebSocket(ws_url)
+                ws = self._open_ws(ws_url)
                 break
             except (OSError, ssl.SSLError) as e:  # Nabu Casa now and then drops a connection while it opens
                 if attempt == CONNECT_TRIES - 1:
-                    raise HAError(f"No se pudo conectar con Home Assistant: {e}")
+                    raise HAOffline(f"No se pudo conectar con Home Assistant: {e}")
                 time.sleep(RETRY_WAIT[attempt])
         try:
             msg = ws.recv()
@@ -176,7 +208,7 @@ class HomeAssistant:
                 out.append(msg.get("result"))
             return out
         except (OSError, ValueError) as e:
-            raise HAError(f"Se cortó la conexión con Home Assistant: {e}")
+            raise HAOffline(f"Se cortó la conexión con Home Assistant: {e}")
         finally:
             ws.close()
 
@@ -199,6 +231,8 @@ class HomeAssistant:
         """Sends a urllib Request over one connection kept open between calls: through Nabu Casa every new
         connection is a new TLS handshake through its tunnel, and those are what fail now and then. Raises
         urllib.error.HTTPError for an error status, OSError or http.client.HTTPException when the connection fails."""
+        if self._native_on():
+            return self._http_native(req, timeout)
         parts = urllib.parse.urlsplit(req.full_url)
         target = parts.path + ("?" + parts.query if parts.query else "")
         with self._conn_lock:
@@ -223,10 +257,31 @@ class HomeAssistant:
                     # may have got there (it must never be applied twice)
                     if kept and not fresh and (not sent or req.get_method() == "GET"):
                         continue
+                    if not sent and self._go_native(sys.exc_info()[1]):  # the TLS handshake failed: Windows' TLS
+                        break
                     raise
                 if resp.status >= 400:
                     raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, None)
                 return json.loads(data) if data.strip() else None
+        return self._http_native(req, timeout)
+
+    def _http_native(self, req, timeout=20):
+        """_http through winhttp.py (one session kept open, like the kept connection)."""
+        with self._conn_lock:
+            if self._native is None:
+                self._native = winhttp.Session(timeout)
+            session = self._native
+        try:
+            status, data = session.request(req.get_method(), req.full_url, dict(req.header_items()), req.data)
+        except OSError:
+            with self._conn_lock:
+                if self._native is session:
+                    self._native = None
+            session.close()
+            raise
+        if status >= 400:
+            raise urllib.error.HTTPError(req.full_url, status, "", None, None)
+        return json.loads(data) if data.strip() else None
 
     def spoolman(self, method: str, path: str, body=None):
         """Spoolman's REST API (path after /api/v1, e.g. "/spool"). Raises HAError."""
@@ -244,13 +299,15 @@ class HomeAssistant:
                 if e.code in (401, 403) and not attempt:
                     attempt = 1
                     continue  # the session expired: ask for a new one
+                if e.code in (502, 503, 504):  # Nabu Casa or the add-on could not reach it: try later
+                    raise HAOffline(f"Spoolman no responde ({e.code})")
                 raise HAError(f"Spoolman respondió {e.code}")
             except ValueError as e:
                 raise HAError(f"No se pudo hablar con Spoolman: {e}")
             except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 dropped += 1  # a dropped connection, as above: try again (a GET only, never a change twice)
                 if method != "GET" or dropped >= CONNECT_TRIES:
-                    raise HAError(f"No se pudo hablar con Spoolman: {e}")
+                    raise HAOffline(f"No se pudo hablar con Spoolman: {e}")
                 time.sleep(RETRY_WAIT[dropped - 1])
 
     def set_state(self, entity: str, state, attributes: dict = None):
@@ -264,7 +321,7 @@ class HomeAssistant:
         except urllib.error.HTTPError as e:
             raise HAError(f"Home Assistant respondió {e.code}" + (" (¿token?)" if e.code == 401 else ""))
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
-            raise HAError(f"No se pudo hablar con Home Assistant: {e}")
+            raise HAOffline(f"No se pudo hablar con Home Assistant: {e}")
 
 
 # ---- Spoolman data ----

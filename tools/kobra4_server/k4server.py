@@ -256,6 +256,7 @@ class Jobs:
         self.orca_token = orca_bridge.new_token()  # OrcaSlicer on this PC asks with it (orca_bridge)
         self.ha = homeassist.HomeAssistant(cfg.get("ha_url", ""), cfg.get("ha_token", ""),
                                            cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON)
+        self.ha.on_native = lambda e: log(f"🔒 Home Assistant: el SSL de Python falló ({e}); uso el de Windows")
         self.ha_sensors = homeassist.Publisher(self.ha)
         self.watcher = failwatch.Watcher(cfg.get("fail_sensitivity", 1.0))
         self.fail_alert = None  # {"token", "job", "name", "t", "reasons"} while a failure suspicion is open
@@ -312,7 +313,7 @@ class Jobs:
         return when if when and time.time() - when < max_age and os.path.isfile(self.photo_path()) else 0
 
     def camera_snapshot(self, album=None) -> str:
-        """Takes a photo with the hidden Edge. Its path, or "" (no Edge, camera off, another photo running...).
+        """Takes a photo with the hidden browser (Chrome or Edge, find_edge). Its path, or "" (no Edge, camera off, another photo running...).
         album: (job id, name) to also keep it in that print's photos."""
         edge = find_edge()
         lock = self.__dict__.setdefault("_snap_lock", threading.Lock())
@@ -320,7 +321,7 @@ class Jobs:
             return ""
         import subprocess
         import tempfile
-        profile = tempfile.mkdtemp(prefix="k4foto-")
+        profile = tempfile.mkdtemp(prefix=SNAP_PREFIX)
         proc = None
         try:
             self._snap_got = threading.Event()
@@ -353,6 +354,7 @@ class Jobs:
                     proc.wait(10)
                 except Exception:
                     pass
+            kill_snapshot_browsers(os.path.basename(profile))  # the processes it handed over to
             time.sleep(1)
             shutil.rmtree(profile, ignore_errors=True)
             lock.release()
@@ -632,10 +634,19 @@ class Jobs:
         "slot", is linked to that ACE slot."""
         if not self.ha.configured:
             raise ValueError("Para dar de alta bobinas, conecta Spoolman (Home Assistant) en la ventana del programa")
+        nfc_spools.tag_of(body)  # a bad tag is an error now, not in the queue
         try:
-            result = nfc_spools.add(self.ha.spoolman, body)
+            return self._add_nfc_now(body)
+        except homeassist.HAOffline as e:
+            # Home Assistant out of reach (Nabu Casa drops connections in bursts): it goes in when it comes back
+            self._nfc_queue_put(body)
+            log(f"🏷️ Bobina NFC en espera: {e}")
+            return {"queued": True, "error": str(e), "slot": int(body.get("slot") or 0)}
         except homeassist.HAError as e:
             raise ValueError(str(e))
+
+    def _add_nfc_now(self, body: dict) -> dict:
+        result = nfc_spools.add(self.ha.spoolman, body)
         self._stock_cache = (0.0, None)
         slot = int(body.get("slot") or 0)
         if slot:
@@ -643,12 +654,53 @@ class Jobs:
             result["slot"] = slot
         return result
 
+    def _nfc_queue_path(self) -> str:
+        return os.path.join(self.cfg["saved_dir"], "nfc_pendientes.json")
+
+    def nfc_queue(self) -> list:
+        try:
+            with open(self._nfc_queue_path(), encoding="utf-8") as f:
+                return json.load(f) or []
+        except (OSError, ValueError):
+            return []
+
+    def _nfc_queue_put(self, body: dict):
+        with self.__dict__.setdefault("_nfc_lock", threading.Lock()):
+            uid = nfc_spools.tag_of(body)["uid"]
+            queue = [b for b in self.nfc_queue() if nfc_spools.tag_of(b)["uid"] != uid] + [body]
+            homeassist.save_json(self._nfc_queue_path(), queue)
+
+    def nfc_flush(self) -> int:
+        """Adds the NFC spools that waited for Home Assistant; stops at the first one it still cannot reach."""
+        with self.__dict__.setdefault("_nfc_lock", threading.Lock()):
+            queue = self.nfc_queue()
+            done = 0
+            while queue:
+                body = queue[0]
+                try:
+                    result = self._add_nfc_now(body)
+                    spool = result["spool"]
+                    text = f"🏷️ Bobina añadida a Spoolman (estaba en espera): {spool['name']} (~{spool['left']} g)" + \
+                        (f", en la ranura {result['slot']}" if result.get("slot") else "")
+                    notify(self.cfg, text)
+                    log(text)
+                except homeassist.HAOffline:
+                    break
+                except Exception as e:  # Spoolman refused it: it would never go in
+                    log(f"🏷️ Bobina NFC descartada de la espera: {e}")
+                queue.pop(0)
+                done += 1
+                homeassist.save_json(self._nfc_queue_path(), queue)
+            return done
+
     def spoolman_tick(self):
         """Once a minute: the grams of finished prints to Spoolman, and the low-stock notice per colour."""
         if not self.ha.configured:
             return
+        if self.nfc_queue():
+            self.nfc_flush()
         use = lambda spool_id, grams: self.ha.spoolman("PUT", f"/spool/{spool_id}/use", {"use_weight": grams})
-        sent = self.spools.flush(use) if self.spools.pending() else 0
+        sent =self.spools.flush(use) if self.spools.pending() else 0
         if sent:
             log(f"🧵 Spoolman: gasto de {sent} bobina(s) anotado")
         stock = self.stock(max_age=0 if sent else 600)
@@ -1641,13 +1693,51 @@ SHORT = "⚠️ Filamento justo"  # start of the error the phone answers with "p
 
 
 def find_edge() -> str:
-    """Microsoft Edge, which takes the camera photos (comes with Windows)."""
-    for base in (os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("ProgramFiles", r"C:\Program Files"),
-                 os.environ.get("LOCALAPPDATA", "")):
-        path = os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe")
-        if base and os.path.isfile(path):
-            return path
-    return shutil.which("msedge") or ""
+    """The hidden browser that takes the camera photos: Google Chrome if installed (Edge gave errors on
+    chema6785's PC), else Microsoft Edge (comes with Windows)."""
+    bases = (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+             os.environ.get("LOCALAPPDATA", ""))
+    for rel in (("Google", "Chrome", "Application", "chrome.exe"), ("Microsoft", "Edge", "Application", "msedge.exe")):
+        for base in bases:
+            path = os.path.join(base, *rel)
+            if base and os.path.isfile(path):
+                return path
+    return shutil.which("chrome") or shutil.which("msedge") or ""
+
+
+SNAP_PREFIX = "k4foto-"  # temporary profile of the hidden browser: also how its processes are found to close them
+
+
+def kill_snapshot_browsers(marker: str = SNAP_PREFIX):
+    """Closes every hidden-browser process whose command line has marker (its profile folder). Closing the first
+    process's tree is not enough: Chrome and Edge hand over to other processes, which stayed open after each photo
+    (60 copies, 16 GB, until Windows ran out of memory)."""
+    if sys.platform != "win32" or not marker or "'" in marker:
+        return
+    import subprocess
+    find = ("Get-CimInstance Win32_Process -Filter \"(Name='chrome.exe' or Name='msedge.exe') and CommandLine like "
+            f"'%{marker}%'\"")
+    # Several rounds: the main process can survive the first one while its children are closing
+    query = (f"for ($i = 0; $i -lt 6; $i++) {{ $p = @({find}); if ($p.Count -eq 0) {{ break }}; "
+             "$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
+             "Start-Sleep -Milliseconds 700 }")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        pass
+
+
+def clean_snapshot_leftovers():
+    """At start: closes hidden browsers left by an earlier run and deletes their temporary profiles."""
+    import tempfile
+    kill_snapshot_browsers()
+    try:
+        for name in os.listdir(tempfile.gettempdir()):
+            if name.startswith(SNAP_PREFIX):
+                shutil.rmtree(os.path.join(tempfile.gettempdir(), name), ignore_errors=True)
+    except OSError:
+        pass
 
 
 def check_printer_free(status: dict):
@@ -1968,6 +2058,7 @@ function k4Tag(t){tagNow=t;const o=$('tagcard')||document.body.appendChild(Objec
 let tagNow=null;
 async function addTag(){$('tagmsg').textContent='Guardando…';try{const r=await fetch('/api/spoolman/nfc',{method:'POST',headers:{'Content-Type':'application/json'},
  body:JSON.stringify(Object.assign({},tagNow,{left:$('tagleft').value,slot:$('tagslot').value}))});const d=await jget(r);if(!r.ok)throw new Error(d.error);
+ if(d.queued){$('tagmsg').textContent='⏳ Home Assistant no responde ahora: la bobina se añadirá sola en cuanto conecte'+(d.slot?' (y irá a la ranura '+d.slot+')':'')+'. Te aviso.';return}
  $('tagmsg').innerHTML=(d.created?'✔ Añadida a Spoolman: ':'Ya estaba en Spoolman: ')+'<b>'+esc(d.spool.name)+'</b> (~'+d.spool.left+' g)'+(d.slot?' · en la ranura '+d.slot:'');
  loadPrinter();loadStock(true)}catch(e){$('tagmsg').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
@@ -2939,6 +3030,7 @@ class _Server(ThreadingHTTPServer):
 
 def make_server(cfg: dict, jobs: Jobs) -> ThreadingHTTPServer:
     jobs._sync_later(30)  # saved prints not yet in the user's Anycubic cloud
+    threading.Thread(target=clean_snapshot_leftovers, daemon=True).start()
     try:
         server = _Server((cfg["web"].get("host", "0.0.0.0"), int(cfg["web"]["port"])), make_handler(cfg, jobs))
     except OSError as e:
