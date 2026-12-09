@@ -1652,5 +1652,59 @@ class UpstreamWatch(unittest.TestCase):
         self.assertEqual(u.report(state, state), ([], False))
         self.assertEqual(u.state_of(u.body_for(state)), state)
 
+class AceWatchTest(unittest.TestCase):
+    """v29: humidity warnings per ACE unit and Spoolman spools linked on their own when loaded."""
+
+    @staticmethod
+    def status(humidity=50, slots=(("PLA", "#FF0000"), ("PETG", "#000000"), None, None), drying=False):
+        return {"online": True, "ace": [{"index": 0, "humidity": humidity, "drying": drying}],
+                "slots": [{"slot": i + 1, "loaded": s is not None, "type": s[0] if s else "", "color": s[1] if s else "#000000"}
+                          for i, s in enumerate(slots)]}
+
+    def test_humidity_warns_for_the_most_delicate_material_loaded(self):
+        import ace_watch
+        w = ace_watch.humidity_warnings(self.status(40))
+        self.assertEqual([(x["unit"], x["material"], x["temp"]) for x in w], [(0, "PETG", 55)])
+        self.assertIn("ACE 1 al 40 %", w[0]["text"])
+        self.assertEqual(ace_watch.humidity_warnings(self.status(40), {1}), [])  # the print only uses the PLA
+        self.assertEqual(len(ace_watch.humidity_warnings(self.status(50), {1})), 1)
+        self.assertEqual(ace_watch.humidity_warnings(self.status(30)), [])
+        self.assertEqual(ace_watch.humidity_warnings(self.status(60, drying=True)), [])
+        self.assertEqual(ace_watch.humidity_warnings(self.status(-1)), [])
+
+    def test_loaded_spool_links_to_the_only_one_that_fits(self):
+        import ace_watch
+        spools = [{"id": 7, "name": "Anycubic PLA Rojo", "material": "PLA", "color": "#FE0101", "left": 800},
+                  {"id": 8, "name": "Anycubic PETG Negro", "material": "PETG", "color": "#000000", "left": 900},
+                  {"id": 9, "name": "Anycubic PETG Negro", "material": "PETG", "color": "#050505", "left": 300}]
+        st = self.status()
+        out = ace_watch.auto_links(st, {}, {}, spools)
+        self.assertEqual(out[0][:2], ("1", 7))
+        self.assertEqual(out[1][:2], ("2", None))  # two black PETG: ask, link nothing
+        self.assertIn("2 bobinas", out[1][2])
+        seen = ace_watch.slot_states(st)
+        self.assertEqual(ace_watch.auto_links(st, seen, {"1": 7}, spools), [])  # nothing changed
+        emptied = self.status(slots=(None, ("PETG", "#000000"), None, None))
+        self.assertEqual(ace_watch.auto_links(emptied, seen, {"1": 7}, spools), [("1", 0, "")])
+        # spool 8 is in slot 3 already: slot 2's black PETG can only be 9
+        moved = self.status(slots=(("PLA", "#FF0000"), ("PETG", "#000000"), ("PETG", "#000000"), None))
+        out = ace_watch.auto_links(moved, ace_watch.slot_states(self.status(slots=(("PLA", "#FF0000"), None, ("PETG", "#000000"), None))),
+                                   {"1": 7, "3": 8}, spools)
+        self.assertEqual(out[0][:2], ("2", 9))
+        # a different colour in a linked slot unlinks it
+        other = self.status(slots=(("PLA", "#0000FF"), None, None, None))
+        self.assertEqual(ace_watch.auto_links(other, seen, {"1": 7}, spools), [("1", 0, "")])
+
+    def test_print_cost_needs_every_filament_priced(self):
+        jobs = unittest.mock.MagicMock()
+        jobs.library.prices.return_value = {"PLA": 20.0}
+        slots = [{"slot": 1, "type": "PLA"}, {"slot": 2, "type": "PETG"}]
+        import k4server
+        cost = k4server.Jobs.print_cost
+        self.assertEqual(cost(jobs, [85.0], [{"paint_index": 0, "ams_index": 0}], slots), "1,70 €")
+        self.assertIsNone(cost(jobs, [85.0, 10.0], [{"paint_index": 0, "ams_index": 0}, {"paint_index": 1, "ams_index": 1}], slots))
+        self.assertIsNone(cost(jobs, [85.0], [], slots))
+
+
 if __name__ == "__main__":
     unittest.main()

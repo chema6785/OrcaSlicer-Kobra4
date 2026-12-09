@@ -38308,6 +38308,10 @@ msgstr "Queda poco en Spoolman: %1%"
 msgid "Spent this month: %1% g of filament, %2%"
 msgstr "Gastado este mes: %1% g de filamento, %2%"
 
+# AI Translated
+msgid "The filament of this print costs about %1%"
+msgstr "El filamento de esta impresión cuesta unos %1%"
+
 #: resources/data/hints.ini: [hint:Avoid warping]
 msgid ""
 "Avoid warping\n"

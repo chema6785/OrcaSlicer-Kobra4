@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anycubic_cloud as ac  # noqa: E402
+import ace_watch  # noqa: E402
 import failwatch  # noqa: E402
 import gcode_check  # noqa: E402
 import homeassist  # noqa: E402
@@ -647,6 +648,8 @@ class Jobs:
         stock = self.stock(max_age=0 if sent else 600)
         if not stock or stock.get("offline"):
             return
+        if self.cfg.get("spoolman_autolink", True):
+            self.ace_autolink(stock)
         alerted = set(getattr(self, "_low_alerted", None) or stock.get("alerted") or [])
         low = {f"{g['material']} {g['color']}": g for g in stock["shopping"]}
         new = [k for k in low if k not in alerted]
@@ -658,6 +661,25 @@ class Jobs:
         if stock.get("alerted") != self._low_alerted:
             stock["alerted"] = self._low_alerted
             homeassist.save_json(os.path.join(self.cfg["saved_dir"], "stock.json"), stock)
+
+    def ace_autolink(self, stock: dict):
+        """A spool loaded in (or taken out of) an ACE slot gets linked to its Spoolman spool on its own."""
+        try:
+            status = self.printer_status(max_age=60)
+        except Exception:
+            return
+        if not status.get("online") or not status.get("slots"):
+            return
+        seen = self.spools.ace_seen()
+        for slot, spool_id, text in ace_watch.auto_links(status, seen, self.spools.links(), stock.get("spools") or []):
+            if spool_id is not None:
+                self.spools.link(int(slot), spool_id)
+                self._printer_cache = (0.0, None)
+            if text and seen:  # the first look only links: what was loaded before is not news
+                notify(self.cfg, text + ".")
+            if text:
+                log(text)
+        self.spools.set_ace_seen(ace_watch.slot_states(status))
 
     def publish_sensors(self):
         if not (self.ha.configured and self.cfg.get("ha_sensors", True)):
@@ -742,11 +764,28 @@ class Jobs:
         for s in status["slots"]:
             s["left"] = left.get(str(s["slot"]))
         problems, notes = self.spools.shortage(grams, mapping, left, lambda s: self._spares(s, status["slots"]))
+        humid = ace_watch.humidity_warnings(status, {m["ams_index"] + 1 for m in mapping})
+        notes += [h["text"] for h in humid]
         stock = self.stock(max_age=300) or {}
-        return {"slots": orca_bridge.slot_lines(status["slots"], self.spools.need(grams, mapping)),
+        return {"cost": self.print_cost(grams, mapping, status["slots"]), "humid": bool(humid),
+                "slots": orca_bridge.slot_lines(status["slots"], self.spools.need(grams, mapping)),
                 "problems": problems, "notes": notes,
                 "shopping": [f"{g['material']} {g['name']} (~{g['grams']:.0f} g)" for g in stock.get("shopping") or []],
                 "spoolman": bool(stock) and not stock.get("offline"), "month": self.month_spending()}
+
+    def print_cost(self, grams: list, mapping: list, slots: list):
+        """What a print's filament costs with the prices per material (text such as "1,70 €"), or None when a
+        filament has no slot or its material no price."""
+        types = {s["slot"]: s.get("type") or "" for s in slots}
+        slot_of = {m["paint_index"]: m["ams_index"] + 1 for m in mapping}
+        usage = []
+        for i, g in enumerate(grams):
+            if g > 0:
+                if not types.get(slot_of.get(i)):
+                    return None
+                usage.append({"type": types[slot_of[i]], "grams": g})
+        price = library.cost(usage, self.library.prices())
+        return library.money(price) if price is not None else None
 
     def month_spending(self):
         """This month's line of printer_spending once it was worked out (it reads many pages of the history), or None
@@ -943,6 +982,7 @@ class Jobs:
             s["left"] = left.get(str(s["slot"]))
             s["spool"] = links.get(str(s["slot"]))
         status["fail"] = self.fail_state()
+        status["humid"] = ace_watch.humidity_warnings(status)
         if printer.busy:
             try:
                 job = ac.latest_job(self.cloud.list_projects(), printer.id)
@@ -1937,10 +1977,12 @@ async function saveSpool(n){const r=await fetch('/api/spools',{method:'POST',hea
  if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Gramos guardados ✔</div>';loadPrinter()}
 async function saveSlot(n){const r=await fetch('/api/ace/slot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,type:$('emat').value,color:$('ecol').value})});
  if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Guardado ✔ (tarda unos segundos en verse)</div>';setTimeout(loadPrinter,4000)}
-function drawAce(units){$('ace').innerHTML=units.map(u=>`<div class=ace><b>ACE ${u.index+1}</b> · 💧 ${u.humidity>=0?u.humidity+' %':'—'}${u.temp>=0?' · '+u.temp+' °C':''}<br>`+
+function drawAce(units){$('ace').innerHTML=units.map(u=>{const h=humid.find(x=>x.unit==u.index);return `<div class=ace><b>ACE ${u.index+1}</b> · 💧 ${u.humidity>=0?u.humidity+' %':'—'}${u.temp>=0?' · '+u.temp+' °C':''}<br>`+
+ (h&&!u.drying?`<div class=err>${esc(h.text)}</div>`:'')+
  (u.drying?`<span class=okc>Secando a ${u.dry_temp} °C${u.dry_remain>0?' · quedan '+hm(u.dry_remain):''}</span> <button class=bad style="padding:6px 10px" onclick="dry(${u.index},0)">Parar</button>`:
  `<div class=form><select id=dt${u.index}><option value=45>PLA 45 °C</option><option value=50>TPU 50 °C</option><option value=55>PETG 55 °C</option><option value=60>ABS/ASA 60 °C</option></select>
- <select id=dh${u.index}>${[2,4,6,8,12].map(h=>`<option value=${h} ${h==4?'selected':''}>${h} h</option>`).join('')}</select><button class=sec onclick="dry(${u.index},1)">♨️ Secar</button></div>`)+'</div>').join('')}
+ <select id=dh${u.index}>${[2,4,6,8,12].map(n=>`<option value=${n} ${n==(h?Math.round(h.minutes/60):4)?'selected':''}>${n} h</option>`).join('')}</select><button class=sec onclick="dry(${u.index},1)">♨️ Secar</button></div>`)+'</div>'}).join('');
+ units.forEach(u=>{const h=humid.find(x=>x.unit==u.index),t=$('dt'+u.index);if(h&&t)t.value=String(h.temp)})}
 async function dry(i,on){const body=on?{unit:i,temp:+$('dt'+i).value,minutes:+$('dh'+i).value*60}:{unit:i,temp:0,minutes:0};
  const r=await fetch('/api/ace/dry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,3000)}
@@ -1952,6 +1994,8 @@ async function loadHist(p){p=p||1;try{const r=await fetch('/api/history?page='+p
  `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}${x.grams?' · '+String(x.grams).replace('.',',')+' g':''}${x.cost?' · '+esc(x.cost):''}</div></div>`).join(''):'Sin impresiones'}
  catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
+let humid=[];
+function bedOk(t){return confirm(t+(humid.length?'\n\n'+humid.map(h=>h.text).join('\n'):''))}
 async function loadPrinter(){try{const r=await fetch('/api/printer');const p=await jget(r);
  if(!r.ok)throw new Error(p.error);slotsData=p.slots;
  const t=(p.nozzle>=0?` · 🔥 ${p.nozzle}° / ${p.bed}°`:'');
@@ -1964,7 +2008,7 @@ async function loadPrinter(){try{const r=await fetch('/api/printer');const p=awa
   `<div class=btns>${j.paused?'<button class=ok onclick="ctl(\'resume\')">Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">Pausar</button>'}<button class=bad onclick="ctl(\'stop\')">Detener</button></div>`:'';
  const f=p.fail;$('pfail').innerHTML=f?`<div class=form style="background:#fef2f2;border-radius:10px;padding:8px;margin-top:8px"><b>🍝 ¿Fallo en la impresión?</b> <span class=st>${esc(f.reasons.join(' y '))} (${new Date(f.t*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})})</span>
   <div class=btns>${f.paused?'<span class=st>Ya está en pausa.</span>':'<button class=bad onclick="failAns(\'pause\')">⏸️ Pausar</button>'}<button class=sec onclick="failAns('ignore')">Ignorar</button></div></div>`:'';
- drawSlots();drawAce(p.ace||[]);loadStock()}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
+ humid=p.humid||[];drawSlots();drawAce(p.ace||[]);loadStock()}catch(e){$('pst').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 async function failAns(op){const r=await fetch('/api/failwatch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op})});
  if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,1500)}
 let stock=null,stockOpen=false;
@@ -1997,7 +2041,7 @@ let zipToken='',lastAction='';
 async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'':$('url').value.trim();
  if(!pick&&!f&&!url&&!pending){$('msg').textContent='Elige un archivo o pega un enlace';return}
  const o=Object.assign({recipe:$('recipe').value},curOpts());
- if(!pick&&action=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
+ if(!pick&&action=='print'&&!bedOk('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=true);$('msg').textContent='Enviando…';
  const h={'X-Options':encodeURIComponent(JSON.stringify(o)),'X-Action':action};let r;
  try{if(pick){h['X-Pending']=zipToken;h['X-Pick']=encodeURIComponent(pick);r=await fetch('/api/upload',{method:'POST',headers:h})}
@@ -2022,7 +2066,7 @@ function zipPicked(){return [...document.querySelectorAll('.zpick')].filter(c=>c
 function zipCount(){const n=zipPicked().length;$('zgo').textContent=n>1?`⚙️ Laminar los ${n} marcados`:n?'⚙️ Laminar el marcado':'Marca algún modelo';$('zgo').disabled=!n}
 function zipLook(i){const n=window._zipNames[i];K4View.showUrl('/api/pending/'+encodeURIComponent(zipToken)+'?m='+encodeURIComponent(n),n.split('/').pop(),$('scale').value,slotColour())}
 function zipGo(){const sel=zipPicked();if(!sel.length)return;if(lastAction=='print'&&sel.length>1)lastAction='preview';
- if(lastAction=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;send(lastAction,JSON.stringify(sel))}
+ if(lastAction=='print'&&!bedOk('¿Imprimir ya? Comprueba que la cama está libre.'))return;send(lastAction,JSON.stringify(sel))}
 $('bprev').onclick=()=>send('preview');$('bprint').onclick=()=>send('print');$('bup').onclick=()=>send('upload');
 const chosen={};
 function colorPicker(x){const sel=chosen[x.id]||(chosen[x.id]={});const loaded=slotsData.filter(s=>s.loaded);
@@ -2091,7 +2135,7 @@ async function retune(id,all){const j=(window._jobs||[]).find(z=>z.id==id);if(!j
  const r=await fetch('/api/jobs/'+encodeURIComponent(id)+'/retune',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({values})});
  if(!r.ok){alert((await jget(r)).error);return}if(window._chg)delete window._chg[id];loadJobs()}
 const SHORT='⚠️ Filamento justo';
-async function act(id,a){if(a=='print'&&!confirm('¿Imprimir ya? Comprueba que la cama está libre.'))return;
+async function act(id,a){if(a=='print'&&!bedOk('¿Imprimir ya? Comprueba que la cama está libre.'))return;
  const body={};const j=(window._jobs||[]).find(z=>z.id==id);
  if(a=='print'&&j&&j.colors){const sl={};for(const c of j.colors)sl[c.i]=(chosen[id]||{})[c.i]??c.slot;body.slots=sl}
  const send=()=>fetch('/api/jobs/'+encodeURIComponent(id)+'/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -2121,7 +2165,7 @@ function drawQueue(){const q=savedData.queue||[];$('queue').innerHTML=q.length?`
  `<div class=btns><button class=ok onclick="qNext()">Cama libre → imprimir la siguiente</button></div></div>`:''}
 async function qPost(b){const r=await fetch('/api/queue',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const d=await jget(r);if(!r.ok)throw new Error(d.error);return d}
 async function qOp(op,id){try{const d=await qPost({op,id});savedData.queue=d.queue;drawQueue();if(op=='add')$('queue').scrollIntoView({behavior:'smooth'})}catch(e){alert(e.message||e)}}
-async function qNext(){const x=(savedData.queue||[])[0];if(!x||!confirm('¿Imprimir «'+x.name+'»? Comprueba que la cama está libre.'))return;
+async function qNext(){const x=(savedData.queue||[])[0];if(!x||!bedOk('¿Imprimir «'+x.name+'»? Comprueba que la cama está libre.'))return;
  try{await qPost({op:'next'})}catch(e){const m=e.message||String(e);if(!m.startsWith(SHORT)||!confirm(m+'\n\n¿Imprimir de todas formas?')){if(!m.startsWith(SHORT))alert(m);return}
   try{await qPost({op:'next',force:true})}catch(e2){alert(e2.message||e2);return}}
  loadSaved();loadJobs();setTimeout(loadPrinter,3000)}
@@ -2198,7 +2242,7 @@ async function cloudSlice(id){const r=await fetch('/api/cloud/slice',{method:'PO
  const t=await jget(r);if(r.status==409&&t.choose){zipToken=t.pending;lastAction='preview';window._zipNames=t.choose;
   zipList(t.choose);$('msg').scrollIntoView();return}
  if(!r.ok){alert(t.error);return}loadJobs();$('jobs').scrollIntoView()}
-async function cloudPrint(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
+async function cloudPrint(id){const f=cloudFiles.find(x=>x.id==id);if(!bedOk('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
  const r=await fetch('/api/cloud/print',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,slot,level:$('level').checked,timelapse:$('timelapse').checked})});
  const t=await jget(r);if(!r.ok){alert(t.error);return}alert('Imprimiendo ('+t.slots+')');setTimeout(loadPrinter,3000)}
 async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿Borrar «'+f.name+'» de tu nube de Anycubic? No se puede deshacer.'))return;

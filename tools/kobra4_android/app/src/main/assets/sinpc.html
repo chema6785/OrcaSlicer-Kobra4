@@ -53,13 +53,21 @@ function drawPrinter(){const p=status;if(!p)return;
  $('printer').innerHTML=h;
  const sel=$('slot'),keep=sel.value;sel.innerHTML='<option value="0">automática (por material y color)</option>'+
   p.slots.filter(s=>s.loaded).map(s=>`<option value="${s.slot}">${s.slot}: ${esc(s.type)}</option>`).join('');sel.value=keep;if(sel.value!==keep)sel.value='0'}
+// ace_watch.DRY: material -> [highest humidity %, drying °C, hours]
+const DRY={PLA:[45,45,4],PETG:[35,55,6],ABS:[40,60,4],ASA:[40,60,4],TPU:[30,50,6],PA:[25,60,8],PC:[30,60,6],PVA:[25,45,8]};
+const matKey=t=>{const m=String(t||'').toUpperCase().trim().split(' ')[0].replace('PLA+','PLA');return m.split('-')[0]};
+function humid(){const out=[];for(const u of (status&&status.ace)||[]){if(u.humidity<0||u.drying)continue;let w=null;
+ for(const s of status.slots)if(s.loaded&&Math.floor((s.slot-1)/4)==u.index){const k=matKey(s.type);if(DRY[k]&&u.humidity>DRY[k][0]&&(!w||DRY[k][0]<DRY[w][0]))w=k}
+ if(w)out.push({unit:u.index,temp:DRY[w][1],hours:DRY[w][2],text:`💧 ACE ${u.index+1} al ${u.humidity} % de humedad: mucha para ${w} (más de ${DRY[w][0]} %). Sécalo a ${DRY[w][1]} °C ${DRY[w][2]} h antes de imprimir.`})}return out}
+function bedOk(t){const h=humid();return confirm(t+(h.length?'\n\n'+h.map(x=>x.text).join('\n'):''))}
 const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
-function drawAce(){const u=(status&&status.ace)||[];$('acec').style.display=u.length?'':'none';
- $('ace').innerHTML=u.map(a=>`<div style="margin-top:6px"><b>ACE ${a.index+1}</b> · 💧 ${a.humidity>=0?a.humidity+' %':'—'}${a.temp>=0?' · '+a.temp+' °C':''}`+
+function drawAce(){const u=(status&&status.ace)||[],hs=humid();$('acec').style.display=u.length?'':'none';
+ $('ace').innerHTML=u.map(a=>{const h=hs.find(x=>x.unit==a.index);return `<div style="margin-top:6px"><b>ACE ${a.index+1}</b> · 💧 ${a.humidity>=0?a.humidity+' %':'—'}${a.temp>=0?' · '+a.temp+' °C':''}`+
+  (h?`<div class=err>${esc(h.text)}</div>`:'')+
   (a.drying?` · <span class=okc>secando a ${a.dry_temp} °C${a.dry_remain?', quedan '+Math.floor(a.dry_remain/60)+' h '+a.dry_remain%60+' min':''}</span><div class=row style="margin-top:6px"><button class=sec onclick="dry(${a.index},0,0)">Parar el secado</button></div>`
-   :`<div class=row style="margin-top:6px"><select id="dt${a.index}">${[45,50,55,60,65].map(v=>`<option ${v==55?'selected':''}>${v}</option>`).join('')}</select> °C
-   <select id="dm${a.index}">${[2,4,6,8,12].map(v=>`<option value=${v*60} ${v==4?'selected':''}>${v} h</option>`).join('')}</select>
-   <button class=sec onclick="dry(${a.index},+$('dt${a.index}').value,+$('dm${a.index}').value)">♨️ Secar</button></div>`)+'</div>').join('')+
+   :`<div class=row style="margin-top:6px"><select id="dt${a.index}">${[45,50,55,60,65].map(v=>`<option ${v==(h?h.temp:55)?'selected':''}>${v}</option>`).join('')}</select> °C
+   <select id="dm${a.index}">${[2,4,6,8,12].map(v=>`<option value=${v*60} ${v==(h?h.hours:4)?'selected':''}>${v} h</option>`).join('')}</select>
+   <button class=sec onclick="dry(${a.index},+$('dt${a.index}').value,+$('dm${a.index}').value)">♨️ Secar</button></div>`)+'</div>'}).join('')+
   '<div class=st style="margin-top:6px">Toca una ranura (arriba) para cambiar su material y color.</div>'}
 function dry(i,t,m){if(!confirm(m?`¿Secar el ACE ${i+1} a ${t} °C durante ${m/60} h?`:`¿Parar el secado del ACE ${i+1}?`))return;
  later(()=>{try{ask(()=>Kobra4App.cloudDry(i,t,m));alert('Hecho ✔ (tarda unos segundos en verse)')}catch(e){alert(e.message)}setTimeout(loadPrinter,4000)})}
@@ -79,11 +87,15 @@ if(Kobra4App.spoolmanReady())window.k4Tag=function(t){tag=t;const c=$('tagc');c.
  c.innerHTML=`<b>🏷️ Bobina leída</b><div class=st style="margin-top:6px"><span class=dot style="background:${esc(t.color)};vertical-align:-3px"></span> `+
   `<b>${esc(t.material)}</b> ${esc(t.color)} · ${t.weight} g${t.nozzle?' · boquilla '+t.nozzle.join('–')+' °C':''}</div>`+
   `<div class=row style="margin-top:8px"><input id=tagleft inputmode=decimal placeholder="Le quedan (g), vacío si es nueva" style="flex:1;font-size:1em;padding:8px;border-radius:8px;border:1px solid #ccc">`+
-  `<button id=tagbtn onclick="addTag()">➕ A Spoolman</button></div><div id=tagmsg class=st style="margin-top:6px">Sin el PC no se enlaza a una ranura: hazlo luego desde la página del PC.</div>`;
+  `<button id=tagbtn onclick="addTag()">➕ A Spoolman</button></div>`+
+  `<div class="row st" style="margin-top:8px">Ranura: <select id=tagslot><option value=0>ninguna (la guardo en la estantería)</option>`+
+  ((status&&status.slots)||[]).map(s=>`<option value=${s.slot}>${s.slot}: ${s.loaded?esc(s.type):'vacía'}</option>`).join('')+`</select></div>`+
+  `<div id=tagmsg class=st style="margin-top:6px">La ranura se le pasa al PC la próxima vez que la app lo encuentre.</div>`;
  c.scrollIntoView({behavior:'smooth'});return 1};
 function addTag(){$('tagbtn').disabled=true;$('tagmsg').innerHTML='Hablando con Spoolman…';
- later(()=>{try{const r=ask(()=>Kobra4App.spoolmanAdd(JSON.stringify(tag),$('tagleft').value));
-   $('tagmsg').innerHTML=`<span class=okc>${r.created?'Dada de alta ✔':'Ya estaba en Spoolman ✔'} #${r.spool.id} ${esc(r.spool.name)} · ${r.spool.left} g</span>`;loadStock(true)}
+ later(()=>{try{const r=ask(()=>Kobra4App.spoolmanAdd(JSON.stringify(tag),$('tagleft').value,+$('tagslot').value));
+   $('tagmsg').innerHTML=`<span class=okc>${r.created?'Dada de alta ✔':'Ya estaba en Spoolman ✔'} #${r.spool.id} ${esc(r.spool.name)} · ${r.spool.left} g`+
+    (r.slot?` · ranura ${r.slot} (se enlaza al encender el PC)`:'')+'</span>';loadStock(true)}
   catch(e){$('tagmsg').innerHTML='<span class=err>'+esc(e.message)+'</span>'}$('tagbtn').disabled=false})}
 let saved=[];
 function loadSaved(){try{const d=ask(()=>Kobra4App.savedList());saved=d.items||[];
@@ -94,7 +106,7 @@ function drawSaved(){const q=($('ssearch').value||'').trim().toLowerCase();const
   `<button onclick="printSaved('${esc(x.id)}')">🖨️</button></div>`).join(''):
   `<span class=st>${saved.length?'Nada coincide con la búsqueda.':'Todavía no hay nada: se copia del PC cuando la app lo encuentra (lo que laminas se sube a tu nube de Anycubic).'}</span>`}
 function printSaved(id,force){const x=saved.find(z=>z.id==id);
- if(!force&&!confirm('¿Imprimir «'+x.name+'»? Comprueba que la cama está libre.'))return;
+ if(!force&&!bedOk('¿Imprimir «'+x.name+'»? Comprueba que la cama está libre.'))return;
  $('msg').innerHTML='<span class=st>Mandando a la impresora…</span>';document.querySelectorAll('button').forEach(b=>b.disabled=true);
  later(()=>{let again=false;try{const used=ask(()=>Kobra4App.cloudPrintSaved(id,+$('slot').value,$('level').checked,!!force));
    $('msg').innerHTML='<span class=okc>🖨️ Imprimiendo «'+esc(x.name)+'» ('+esc(used)+')</span>'}
@@ -114,7 +126,7 @@ function drawFiles(){const ok=files.filter(f=>f.printable);
   `<div class=n>${esc(f.name.replace(/\.gcode$/i,''))}<div class=st>${f.size?(f.size/1048576).toFixed(1).replace('.',',')+' MB':''}${f.time?' · '+new Date(f.time*1000).toLocaleDateString('es-ES'):''}</div></div>`+
   `<button onclick="printFile(${f.id})">🖨️</button></div>`).join(''):'<span class=st>No hay ningún G-code laminado en tu nube.</span>'}
 function printFile(id){const f=files.find(x=>x.id==id);
- if(!confirm('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
+ if(!bedOk('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
  $('msg').innerHTML='<span class=st>Mandando a la impresora…</span>';document.querySelectorAll('button').forEach(b=>b.disabled=true);
  later(()=>{try{const used=ask(()=>Kobra4App.cloudPrint(f.id,f.url||'',+$('slot').value,$('level').checked));
    $('msg').innerHTML='<span class=okc>🖨️ Imprimiendo ('+esc(used)+')</span>'}

@@ -35,6 +35,7 @@ final class Spoolman {
 
     /** Keeps (or, with the setting off, forgets) the HA access the PC uses. Called when the app reaches the PC. */
     static void copyFromServer(Context c, String base) {
+        sendLinks(c, base);
         if (!enabled(c)) {
             forget(c);
             return;
@@ -48,6 +49,36 @@ final class Spoolman {
             Server.prefs(c).edit().putString("ha_url", o.optString("url")).putString("ha_token", o.optString("token"))
                     .putString("ha_addon", o.optString("addon", DEFAULT_ADDON)).apply();
         } catch (Exception ignored) {  // an older PC version
+        }
+    }
+
+    private static final long LINK_AGE_MS = 3 * 86400_000L;  // spools.MAP_AGE: the spool may be out by then
+
+    /** Slot -> Spoolman spool links made with the PC off, for the PC to keep (POST /api/spoolman/link) when the app
+     * reaches it: the PC is who knows which spool is in each slot. */
+    static synchronized void queueLink(Context c, int slot, int spoolId) throws Exception {
+        JSONArray out = new JSONArray();
+        JSONArray old = new JSONArray(Server.prefs(c).getString("spool_links", "[]"));
+        for (int i = 0; i < old.length(); i++)
+            if (old.getJSONObject(i).optInt("slot") != slot) out.put(old.getJSONObject(i));
+        out.put(new JSONObject().put("slot", slot).put("spool", spoolId).put("t", System.currentTimeMillis()));
+        Server.prefs(c).edit().putString("spool_links", out.toString()).apply();
+    }
+
+    private static synchronized void sendLinks(Context c, String base) {
+        try {
+            JSONArray links = new JSONArray(Server.prefs(c).getString("spool_links", "[]")), keep = new JSONArray();
+            for (int i = 0; i < links.length(); i++) {
+                JSONObject l = links.getJSONObject(i);
+                if (System.currentTimeMillis() - l.optLong("t") > LINK_AGE_MS) continue;
+                try {
+                    Server.post(c, base, "/api/spoolman/link", new JSONObject().put("slot", l.getInt("slot")).put("spool", l.getInt("spool")).toString());
+                } catch (java.io.IOException e) {
+                    if (!(e.getMessage() + "").contains("Spoolman")) keep.put(l);  // PC unreachable: later; a spool Spoolman lacks: drop
+                }
+            }
+            Server.prefs(c).edit().putString("spool_links", keep.toString()).apply();
+        } catch (Exception ignored) {
         }
     }
 

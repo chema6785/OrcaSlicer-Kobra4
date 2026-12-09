@@ -3226,7 +3226,12 @@ void SelectMachineDialog::show_kobra4_spools(const nlohmann::json &answer)
         }
         text += "\n";
     }
-    // Spare spools of the same colour to swap in, as Kobra 4 Server words them
+    if (answer.contains("cost") && answer["cost"].is_string())
+        // TRN: %1% is an amount of money with its currency, such as "1,70 €"
+        text += format_wxstr(_L("The filament of this print costs about %1%"), wxString::FromUTF8(answer["cost"].get<std::string>())) + "\n";
+    // Spare spools of the same colour to swap in and damp ACE units, as Kobra 4 Server words them
+    if (answer.contains("humid") && answer["humid"].is_boolean() && answer["humid"].get<bool>())
+        lacking = true;
     if (answer.contains("notes") && answer["notes"].is_array())
         for (const auto &note : answer["notes"])
             if (note.is_string())

@@ -58,9 +58,14 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   defecto): la app copia `ha_url`/`ha_token`/`spoolman_addon` de `GET /api/ha/access` (solo con la casilla; al
   quitarla los borra) y en `sinpc.html` da de alta bobinas NFC y lee el stock por la misma ingress que
   `homeassist.py`. Puerto de `homeassist.py` (WebSocket, sesión) y `nfc_spools.add`: si cambias uno, mira el otro.
+- `ace_watch.py` — `DRY` (humedad máxima, °C y minutos de secado por material; las temperaturas son las de la
+  página) y `humidity_warnings` (en `printer_status["humid"]`, `orca_check` y la pregunta de imprimir); `sinpc.html`
+  lleva la misma tabla en JS. `auto_links` (desde `Jobs.ace_autolink` en `spoolman_tick`): ranura cargada → la única
+  bobina de Spoolman de ese material+color libre; lo visto queda en `bobinas.json` (`ace`). La nube no da el UID de la
+  etiqueta. Enlaces hechos en la app sin PC: `Spoolman.queueLink` → `POST /api/spoolman/link` al encontrar el PC.
 - `orca_bridge.py` — puente con el fork del PC: al arrancar se escribe `orca_bridge.json` junto a `trabajo`
   (`%LOCALAPPDATA%\Kobra4Server`) con puerto y clave nueva (`Jobs.orca_token`); se borra al cerrar. Solo desde
-  127.0.0.1 con `X-Kobra4-Token`, y solo `/api/orca/*` (`check`: ranuras, faltas, repuestos, compra y gasto del mes;
+  127.0.0.1 con `X-Kobra4-Token`, y solo `/api/orca/*` (`check`: ranuras, faltas, repuestos, humedad, coste (`print_cost`), compra y gasto del mes;
   `sent`: `spools.remember` del reparto) y `/orca?t=` (cookie y `/#bobinas`). En C++: `src/slic3r/Utils/Kobra4Bridge.cpp`
   (lo llama `AnycubicPrinterAgent::print_uploaded_file`) y `SelectMachineDialog::update_kobra4_spools`.
 - `model_links.py` — páginas de Printables (GraphQL público + `getDownloadLink`) y Thingiverse (API con

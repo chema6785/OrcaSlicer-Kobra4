@@ -136,6 +136,16 @@ class Spools:
     def pending(self) -> list:
         return list(self._load()["pending"])
 
+    def ace_seen(self) -> dict:
+        """What each ACE slot held at the last look (ace_watch.slot_states), {} before the first."""
+        return dict(self._load().get("ace", {}))
+
+    def set_ace_seen(self, states: dict):
+        with self.lock:
+            data = self._load()
+            data["ace"] = states
+            self._save(data)
+
     def flush(self, use) -> int:
         """Sends the queued grams: use(spool id, grams) for each (raising when Spoolman is unreachable). How many
         were sent; the others stay queued."""

@@ -251,8 +251,8 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
 
   **Sin el PC:** en ⚙️ Ajustes de la app, marca *Spoolman sin el PC* (viene apagado). La próxima vez que la app
   encuentre el PC copia la dirección y el token de Home Assistant, y desde entonces la pantalla "sin PC" da de alta
-  las bobinas leídas directamente en Spoolman (sin enlazarlas a una ranura: eso, luego desde la página del PC) y
-  muestra el stock al momento en vez de la última copia. Con el PC encendido todo sigue pasando por el PC. El token
+  las bobinas leídas directamente en Spoolman y muestra el stock al momento en vez de la última copia. Si eliges una
+  ranura, el enlace se le pasa al PC la próxima vez que la app lo encuentre (si en 3 días no lo encuentra, se olvida). Con el PC encendido todo sigue pasando por el PC. El token
   queda guardado en el móvil: si lo pierdes, bórralo en tu perfil de Home Assistant → Seguridad; al desmarcar la
   opción la app lo olvida.
 
@@ -427,6 +427,17 @@ Ejemplos de automatizaciones (en *Ajustes → Automatizaciones → YAML*):
         message: "A la Kobra 4 le quedan menos de 10 minutos"
 ```
 
+### Humedad del ACE y bobinas que se enlazan solas (desde la v29)
+
+- **💧 Humedad:** cada material tiene un límite (PLA 45 %, PETG 35 %, ABS/ASA 40 %, TPU 30 %, PA 25 %, PC 30 %,
+  PVA 25 %). Si un ACE lo pasa para algo que tiene cargado, la tarjeta del ACE lo dice en rojo con la temperatura y
+  las horas ya puestas en ♨️ Secar, y al pulsar Imprimir la pregunta de la cama lo recuerda. Igual en la pantalla
+  "sin PC" de la app y en el Orca del PC.
+- **🔗 Enlace solo:** con Spoolman conectado, cada minuto el servidor mira las ranuras. Cuando cargas una bobina, si
+  en Spoolman hay **una sola** de ese material y color que no está en otra ranura, la enlaza a la ranura y te avisa;
+  si hay varias, te avisa para que elijas tú. Al sacar una bobina, la ranura se desenlaza. (La nube solo dice material
+  y color, no el número de la etiqueta.) Para apagarlo: `"spoolman_autolink": false` en `config.json`.
+
 ## OrcaSlicer del PC: bobinas y gasto (desde la v29)
 
 Con Kobra 4 Server abierto en el mismo PC, el fork lo usa de puente al mandar una impresión a la Kobra 4 desde su
@@ -435,6 +446,9 @@ propia ventana (*Imprimir placa*):
 - Debajo de las opciones (nivelación, compensación de resonancia, time-lapse y calibración de flujo) sale qué gasta la
   impresión de cada ranura del ACE y cuánto le queda (los gramos escritos a mano o los de Spoolman). Si no llega, la
   línea sale en naranja; si tienes otra bobina del mismo color (en otra ranura o en la estantería), te lo dice.
+- Lo que cuesta el filamento de esa impresión (con tus precios por material de *💶 Filamento y gasto*).
+- Si un ACE que usa la impresión tiene más humedad de la que aguanta el material cargado, sale en naranja con la
+  temperatura y las horas para secarlo.
 - También la lista de la compra de Spoolman y lo gastado este mes (el mismo cálculo que *💶 Filamento y gasto*).
 - El enlace **Bobinas y gasto** abre esta página en el navegador del PC, ya dentro (sin escribir la contraseña), en
   las ranuras y el gasto.
@@ -534,6 +548,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `failwatch.py`: la vigilancia de fallos con las fotos de la cámara (sin librerías: la página de la cámara manda una
   copia pequeña en gris).
 - `nfc_spools.py`: alta en Spoolman de una bobina leída por NFC en la app (`AceTag.java` lee la etiqueta).
+- `ace_watch.py`: humedad del ACE frente al material cargado y enlace solo de las bobinas de Spoolman al cargarlas.
 - `orca_bridge.py`: el puente con el fork del PC (archivo `orca_bridge.json`, rutas `/api/orca/check` y
   `/api/orca/sent`, enlace `/orca`). En el fork, `src/slic3r/Utils/Kobra4Bridge.cpp` y el diálogo de imprimir.
 - `model_links.py`: enlaces de Printables (su API pública) y Thingiverse (su API, con tu clave) a los archivos.

@@ -459,8 +459,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String spoolmanAdd(String tag, String left) {
-            return answer(() -> Spoolman.addTag(MainActivity.this, new org.json.JSONObject(tag), left));
+        public String spoolmanAdd(String tag, String left, int slot) {
+            return answer(() -> {
+                org.json.JSONObject r = Spoolman.addTag(MainActivity.this, new org.json.JSONObject(tag), left);
+                if (slot > 0) Spoolman.queueLink(MainActivity.this, slot, r.getJSONObject("spool").getInt("id"));
+                return r.put("slot", slot);
+            });
         }
 
         @JavascriptInterface
