@@ -1,4 +1,5 @@
 #include "AnycubicPrinterAgent.hpp"
+#include "Kobra4Bridge.hpp"
 
 #include "AnycubicCloud.hpp"
 #include "IPrinterAgent.hpp"
@@ -727,7 +728,7 @@ bool AnycubicPrinterAgent::upload_gcode(const std::string& local_path,
     return true;
 }
 
-bool AnycubicPrinterAgent::print_uploaded_file(const PrintParams& params, const std::string& /*filename*/)
+bool AnycubicPrinterAgent::print_uploaded_file(const PrintParams& params, const std::string& filename)
 {
     std::shared_ptr<AnycubicCloud::Client> client;
     std::string                            printer_id;
@@ -746,9 +747,8 @@ bool AnycubicPrinterAgent::print_uploaded_file(const PrintParams& params, const 
     settings.auto_leveling          = params.task_bed_leveling;
     settings.vibration_compensation = params.task_vibration_cali;
     settings.flow_calibration       = params.task_flow_cali;
-    const auto order = AnycubicCloud::start_print_order(printer_id, file_id,
-                                                        AnycubicCloud::slot_mapping_from_ams_mapping_info(params.ams_mapping_info),
-                                                        settings);
+    const auto mapping = AnycubicCloud::slot_mapping_from_ams_mapping_info(params.ams_mapping_info);
+    const auto order   = AnycubicCloud::start_print_order(printer_id, file_id, mapping, settings);
     WasCancelledFn cancelled;
     {
         std::lock_guard<std::mutex> lock(m_cloud_mutex);
@@ -764,6 +764,11 @@ bool AnycubicPrinterAgent::print_uploaded_file(const PrintParams& params, const 
         if (!wait_unless(file_read_poll, [&cancelled]() { return cancelled && cancelled(); }))
             return false;
     }
+    // Kobra 4 Server, when it runs on this PC, then takes the print's grams off the spools of these slots
+    std::vector<std::pair<int, int>> slots;
+    for (const AnycubicCloud::SlotMapping& m : mapping)
+        slots.emplace_back(m.paint_index, m.ams_index);
+    Kobra4Bridge::notify_sent(filename, slots);
     return true;
 }
 

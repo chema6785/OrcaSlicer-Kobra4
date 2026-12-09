@@ -44,11 +44,12 @@ import model_links  # noqa: E402
 import overhangs  # noqa: E402
 import spools  # noqa: E402
 import library  # noqa: E402
+import orca_bridge  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "28"
+VERSION = "29"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -250,6 +251,7 @@ class Jobs:
         self.library = library.Library(cfg["saved_dir"], cfg.get("saved_keep", 30))
         self.library.on_remove = self._forget_cloud_copy
         self.spools = spools.Spools(os.path.join(cfg["saved_dir"], "bobinas.json"))
+        self.orca_token = orca_bridge.new_token()  # OrcaSlicer on this PC asks with it (orca_bridge)
         self.ha = homeassist.HomeAssistant(cfg.get("ha_url", ""), cfg.get("ha_token", ""),
                                            cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON)
         self.ha_sensors = homeassist.Publisher(self.ha)
@@ -712,6 +714,50 @@ class Jobs:
             return problems
         except Exception:
             return []
+
+    def orca_check(self, body: dict) -> dict:
+        """For Orca's print dialog (orca_bridge): the slots a print uses with the grams it takes and what they hold,
+        the problems (a slot runs out) and notes (a spare of the same colour to swap in), Spoolman's shopping list
+        and what this month cost so far."""
+        grams, mapping = orca_bridge.grams_of(body), orca_bridge.mapping_of(body)
+        status = self.printer_status(max_age=30)
+        left = self._slot_left()
+        for s in status["slots"]:
+            s["left"] = left.get(str(s["slot"]))
+        problems, notes = self.spools.shortage(grams, mapping, left, lambda s: self._spares(s, status["slots"]))
+        stock = self.stock(max_age=300) or {}
+        return {"slots": orca_bridge.slot_lines(status["slots"], self.spools.need(grams, mapping)),
+                "problems": problems, "notes": notes,
+                "shopping": [f"{g['material']} {g['name']} (~{g['grams']:.0f} g)" for g in stock.get("shopping") or []],
+                "spoolman": bool(stock) and not stock.get("offline"), "month": self.month_spending()}
+
+    def month_spending(self):
+        """This month's line of printer_spending once it was worked out (it reads many pages of the history), or None
+        while a thread works it out for the next time."""
+        stamp, cached = getattr(self, "_spending_cache", (0.0, None))
+        if cached is None or time.time() - stamp >= 300:
+            if not getattr(self, "_spending_busy", False):
+                self._spending_busy = True
+
+                def work():
+                    try:
+                        self.printer_spending()
+                    except Exception as e:
+                        log(f"  (gasto del mes para Orca: {e})")
+                    finally:
+                        self._spending_busy = False
+                threading.Thread(target=work, daemon=True).start()
+            if cached is None:
+                return None
+        month = datetime.now().strftime("%Y-%m")
+        return next((m for m in self.library.spending(cached, 1) if m["month"] == month),
+                    {"month": month, "prints": 0, "grams": 0.0, "cost": library.money(0.0), "unpriced": 0})
+
+    def orca_sent(self, body: dict) -> dict:
+        """Orca sent a print to the Kobra 4: remember its slots, so its grams come off the right spools."""
+        self.spools.remember(str(body.get("name") or ""), orca_bridge.mapping_of(body))
+        self._printer_cache = (0.0, None)
+        return {"ok": True}
 
     def _monitor(self):
         """Watches the printer once a minute: the "finished" notification (with a camera photo and what is next in
@@ -1910,6 +1956,7 @@ async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se pue
 const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
 if(pending){$('shared').style.display='';$('shared').innerHTML='📎 Archivo compartido: <b>'+esc(qs.get('name')||'')+'</b><br><span class=st>Elige las opciones y pulsa un botón.</span>'}
 if(qs.get('url'))$('url').value=qs.get('url');
+if(location.hash=='#bobinas'){stockOpen=true;$('spendd').open=true;setTimeout(()=>$('slots').scrollIntoView(),800)}
 function slotColour(){const s=slotsData.find(x=>x.slot==slot);return s&&s.loaded?s.color:'#f2754e'}
 function show3d(){const f=$('file').files[0];if(f)K4View.showFile(f,$('scale').value,slotColour());
  else if(pending)K4View.showUrl('/api/pending/'+encodeURIComponent(pending),qs.get('name')||'',$('scale').value,slotColour());else K4View.hide()}
@@ -2245,6 +2292,10 @@ def make_handler(cfg: dict, jobs: Jobs):
             if token and parts.path == "/api/failwatch" and jobs.fail_token_ok(token):  # the ntfy buttons
                 self.path = parts.path + "?" + parts.query
                 return True
+            given = self.headers.get(orca_bridge.HEADER, "")
+            if given and parts.path.startswith("/api/orca/") and orca_bridge.is_local(self.client_address[0]) and \
+                    hmac.compare_digest(given.encode(), jobs.orca_token.encode()):  # OrcaSlicer on this PC
+                return True
             if not password:
                 return True
             for item in self.headers.get("Cookie", "").split(";"):
@@ -2311,6 +2362,13 @@ def make_handler(cfg: dict, jobs: Jobs):
                 return self._send(200, SERVICE_WORKER, "text/javascript")
             if self.path == "/viewer.js":
                 return self._send(200, VIEWER_JS, "text/javascript; charset=utf-8")
+            if self.path.startswith("/orca?"):  # Orca's "Spools and spending" link: in without the password
+                token = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("t") or [""])[0]
+                if token and orca_bridge.is_local(self.client_address[0]) and \
+                        hmac.compare_digest(token.encode(), jobs.orca_token.encode()):
+                    return self._redirect("/#bobinas", f"{COOKIE}={auth_cookie_value(password)}; Path=/; "
+                                                       "Max-Age=31536000; HttpOnly; SameSite=Lax")
+                return self._login_page("/#bobinas")
             if not self._authorized():
                 return
             try:
@@ -2484,6 +2542,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     body = json.loads(self._read_body(2000) or b"{}")
                     return self._json(200, jobs.fail_answer(body.get("op") or (query.get("op") or [""])[0]))
+                if self.path in ("/api/orca/check", "/api/orca/sent"):
+                    body = json.loads(self._read_body(100000) or b"{}")
+                    return self._json(200, jobs.orca_check(body) if self.path.endswith("check") else jobs.orca_sent(body))
                 if self.path == "/api/spoolman/link":
                     body = json.loads(self._read_body(2000) or b"{}")
                     return self._json(200, jobs.link_spool(int(body["slot"]), body.get("spool")))
@@ -2779,11 +2840,14 @@ class _Server(ThreadingHTTPServer):
     # talking to an older copy of this server. Without it, starting fails clearly instead.
     allow_reuse_address = sys.platform != "win32"
     discovery = None
+    orca_link = None  # (cfg, token) of the bridge file for Orca
 
     def server_close(self):
         super().server_close()
         if self.discovery:
             self.discovery.close()
+        if self.orca_link:
+            orca_bridge.remove(*self.orca_link)
 
 
 def make_server(cfg: dict, jobs: Jobs) -> ThreadingHTTPServer:
@@ -2794,6 +2858,11 @@ def make_server(cfg: dict, jobs: Jobs) -> ThreadingHTTPServer:
         if getattr(e, "winerror", None) == 10048 or e.errno in (98, 48, 10048):
             raise OSError(f"El puerto {cfg['web']['port']} ya lo usa otro programa (¿otro Kobra 4 Server abierto?)")
         raise
+    try:
+        server.orca_link = (cfg, jobs.orca_token)
+        orca_bridge.write_token(cfg, jobs.orca_token)
+    except OSError as e:  # Orca then just does not show the spools
+        log(f"Orca no podrá preguntar por las bobinas ({e})")
     if cfg["web"].get("host", "0.0.0.0") in ("", "0.0.0.0"):
         try:
             server.discovery = Discovery(cfg)

@@ -754,6 +754,8 @@ set(SLIC3R_GUI_SOURCES
     Utils/AnycubicCloud.hpp
     Utils/AnycubicPrinterAgent.cpp
     Utils/AnycubicPrinterAgent.hpp
+    Utils/Kobra4Bridge.cpp
+    Utils/Kobra4Bridge.hpp
     Utils/Bonjour.cpp
     Utils/Bonjour.hpp
     Utils/MeshInspect.cpp

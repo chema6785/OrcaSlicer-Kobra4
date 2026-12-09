@@ -48,6 +48,11 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   más textura; avisa con 2 fotos seguidas en el mismo sitio. Opciones `fail_watch` (foto cada `FAIL_EVERY`) y
   `fail_autopause` (solo pausa, nunca detiene). Botones de ntfy con clave de un uso (`/api/failwatch?t=`). Cada foto
   deja sus medidas en `trabajo/fotos/<job>/vigilancia.jsonl`: úsalas para reajustar con fallos reales.
+- `orca_bridge.py` — puente con el fork del PC: al arrancar se escribe `orca_bridge.json` junto a `trabajo`
+  (`%LOCALAPPDATA%\Kobra4Server`) con puerto y clave nueva (`Jobs.orca_token`); se borra al cerrar. Solo desde
+  127.0.0.1 con `X-Kobra4-Token`, y solo `/api/orca/*` (`check`: ranuras, faltas, repuestos, compra y gasto del mes;
+  `sent`: `spools.remember` del reparto) y `/orca?t=` (cookie y `/#bobinas`). En C++: `src/slic3r/Utils/Kobra4Bridge.cpp`
+  (lo llama `AnycubicPrinterAgent::print_uploaded_file`) y `SelectMachineDialog::update_kobra4_spools`.
 - `model_links.py` — páginas de Printables (GraphQL público + `getDownloadLink`) y Thingiverse (API con
   `thingiverse_token` del usuario) → archivos; varios → ZIP (selector de modelos). MakerWorld: error claro (Compartir).
   Las dos webs están tras Cloudflare y desde este PC devuelven 403 a programas: **no intentes saltarlo** (ni

@@ -12,6 +12,7 @@
 #include "slic3r/GUI/Widgets/StateColor.hpp"
 #include <list>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "slic3r/GUI/DeviceCore/DevDefs.h"
 #include "slic3r/GUI/Widgets/TextInput.hpp"
@@ -346,6 +347,12 @@ private:
     std::vector<MachineObject*>         m_list;
     std::vector<FilamentInfo>           m_filaments;
     std::vector<FilamentInfo>           m_ams_mapping_result;
+    // Orca: what Kobra 4 Server says about the ACE spools this print uses (Kobra4Bridge)
+    wxPanel*                            m_kobra4_panel{nullptr};
+    Label*                              m_kobra4_text{nullptr};
+    std::string                         m_kobra4_key;    // filaments, slots and grams last asked about
+    long long                           m_kobra4_asked{0};
+    int                                 m_kobra4_generation{0};
     std::unordered_map<int, int>        m_nozzle_mapping_result; // cached rack print-dispatch mapping: filament/group id -> physical nozzle pos
     std::vector<int>                    m_filaments_map;
     std::shared_ptr<BBLStatusBarPrint>  m_status_bar;
@@ -627,6 +634,9 @@ private:
 
     /* update option area*/
     void update_option_opts(MachineObject *obj);
+    // Orca: asks Kobra 4 Server about the spools when the mapping changes (and once a minute), and shows its answer
+    void update_kobra4_spools(MachineObject *obj);
+    void show_kobra4_spools(const nlohmann::json &answer);
     void update_options_layout();
 
     /* timelapse storage-location selector */

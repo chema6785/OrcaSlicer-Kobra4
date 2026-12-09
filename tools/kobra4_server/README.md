@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 28 · creado por **chema6785**.*
+*Versión 29 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -413,6 +413,24 @@ Ejemplos de automatizaciones (en *Ajustes → Automatizaciones → YAML*):
         message: "A la Kobra 4 le quedan menos de 10 minutos"
 ```
 
+## OrcaSlicer del PC: bobinas y gasto (desde la v29)
+
+Con Kobra 4 Server abierto en el mismo PC, el fork lo usa de puente al mandar una impresión a la Kobra 4 desde su
+propia ventana (*Imprimir placa*):
+
+- Debajo de las opciones (nivelación, compensación de resonancia, time-lapse y calibración de flujo) sale qué gasta la
+  impresión de cada ranura del ACE y cuánto le queda (los gramos escritos a mano o los de Spoolman). Si no llega, la
+  línea sale en naranja; si tienes otra bobina del mismo color (en otra ranura o en la estantería), te lo dice.
+- También la lista de la compra de Spoolman y lo gastado este mes (el mismo cálculo que *💶 Filamento y gasto*).
+- El enlace **Bobinas y gasto** abre esta página en el navegador del PC, ya dentro (sin escribir la contraseña), en
+  las ranuras y el gasto.
+- Al imprimir, el fork le dice al servidor qué ranuras usa: cuando termina, los gramos se restan de las bobinas
+  correctas (y se mandan a Spoolman) aunque haya dos ranuras del mismo material y color.
+
+Sin Kobra 4 Server abierto, el fork imprime igual y simplemente no muestra nada de esto. Se encuentran por el archivo
+`%LOCALAPPDATA%\Kobra4Server\orca_bridge.json`, que el servidor escribe al arrancar (con una clave nueva cada vez) y
+borra al cerrarse.
+
 ## Recetas (atajos)
 
 Vienen cuatro: "PLA 0.4 estándar", "PLA 0.4 rápido", "PLA 0.4 con soportes" y "PETG 0.4 resistente". Se pueden
@@ -467,6 +485,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `config.json` guarda tu token de Anycubic (y, si los pones, el de Home Assistant y la clave de Thingiverse): no lo
   compartas ni lo subas a GitHub (ya está en `.gitignore`). El token de Home Assistant da acceso a toda tu casa:
   si dejas de usarlo, bórralo en tu perfil de HA.
+- El fork del PC entra con la clave de `orca_bridge.json`, que cambia cada vez que se abre el servidor y solo vale
+  desde el mismo PC (y solo para las bobinas, no para el resto de la página).
 - Los botones *Pausar* / *Ignorar* del aviso de fallo llevan una clave de un solo aviso, que solo sirve para eso.
 - Antes de imprimir, el servidor comprueba que la impresora está conectada y libre, pero no puede saber si la cama
   está vacía.
@@ -499,6 +519,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   por la API REST) y Spoolman (stock, lista de la compra, gasto por bobina).
 - `failwatch.py`: la vigilancia de fallos con las fotos de la cámara (sin librerías: la página de la cámara manda una
   copia pequeña en gris).
+- `orca_bridge.py`: el puente con el fork del PC (archivo `orca_bridge.json`, rutas `/api/orca/check` y
+  `/api/orca/sent`, enlace `/orca`). En el fork, `src/slic3r/Utils/Kobra4Bridge.cpp` y el diálogo de imprimir.
 - `model_links.py`: enlaces de Printables (su API pública) y Thingiverse (su API, con tu clave) a los archivos.
 - `upstream_watch.py` + `.github/workflows/kobra4_upstream_watch.yml`: cada lunes mira OrcaSlicer, el fork de
   JeyciHouses1986 y la PR 17532, y apunta las novedades en el issue "Vigilancia del fork".

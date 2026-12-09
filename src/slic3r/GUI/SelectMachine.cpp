@@ -56,6 +56,12 @@
 #include <memory>
 #include "slic3r/GUI/BBLStatusBarPrint.hpp"
 #include "slic3r/GUI/Widgets/HyperLink.hpp"
+#include "slic3r/GUI/format.hpp"
+#include <wx/time.h>
+#include "slic3r/Utils/IPrinterAgent.hpp"
+#include "slic3r/Utils/Kobra4Bridge.hpp"
+#include "slic3r/Utils/NetworkAgent.hpp"
+#include "slic3r/Utils/NetworkAgentFactory.hpp"
 #include "slic3r/GUI/DeviceCore/DevDefs.h"
 #include <wx/busycursor.h>
 #include <boost/lexical_cast.hpp>
@@ -763,6 +769,26 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
     option_nozzle_offset_cali_cali->Hide();
     option_pa_value->Hide();
 
+    // Orca: the spools this print uses, from Kobra 4 Server (shown only when it answers)
+    m_kobra4_panel = new wxPanel(m_scroll_area);
+    m_kobra4_panel->SetBackgroundColour(*wxWHITE);
+    auto kobra4_sizer = new wxBoxSizer(wxVERTICAL);
+    m_kobra4_text     = new Label(m_kobra4_panel, wxEmptyString);
+    m_kobra4_text->SetFont(::Label::Body_13);
+    m_kobra4_text->SetMaxSize(wxSize(FromDIP(580), -1));
+    auto kobra4_link = new HyperLink(m_kobra4_panel, _L("Spools and spending"));
+    kobra4_link->SetFont(::Label::Body_13);
+    // The link is signed in with the server's token, so it is made when clicked and never shown as a tooltip
+    kobra4_link->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent &) {
+        const std::string url = Kobra4Bridge::spools_page_url();
+        if (!url.empty())
+            wxLaunchDefaultBrowser(wxString::FromUTF8(url));
+    });
+    kobra4_sizer->Add(m_kobra4_text, 0, wxBOTTOM, FromDIP(4));
+    kobra4_sizer->Add(kobra4_link, 0, 0, 0);
+    m_kobra4_panel->SetSizer(kobra4_sizer);
+    m_kobra4_panel->Hide();
+
     m_simplebook   = new wxSimplebook(this, wxID_ANY, wxDefaultPosition, SELECT_MACHINE_DIALOG_SIMBOOK_SIZE2, 0);
     m_simplebook->SetMinSize(SELECT_MACHINE_DIALOG_SIMBOOK_SIZE2);
     m_simplebook->SetMaxSize(SELECT_MACHINE_DIALOG_SIMBOOK_SIZE2);
@@ -919,6 +945,7 @@ SelectMachineDialog::SelectMachineDialog(Plater *plater)
     m_scroll_sizer->Add(sizer_split_options, 1, wxEXPAND|wxLEFT|wxRIGHT, FromDIP(15));
     m_scroll_sizer->Add(0, 0, 0, wxTOP, FromDIP(10));
     m_scroll_sizer->Add(m_options_other, 0, wxEXPAND|wxLEFT|wxRIGHT, FromDIP(15));
+    m_scroll_sizer->Add(m_kobra4_panel, 0, wxEXPAND|wxLEFT|wxRIGHT|wxTOP, FromDIP(10));
     m_scroll_sizer->Add(0, 0, 0, wxTOP, FromDIP(30));
 
     show_print_failed_info(false);
@@ -3123,6 +3150,112 @@ void SelectMachineDialog::update_options_layout()
     }
 }
 
+void SelectMachineDialog::update_kobra4_spools(MachineObject *obj)
+{
+    NetworkAgent *agent         = wxGetApp().getAgent();
+    const auto    printer_agent = agent ? agent->get_printer_agent() : nullptr;
+    const bool    kobra4        = obj && printer_agent && printer_agent->get_agent_info().id == ANYCUBIC_PRINTER_AGENT_ID;
+
+    std::vector<Kobra4Bridge::FilamentUse> uses;
+    std::string                            key;
+    if (kobra4 && m_print_type == PrintFromType::FROM_NORMAL) {
+        for (const FilamentInfo &filament : m_filaments) {
+            Kobra4Bridge::FilamentUse use;
+            use.paint_index = filament.id;
+            use.grams       = filament.used_g;
+            for (const FilamentInfo &mapped : m_ams_mapping_result) {
+                // Only the ACE slots, as the print order gets them: no slot is -1, the external spool a high number
+                if (mapped.id == filament.id && mapped.tray_id >= 0 && mapped.tray_id < 64)
+                    use.ams_index = mapped.tray_id;
+            }
+            uses.push_back(use);
+            key += std::to_string(use.paint_index) + ":" + std::to_string(use.ams_index) + ":" +
+                   std::to_string(int(use.grams * 10)) + ";";
+        }
+    }
+
+    const long long now = wxGetUTCTimeMillis().GetValue();
+    if (key == m_kobra4_key && now - m_kobra4_asked < 60 * 1000)
+        return;
+    m_kobra4_key   = key;
+    m_kobra4_asked = now;
+    const int generation = ++m_kobra4_generation;
+    const bool asked     = !uses.empty() &&
+                       Kobra4Bridge::check(uses, [this, generation, token = std::weak_ptr<int>(m_token)](nlohmann::json answer) {
+                           wxGetApp().CallAfter([this, generation, token, answer = std::move(answer)]() {
+                               if (!token.expired() && generation == m_kobra4_generation)
+                                   show_kobra4_spools(answer);
+                           });
+                       });
+    if (!asked)
+        show_kobra4_spools(nlohmann::json());
+}
+
+void SelectMachineDialog::show_kobra4_spools(const nlohmann::json &answer)
+{
+    const bool show = answer.is_object() && answer.contains("slots") && answer["slots"].is_array() &&
+                      !answer["slots"].empty();
+    if (!show) {
+        if (m_kobra4_panel->IsShown()) {
+            m_kobra4_panel->Hide();
+            m_scroll_area->Layout();
+        }
+        return;
+    }
+
+    wxString text;
+    bool     lacking = false;
+    for (const auto &slot : answer["slots"]) {
+        const int      number = slot.contains("slot") && slot["slot"].is_number_integer() ? slot["slot"].get<int>() : 0;
+        const wxString kind   = wxString::FromUTF8(slot.contains("type") && slot["type"].is_string() ? slot["type"].get<std::string>() : "");
+        const int      need   = slot.contains("need") && slot["need"].is_number() ? int(slot["need"].get<double>() + 0.5) : 0;
+        if (slot.contains("left") && slot["left"].is_number()) {
+            const int left = int(slot["left"].get<double>() + 0.5);
+            if (slot.contains("short") && slot["short"].is_boolean() && slot["short"].get<bool>()) {
+                lacking = true;
+                // TRN: %1% is the ACE slot number, %2% the material in it (PLA, PETG...), %3% and %4% grams
+                text += format_wxstr(_L("Slot %1% (%2%): the print takes %3% g, but only about %4% g are left"), number, kind, need, left);
+            } else {
+                // TRN: %1% is the ACE slot number, %2% the material in it (PLA, PETG...), %3% and %4% grams
+                text += format_wxstr(_L("Slot %1% (%2%): the print takes %3% g, about %4% g are left"), number, kind, need, left);
+            }
+        } else {
+            // TRN: %1% is the ACE slot number, %2% the material in it (PLA, PETG...), %3% grams. Kobra 4 Server does not
+            // know how much that spool holds.
+            text += format_wxstr(_L("Slot %1% (%2%): the print takes %3% g"), number, kind, need);
+        }
+        text += "\n";
+    }
+    // Spare spools of the same colour to swap in, as Kobra 4 Server words them
+    if (answer.contains("notes") && answer["notes"].is_array())
+        for (const auto &note : answer["notes"])
+            if (note.is_string())
+                text += wxString::FromUTF8(note.get<std::string>()) + "\n";
+    if (answer.contains("shopping") && answer["shopping"].is_array() && !answer["shopping"].empty()) {
+        wxString list;
+        for (const auto &item : answer["shopping"])
+            if (item.is_string())
+                list += (list.empty() ? "" : ", ") + wxString::FromUTF8(item.get<std::string>());
+        // TRN: %1% is a list of spools, such as "PLA Black (~120 g), PETG White (~80 g)"
+        text += format_wxstr(_L("Running low in Spoolman: %1%"), list) + "\n";
+    }
+    if (answer.contains("month") && answer["month"].is_object()) {
+        const auto &month = answer["month"];
+        // TRN: %1% is a number of grams and %2% an amount of money with its currency, such as "12,40 €"
+        const std::string cost = month.contains("cost") && month["cost"].is_string() ? month["cost"].get<std::string>() : "";
+        const double      grams = month.contains("grams") && month["grams"].is_number() ? month["grams"].get<double>() : 0.0;
+        text += format_wxstr(_L("Spent this month: %1% g of filament, %2%"), int(grams + 0.5), cost);
+    }
+    text.Trim();
+
+    m_kobra4_text->SetLabel(text);
+    m_kobra4_text->SetForegroundColour(lacking ? wxColour(0xFF, 0x6F, 0x00) : StateColor::darkModeColorFor(wxColour(0x6B, 0x6B, 0x6B)));
+    m_kobra4_text->Wrap(FromDIP(580));
+    m_kobra4_panel->Show();
+    m_kobra4_panel->Layout();
+    m_scroll_area->Layout();
+}
+
 void SelectMachineDialog::update_option_opts(MachineObject *obj)
 {
     if (!obj)
@@ -4219,6 +4352,7 @@ void SelectMachineDialog::on_timer(wxTimerEvent &event)
     DeviceManager* dev_ = Slic3r::GUI::wxGetApp().getDeviceManager();
     if(!dev_) return;
     MachineObject* obj_ = dev_->get_my_machine(m_printer_last_select);
+    update_kobra4_spools(obj_);
     if(!obj_) return;
 
     if (obj_->GetExtderSystem()->GetTotalExtderCount() > 1)

@@ -38284,6 +38284,30 @@ msgstr ""
 "¿Cuándo es necesario imprimir con la puerta de la impresora abierta?\n"
 "¿Sabías que la apertura de la puerta de la impresora puede reducir la probabilidad de obstrucción del extrusor/cabezal al imprimir filamento de baja temperatura con una temperatura más alta de la cubierta? Más información sobre esto en la Wiki."
 
+# AI Translated
+msgid "Spools and spending"
+msgstr "Bobinas y gasto"
+
+# AI Translated
+msgid "Slot %1% (%2%): the print takes %3% g, but only about %4% g are left"
+msgstr "Ranura %1% (%2%): la impresión gasta %3% g, pero solo quedan unos %4% g"
+
+# AI Translated
+msgid "Slot %1% (%2%): the print takes %3% g, about %4% g are left"
+msgstr "Ranura %1% (%2%): la impresión gasta %3% g; quedan unos %4% g"
+
+# AI Translated
+msgid "Slot %1% (%2%): the print takes %3% g"
+msgstr "Ranura %1% (%2%): la impresión gasta %3% g"
+
+# AI Translated
+msgid "Running low in Spoolman: %1%"
+msgstr "Queda poco en Spoolman: %1%"
+
+# AI Translated
+msgid "Spent this month: %1% g of filament, %2%"
+msgstr "Gastado este mes: %1% g de filamento, %2%"
+
 #: resources/data/hints.ini: [hint:Avoid warping]
 msgid ""
 "Avoid warping\n"

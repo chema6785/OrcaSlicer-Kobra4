@@ -1323,6 +1323,74 @@ class SpoolmanServer(V27Server):
                 fake.close()
 
 
+class OrcaBridgeTest(V27Server):
+    def test_check_tells_what_each_slot_lacks_and_sent_remembers_the_slots(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, jobs = self.make(d)
+            try:
+                jobs.printer_status = lambda max_age=8.0: {"slots": [
+                    {"slot": 1, "loaded": True, "type": "PLA", "color": "#FF0000"},
+                    {"slot": 2, "loaded": True, "type": "PETG", "color": "#000000"},
+                    {"slot": 3, "loaded": True, "type": "PLA", "color": "#FFFFFF"}]}
+                jobs._spending_cache = (time.time(), [])  # no history pages read in a test
+                jobs.spools.set(1, 100)  # 100 g typed for slot 1; slot 2 unknown
+                body = {"grams": [150, 20, 0], "map": [{"paint_index": 0, "ams_index": 0},
+                                                       {"paint_index": 1, "ams_index": 1},
+                                                       {"paint_index": 2, "ams_index": 2}, {"bad": 1}]}
+                answer = jobs.orca_check(body)
+                self.assertEqual([(s["slot"], s["need"], s["left"], s["short"]) for s in answer["slots"]],
+                                 [(1, 150, 100, True), (2, 20, None, False)])  # slot 3 takes nothing
+                self.assertEqual(len(answer["problems"]), 1)
+                self.assertIn("ranura 1", answer["problems"][0])
+                self.assertFalse(answer["spoolman"])
+                self.assertEqual(answer["month"]["prints"], 0)
+
+                jobs.orca_sent({"name": "pieza.gcode", "map": body["map"]})
+                self.assertEqual(jobs.spools._load()["maps"]["pieza"]["map"], {"0": 1, "1": 2, "2": 3})
+            finally:
+                jobs.close()
+
+    def test_only_orca_on_this_pc_gets_in_with_the_token(self):
+        import http.client
+        import threading
+        import k4server
+        import orca_bridge
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe"),
+                                             "web": {"port": 0, "host": "127.0.0.1", "password": "1234"}},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            server = k4server.make_server(cfg, jobs)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                with open(orca_bridge.path_for(cfg), encoding="utf-8") as f:
+                    token = json.load(f)["token"]
+                port = server.server_address[1]
+
+                def call(method, path, headers=None, body=b"{}"):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c.request(method, path, body=body if method == "POST" else None, headers=headers or {})
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    return r.status, r.getheader("Set-Cookie") or ""
+
+                sent = json.dumps({"name": "a.gcode", "map": [{"paint_index": 0, "ams_index": 0}]}).encode()
+                self.assertEqual(call("POST", "/api/orca/sent", {orca_bridge.HEADER: token}, sent)[0], 200)
+                self.assertEqual(call("POST", "/api/orca/sent", {orca_bridge.HEADER: "otro"}, sent)[0], 401)
+                # the token opens only the bridge's routes, not the rest of the API
+                self.assertEqual(call("GET", "/api/spools", {orca_bridge.HEADER: token})[0], 401)
+                status, cookie = call("GET", "/orca?t=" + token)
+                self.assertEqual(status, 303)
+                self.assertIn(k4server.COOKIE, cookie)
+                self.assertEqual(call("GET", "/orca?t=otro")[1], "")
+            finally:
+                server.shutdown()
+                server.server_close()
+                jobs.close()
+            self.assertFalse(os.path.exists(orca_bridge.path_for(cfg)))  # gone when the server closes
+
+
 class FailWatchTest(unittest.TestCase):
     def scene(self, rng, dx=0, blob=0, head=None):
         """A fake camera frame like the Kobra 4's: the bed seen from the side (top left) moved dx cells left-right
