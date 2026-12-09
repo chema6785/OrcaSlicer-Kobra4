@@ -17,7 +17,7 @@ import java.util.List;
 /** Where the app finds Kobra 4 Server: found on the home network, or typed (the Tailscale address for away). */
 public class SetupActivity extends Activity {
     private EditText home, away, password;
-    private CheckBox notifications;
+    private CheckBox notifications, spoolman;
     private TextView status;
     private LinearLayout foundList;
 
@@ -56,6 +56,10 @@ public class SetupActivity extends Activity {
         notifications.setText("Avisos y progreso de la impresión en el móvil (no hace falta ntfy)");
         notifications.setChecked(Server.notificationsOn(this));
         box.addView(notifications, wide(dp(12)));
+        spoolman = new CheckBox(this);
+        spoolman.setText("Spoolman sin el PC: guardar en el móvil el acceso a Home Assistant (para dar de alta bobinas por NFC y ver el stock con el PC apagado)");
+        spoolman.setChecked(Spoolman.enabled(this));
+        box.addView(spoolman, wide(dp(8)));
 
         Button save = new Button(this);
         save.setText("Guardar y entrar");
@@ -133,7 +137,9 @@ public class SetupActivity extends Activity {
                     return;
                 }
                 Server.prefs(this).edit().putString("home", h).putString("away", a).putString("password", pw)
-                        .putBoolean("notifications", notifications.isChecked()).apply();
+                        .putBoolean("notifications", notifications.isChecked())
+                        .putBoolean("ha_on", spoolman.isChecked()).apply();
+                if (!spoolman.isChecked()) Spoolman.forget(this);
                 Server.forget();
                 if (notifications.isChecked()) KobraService.start(this);
                 else stopService(new Intent(this, KobraService.class));

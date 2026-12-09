@@ -25,6 +25,7 @@ lo que ya está laminado en tu nube de Anycubic. Para laminar algo nuevo hace fa
 <div class="card" id="printer"><span class="st">Cargando la impresora…</span></div>
 <div class="card" id="acec" style="display:none"><b>🧺 ACE</b><div id="ace"></div><div id="slotedit"></div></div>
 <div class="card" id="stockc" style="display:none"><div class="row" style="justify-content:space-between"><b>📦 Stock de filamento</b><span class="st" id="stockt"></span></div><div id="stock"></div></div>
+<div class="card" id="tagc" style="display:none"></div>
 <div class="card"><div class="row" style="justify-content:space-between"><b>⭐ Mis impresiones</b><span class="st" id="savedt"></span></div>
 <input id="ssearch" placeholder="🔎 Buscar por nombre" oninput="drawSaved()" style="margin-top:8px;width:100%;box-sizing:border-box;font-size:1em;padding:8px;border-radius:8px;border:1px solid #ccc">
 <div id="saved"></div></div>
@@ -67,11 +68,23 @@ function editSlot(n){const s=status.slots.find(x=>x.slot==n);if(!s||!(status.ace
  <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${n})">Guardar</button></div>`;$('acec').scrollIntoView({behavior:'smooth'})}
 function saveSlot(n){later(()=>{try{ask(()=>Kobra4App.cloudSlot(n,$('emat').value,$('ecol').value));$('slotedit').innerHTML='<div class=okc>Guardado ✔ (tarda unos segundos en verse)</div>'}
  catch(e){alert(e.message)}setTimeout(loadPrinter,4000)})}
-function loadStock(){try{const d=ask(()=>Kobra4App.stockList());if(!d.groups)return;$('stockc').style.display='';
- $('stockt').textContent=d.t?'copiado del PC el '+new Date(d.t*1000).toLocaleDateString('es-ES'):'';
+function loadStock(live){try{const d=ask(()=>live?Kobra4App.stockLive():Kobra4App.stockList());if(!d.groups)return;$('stockc').style.display='';
+ $('stockt').textContent=d.live?'de Spoolman ahora':d.t?'copiado del PC el '+new Date(d.t*1000).toLocaleDateString('es-ES'):'';
  const dot=c=>`<span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:1px solid #ccc;margin-right:4px;vertical-align:-2px;background:${esc(c)}"></span>`;
  $('stock').innerHTML=d.groups.map(g=>`<div class=st>${dot(g.color)}<b>${esc(g.material)}</b> ${esc(g.name)} · <span class="${g.low?'err':''}">${g.grams} g</span></div>`).join('')+
   ((d.shopping||[]).length?'<div style="margin-top:6px"><b>🛒 Lista de la compra</b>'+d.shopping.map(g=>`<div class=st>${dot(g.color)}${esc(g.material)} ${esc(g.name)} — quedan ${g.grams} g</div>`).join('')+'</div>':'')}catch(e){}}
+// A spool tag read by NFC (MainActivity.onTag): straight to Spoolman through Home Assistant, only with "Spoolman sin el PC" on
+let tag=null;
+if(Kobra4App.spoolmanReady())window.k4Tag=function(t){tag=t;const c=$('tagc');c.style.display='';
+ c.innerHTML=`<b>🏷️ Bobina leída</b><div class=st style="margin-top:6px"><span class=dot style="background:${esc(t.color)};vertical-align:-3px"></span> `+
+  `<b>${esc(t.material)}</b> ${esc(t.color)} · ${t.weight} g${t.nozzle?' · boquilla '+t.nozzle.join('–')+' °C':''}</div>`+
+  `<div class=row style="margin-top:8px"><input id=tagleft inputmode=decimal placeholder="Le quedan (g), vacío si es nueva" style="flex:1;font-size:1em;padding:8px;border-radius:8px;border:1px solid #ccc">`+
+  `<button id=tagbtn onclick="addTag()">➕ A Spoolman</button></div><div id=tagmsg class=st style="margin-top:6px">Sin el PC no se enlaza a una ranura: hazlo luego desde la página del PC.</div>`;
+ c.scrollIntoView({behavior:'smooth'});return 1};
+function addTag(){$('tagbtn').disabled=true;$('tagmsg').innerHTML='Hablando con Spoolman…';
+ later(()=>{try{const r=ask(()=>Kobra4App.spoolmanAdd(JSON.stringify(tag),$('tagleft').value));
+   $('tagmsg').innerHTML=`<span class=okc>${r.created?'Dada de alta ✔':'Ya estaba en Spoolman ✔'} #${r.spool.id} ${esc(r.spool.name)} · ${r.spool.left} g</span>`;loadStock(true)}
+  catch(e){$('tagmsg').innerHTML='<span class=err>'+esc(e.message)+'</span>'}$('tagbtn').disabled=false})}
 let saved=[];
 function loadSaved(){try{const d=ask(()=>Kobra4App.savedList());saved=d.items||[];
  $('savedt').textContent=d.t?'copiado del PC el '+new Date(d.t*1000).toLocaleDateString('es-ES'):'';drawSaved()}catch(e){$('saved').innerHTML='<span class=err>'+esc(e.message)+'</span>'}}
@@ -109,5 +122,5 @@ function printFile(id){const f=files.find(x=>x.id==id);
   document.querySelectorAll('button').forEach(b=>b.disabled=false);loadPrinter()})}
 function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
  later(()=>{try{ask(()=>Kobra4App.cloudControl(a))}catch(e){alert(e.message)}setTimeout(loadPrinter,1500)})}
-loadPrinter();loadSaved();loadStock();setTimeout(loadFiles,100);setInterval(loadPrinter,20000);
+loadPrinter();loadSaved();loadStock();if(Kobra4App.spoolmanReady())setTimeout(()=>later(()=>loadStock(true)),300);setTimeout(loadFiles,100);setInterval(loadPrinter,20000);
 </script></body></html>

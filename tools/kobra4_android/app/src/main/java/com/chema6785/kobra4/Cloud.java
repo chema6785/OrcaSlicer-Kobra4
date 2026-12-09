@@ -79,6 +79,7 @@ final class Cloud {
         } catch (Exception ignored) {
         }
         copyStock(c, base);
+        Spoolman.copyFromServer(c, base);
     }
 
     /** Spoolman's stock and shopping list as the PC saw it (GET /api/stock), to look at it with the PC off. */

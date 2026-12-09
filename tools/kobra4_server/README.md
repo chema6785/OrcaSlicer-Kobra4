@@ -249,6 +249,13 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
   ranura 3". Necesita el PC y Spoolman (ver *Home Assistant y Spoolman*) y un móvil con NFC encendido. El formato de
   la etiqueta es el que la comunidad sacó de las del ACE Pro; si una del ACE 2 Pro sale mal leída, avísame.
 
+  **Sin el PC:** en ⚙️ Ajustes de la app, marca *Spoolman sin el PC* (viene apagado). La próxima vez que la app
+  encuentre el PC copia la dirección y el token de Home Assistant, y desde entonces la pantalla "sin PC" da de alta
+  las bobinas leídas directamente en Spoolman (sin enlazarlas a una ranura: eso, luego desde la página del PC) y
+  muestra el stock al momento en vez de la última copia. Con el PC encendido todo sigue pasando por el PC. El token
+  queda guardado en el móvil: si lo pierdes, bórralo en tu perfil de Home Assistant → Seguridad; al desmarcar la
+  opción la app lo olvida.
+
 La página no se amplía con los dedos ni con la letra grande del sistema: se ve siempre ajustada al ancho del móvil,
 entre la barra de arriba y los botones de abajo de Android.
 

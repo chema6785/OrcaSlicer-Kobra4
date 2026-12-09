@@ -2471,6 +2471,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                         return self._send(200, f.read(), "image/jpeg")
                 elif self.path == "/api/cloud/token":  # the app keeps it to print from the cloud with the PC off
                     self._json(200, {"token": cfg.get("anycubic_token", ""), "printer": cfg.get("printer", "")})
+                elif self.path == "/api/ha/access":  # the app keeps it only if "Spoolman sin el PC" is on
+                    self._json(200, {"url": cfg.get("ha_url", ""), "token": cfg.get("ha_token", ""),
+                                     "addon": cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON})
                 elif self.path == "/api/schema":
                     self._json(200, slicing.settings_schema())
                 elif self.path.startswith("/api/settings?"):

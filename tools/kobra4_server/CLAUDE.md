@@ -54,6 +54,10 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   anycubic-nfc-filament no tienen licencia) y llama a `window.k4Tag` de la página; `POST /api/spoolman/nfc` crea
   fabricante, filamento y bobina (marcada con "NFC <uid>" en el comentario y el campo extra `nfc`) o la encuentra, y la
   enlaza a la ranura elegida (`Jobs.add_nfc_spool`).
+- `../kobra4_android/.../Spoolman.java` + `HaSocket.java` — "Spoolman sin el PC" (casilla de Ajustes, apagada por
+  defecto): la app copia `ha_url`/`ha_token`/`spoolman_addon` de `GET /api/ha/access` (solo con la casilla; al
+  quitarla los borra) y en `sinpc.html` da de alta bobinas NFC y lee el stock por la misma ingress que
+  `homeassist.py`. Puerto de `homeassist.py` (WebSocket, sesión) y `nfc_spools.add`: si cambias uno, mira el otro.
 - `orca_bridge.py` — puente con el fork del PC: al arrancar se escribe `orca_bridge.json` junto a `trabajo`
   (`%LOCALAPPDATA%\Kobra4Server`) con puerto y clave nueva (`Jobs.orca_token`); se borra al cerrar. Solo desde
   127.0.0.1 con `X-Kobra4-Token`, y solo `/api/orca/*` (`check`: ranuras, faltas, repuestos, compra y gasto del mes;

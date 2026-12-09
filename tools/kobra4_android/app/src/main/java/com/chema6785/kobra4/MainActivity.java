@@ -199,7 +199,8 @@ public class MainActivity extends Activity {
             }
             web.evaluateJavascript("window.k4Tag?(k4Tag(" + found.toJson() + "),1):0", handled -> {
                 if (!"1".equals(handled))
-                    toast("Bobina " + found.material + " leída. Para darla de alta en Spoolman, abre la app con el PC encendido");
+                    toast("Bobina " + found.material + " leída. Para darla de alta en Spoolman, abre la app con el PC encendido"
+                            + " o activa \"Spoolman sin el PC\" en Ajustes");
             });
         });
     }
@@ -445,6 +446,21 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String stockList() {
             return answer(() -> Cloud.stockCache(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public boolean spoolmanReady() {
+            return Spoolman.ready(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String stockLive() {
+            return answer(() -> Spoolman.stock(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public String spoolmanAdd(String tag, String left) {
+            return answer(() -> Spoolman.addTag(MainActivity.this, new org.json.JSONObject(tag), left));
         }
 
         @JavascriptInterface
