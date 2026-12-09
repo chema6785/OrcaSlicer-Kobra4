@@ -6,12 +6,13 @@ Proyecto de **chema6785**. Responde y escribe la interfaz en **español**. El c�
 
 Este CLAUDE.md vive en GitHub (`tools/kobra4_server/CLAUDE.md`). chema6785 tiene una copia suelta en
 `C:\Users\CHEMA\Documents\Kobra4-Server\CLAUDE.md`, que no es el repositorio y no se actualiza sola. Si la sesión
-se abre en esa carpeta, lo primero es traer la versión de GitHub (rama de trabajo: `ccr-cc2e6432-068w3t` mientras la
+se abre en esa carpeta, lo primero es traer la versión de GitHub de este archivo y del `README.md` (la guía de uso) (rama de trabajo: `ccr-cc2e6432-068w3t` mientras la
 v29 esté en pruebas; `main` cuando se fusione) y leerla:
 
 ```
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 gh api "repos/chema6785/OrcaSlicer-Kobra4/contents/tools/kobra4_server/CLAUDE.md?ref=ccr-cc2e6432-068w3t" -H "Accept: application/vnd.github.raw" | Set-Content -Encoding utf8 CLAUDE.md
+gh api "repos/chema6785/OrcaSlicer-Kobra4/contents/tools/kobra4_server/README.md?ref=ccr-cc2e6432-068w3t" -H "Accept: application/vnd.github.raw" | Set-Content -Encoding utf8 README.md
 ```
 
 Al acabar, lo aprendido se apunta en el CLAUDE.md del repositorio y se sube a esa rama (no solo en la copia suelta),
