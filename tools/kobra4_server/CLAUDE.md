@@ -131,7 +131,13 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v29 en pruebas (2026-12-09)
+## Estado actual: v30 en pruebas (2026-12-11)
+
+La v30 es la v29 más el plugin de Orca 1.1 (perfiles de filamento desde Spoolman y calibración). chema6785 quiere
+que **cada entrega suba el número** (`VERSION`, `versionName`, `BuildConfigInfo.VERSION`, README), también en la
+rama de pruebas: nada de v29b, v29c… (dentro del programa todas decían «29»). Wiki de usuario en español:
+https://github.com/chema6785/OrcaSlicer-Kobra4/wiki (repositorio `OrcaSlicer-Kobra4.wiki.git`): actualízala con
+cada función nueva. No hay ninguna release publicada aunque el README principal las menciona.
 
 Todo está en la rama **`ccr-cc2e6432-068w3t`** de `chema6785/OrcaSlicer-Kobra4`, **no en `main`**. chema6785 quiere
 probarlo antes (también el Orca compilado) y solo entonces pasarlo a `main` (fusionar la rama y subir).
