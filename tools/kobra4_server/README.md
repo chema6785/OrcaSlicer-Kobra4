@@ -473,6 +473,22 @@ Sin Kobra 4 Server abierto, el fork imprime igual y simplemente no muestra nada 
 `%LOCALAPPDATA%\Kobra4Server\orca_bridge.json`, que el servidor escribe al arrancar (con una clave nueva cada vez) y
 borra al cerrarse.
 
+### Revisión del G-code dentro de Orca (plugin, desde la v29)
+
+El fork trae el sistema de plugins de OrcaSlicer (en Python). El plugin `orca_plugin/kobra4_review.py` hace en Orca la
+misma revisión que la página del móvil antes de imprimir: caudal frente al máximo del filamento, perímetro externo en
+tus bandas VFA, capas sin tiempo para enfriar, primera capa, temperatura, hilos y techo, vuelco y costura.
+
+- **Instalarlo:** en Orca, menú de plugins → instalar desde archivo → `kobra4_review.py`. Al cargarlo pide permiso
+  para leer `orca_bridge.json`, hablar con `http://127.0.0.1` (Kobra 4 Server en este PC) y usar un hilo: acéptalo.
+- **Uso:** cada vez que laminas sale un aviso de Orca («Revisión Kobra 4: todo bien» o los avisos). **Ver revisión**
+  (o lanzar el plugin desde el menú) abre un panel a la derecha con todas las revisiones.
+- **Aplicar arreglos:** escribe los ajustes propuestos en el perfil de proceso o de filamento que estás editando (sin
+  guardarlo, como si lo cambiaras a mano); vuelve a laminar para ver el resultado.
+- La revisión la hace Kobra 4 Server (`POST /api/orca/review` del puente): con el servidor cerrado, el aviso lo dice.
+  Toma como referencia los ajustes con los que Orca laminó (van dentro del G-code), y tus bandas VFA y datos de
+  material de la página. No mira los soportes que faltan (eso necesita el modelo, no el G-code).
+
 ## Recetas (atajos)
 
 Vienen cuatro: "PLA 0.4 estándar", "PLA 0.4 rápido", "PLA 0.4 con soportes" y "PETG 0.4 resistente". Se pueden

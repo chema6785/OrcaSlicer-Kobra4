@@ -87,6 +87,12 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   lleva la misma tabla en JS. `auto_links` (desde `Jobs.ace_autolink` en `spoolman_tick`): ranura cargada → la única
   bobina de Spoolman de ese material+color libre; lo visto queda en `bobinas.json` (`ace`). La nube no da el UID de la
   etiqueta. Enlaces hechos en la app sin PC: `Spoolman.queueLink` → `POST /api/spoolman/link` al encontrar el PC.
+- `orca_plugin/kobra4_review.py` — plugin de Orca (sistema de plugins en Python del fork, `src/slic3r/plugin/`,
+  ejemplos en `sandboxes/`): en `on_lifecycle_event` (`GCodeExportFinished`, `ctx.msg` = ruta del G-code) manda el
+  G-code a `POST /api/orca/review` (`Jobs.orca_review`: `gcode_check.review` con los ajustes del propio G-code),
+  aviso con `orca.host.ui.push_notification`, panel con `create_dock_panel` y "Aplicar arreglos" con
+  `orca.host.preset.process/filament.begin_update(...).set().commit()` desde un hilo (nunca desde el hilo de la UI).
+  Permisos con `orca.request_permissions` al cargar. Sin probar aún en el Orca real.
 - `orca_bridge.py` — puente con el fork del PC: al arrancar se escribe `orca_bridge.json` junto a `trabajo`
   (`%LOCALAPPDATA%\Kobra4Server`) con puerto y clave nueva (`Jobs.orca_token`); se borra al cerrar. Solo desde
   127.0.0.1 con `X-Kobra4-Token`, y solo `/api/orca/*` (`check`: ranuras, faltas, repuestos, humedad, coste (`print_cost`), compra y gasto del mes;

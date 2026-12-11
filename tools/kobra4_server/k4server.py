@@ -907,6 +907,20 @@ class Jobs:
             self.on_token(token)
         return {"ok": True, "changed": True}
 
+    def orca_review(self, body: dict) -> dict:
+        """For the Orca plugin (orca_plugin/kobra4_review.py): the same review as before a print from the phone, of
+        the G-code Orca just sliced. The G-code carries Orca's edited settings, which are the reference here."""
+        path = str(body.get("gcode") or "")
+        if not path.lower().endswith(".gcode") or not os.path.isfile(path):
+            return {"ok": False, "error": "No encuentro el G-code laminado"}
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+        settings = self.review_settings()
+        checks = gcode_check.review(lines, settings["vfa_bands"], settings["materials"], {})
+        fix = {k: str(v) for k, v in gcode_check.fixes(checks).items()}
+        return {"ok": True, "checks": [{k: c.get(k) for k in ("level", "title", "detail", "fix_label")} for c in checks],
+                "fix": fix, "warns": sum(c["level"] == "warn" for c in checks)}
+
     def orca_sent(self, body: dict) -> dict:
         """Orca sent a print to the Kobra 4: remember its slots, so its grams come off the right spools."""
         self.spools.remember(str(body.get("name") or ""), orca_bridge.mapping_of(body))
@@ -2770,6 +2784,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     body = json.loads(self._read_body(2000) or b"{}")
                     return self._json(200, jobs.fail_answer(body.get("op") or (query.get("op") or [""])[0]))
+                if self.path == "/api/orca/review":
+                    return self._json(200, jobs.orca_review(json.loads(self._read_body(10000) or b"{}")))
                 if self.path == "/api/orca/token":
                     return self._json(200, jobs.orca_login(json.loads(self._read_body(10000) or b"{}")))
                 if self.path in ("/api/orca/check", "/api/orca/sent"):

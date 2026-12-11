@@ -1421,6 +1421,39 @@ class SpoolmanServer(V27Server):
                 fake.close()
 
 class OrcaBridgeTest(V27Server):
+    def test_review_for_the_orca_plugin(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, jobs = self.make(d)
+            try:
+                self.assertFalse(jobs.orca_review({"gcode": os.path.join(d, "nada.gcode")})["ok"])
+                self.assertFalse(jobs.orca_review({"gcode": os.path.join(d, "config.json")})["ok"])
+                path = os.path.join(d, "pieza.gcode")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.writelines(fake_gcode(speed=55, limit=2))  # outer wall in a VFA band, flow over the limit
+                answer = jobs.orca_review({"gcode": path})
+                self.assertTrue(answer["ok"])
+                self.assertGreaterEqual(answer["warns"], 1)
+                self.assertTrue(answer["fix"])
+                self.assertTrue(all(isinstance(v, str) for v in answer["fix"].values()))
+                self.assertEqual(set(answer["checks"][0]), {"level", "title", "detail", "fix_label"})
+            finally:
+                jobs.close()
+
+    def test_orca_plugin_splits_fixes_by_preset(self):
+        sys.modules.setdefault("orca", unittest.mock.MagicMock())
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "orca_plugin"))
+        try:
+            import kobra4_review
+        finally:
+            sys.path.pop(0)
+        process, filament, unknown = kobra4_review.split_fix(
+            {"outer_wall_speed": 70, "fan_min_speed": "40", "nada": 1}, {"outer_wall_speed"}, {"fan_min_speed"})
+        self.assertEqual((process, filament, unknown), ({"outer_wall_speed": "70"}, {"fan_min_speed": "40"}, ["nada"]))
+        self.assertIn("todo bien", kobra4_review.summary({"ok": True, "checks": [{"level": "ok", "title": "x"}]}))
+        self.assertIn("1 aviso", kobra4_review.summary({"ok": True, "checks": [{"level": "warn", "title": "Caudal"}]}))
+        self.assertIn("no está abierto", kobra4_review.ask_server("x.gcode")["error"]) if not os.path.exists(
+            kobra4_review.BRIDGE) else None
+
     def test_check_tells_what_each_slot_lacks_and_sent_remembers_the_slots(self):
         with tempfile.TemporaryDirectory() as d:
             _, jobs = self.make(d)
