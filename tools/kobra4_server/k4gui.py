@@ -252,20 +252,48 @@ class App:
     def detect(self, initial=False):
         if not self.cfg.get("orca_path") or not os.path.isfile(self.cfg["orca_path"]):
             self.cfg["orca_path"] = ad.find_orca()
+        # Orca writes its token to disk only when the printer profile is saved, so the one there is often an expired
+        # one: at start it only fills an empty token, and the button tries it with Anycubic before taking it.
         token, host = ad.find_token(self.cfg.get("orca_path", ""))  # also a portable Orca's own data folder
-        if token:
+        self.cfg.setdefault("watch", {}).setdefault("folder_choice", self.cfg["watch"].get("folder", ""))
+        if initial:
+            if token and not self.cfg.get("anycubic_token"):
+                self.cfg["anycubic_token"] = token
+            save_settings(self.cfg)
+            self.update_labels()
+            if not self.cfg.get("anycubic_token"):
+                k4server.log("Falta el token: abre Orca y entra en la pestaña Dispositivo con este programa abierto "
+                             "(o en el fork, «Log in to Anycubic», guarda el perfil de la impresora y «Leer del fork»).")
+            return
+        save_settings(self.cfg)
+        if not token:
+            return k4server.log("No hay token guardado en el fork. Con este programa abierto, abre Orca y entra en la "
+                                "pestaña Dispositivo: Orca pasa el token solo.")
+        if token == self.cfg.get("anycubic_token"):
+            k4server.log("El token guardado en el fork es el mismo que ya uso; lo compruebo…")
+        threading.Thread(target=self._try_fork_token, args=(token,), daemon=True).start()
+
+    def _try_fork_token(self, token: str):
+        """Takes the fork's saved token only if Anycubic still accepts it (runs off the window's thread)."""
+        try:
+            ac.Client(token).list_printers()
+        except ac.CloudError as e:
+            expired = "rechazó el token" in str(e)
+            return k4server.log("El token guardado en el fork ha caducado y no lo uso. Con este programa abierto, abre "
+                                "Orca y entra en la pestaña Dispositivo: Orca pasa el bueno solo." if expired else
+                                f"No puedo comprobar el token del fork ahora ({e}); no lo cambio.")
+        except Exception as e:  # noqa: BLE001 - no internet...
+            return k4server.log(f"No puedo comprobar el token del fork ahora ({e}); no lo cambio.")
+
+        def take():
+            changed = token != self.cfg.get("anycubic_token")
             self.cfg["anycubic_token"] = token
             if getattr(self, "jobs", None):
                 self.jobs.set_token(token)  # the running server too, not only the next start
-        self.cfg.setdefault("watch", {}).setdefault("folder_choice", self.cfg["watch"].get("folder", ""))
-        save_settings(self.cfg)
-        self.update_labels()
-        if not initial:
-            k4server.log("Token leído del fork ✔" if token else
-                         "No encuentro el token: en el fork, inicia sesión con «Log in to Anycubic» y vuelve a probar.")
-        elif not self.cfg.get("anycubic_token"):
-            k4server.log("Falta el token: en el fork, abre la impresora física, pulsa «Log in to Anycubic» "
-                         "y luego «Leer del fork».")
+            save_settings(self.cfg)
+            self.update_labels()
+            k4server.log("Token leído del fork ✔" if changed else "El token sigue valiendo ✔")
+        self.root.after(0, take)
 
     def took_orca_token(self, token: str):
         """Saves the token Orca handed over through the bridge, so the next start has it too."""
@@ -432,8 +460,8 @@ class App:
         if self.server:
             return
         if not self.cfg.get("anycubic_token"):
-            return messagebox.showwarning("Kobra 4 Server", "Falta el token de Anycubic. Inicia sesión en el fork "
-                                          "(«Log in to Anycubic») y pulsa «Leer del fork».")
+            return messagebox.showwarning("Kobra 4 Server", "Falta el token de Anycubic. Abre Orca y entra en "
+                                          "la pestaña Dispositivo con este programa abierto: Orca pasa el token solo.")
         if not self.cfg.get("orca_path") or not os.path.isfile(self.cfg["orca_path"]):
             return messagebox.showwarning("Kobra 4 Server", "No encuentro OrcaSlicer. Pulsa «Cambiar…» y busca "
                                           "orca-slicer.exe.")

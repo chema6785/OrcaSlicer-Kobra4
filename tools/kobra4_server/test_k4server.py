@@ -1443,7 +1443,7 @@ class OrcaBridgeTest(V27Server):
         sys.modules.setdefault("orca", unittest.mock.MagicMock())
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "orca_plugin"))
         try:
-            import kobra4_review
+            import kobra4_review_any as kobra4_review
         finally:
             sys.path.pop(0)
         process, filament, unknown = kobra4_review.split_fix(

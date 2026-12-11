@@ -908,7 +908,7 @@ class Jobs:
         return {"ok": True, "changed": True}
 
     def orca_review(self, body: dict) -> dict:
-        """For the Orca plugin (orca_plugin/kobra4_review.py): the same review as before a print from the phone, of
+        """For the Orca plugin (orca_plugin/kobra4_review_any.py): the same review as before a print from the phone, of
         the G-code Orca just sliced. The G-code carries Orca's edited settings, which are the reference here."""
         path = str(body.get("gcode") or "")
         if not path.lower().endswith(".gcode") or not os.path.isfile(path):

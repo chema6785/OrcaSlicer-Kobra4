@@ -27,10 +27,12 @@ El PC tiene que estar encendido con Kobra 4 Server abierto: es quien lamina y ha
 ### La ventana del programa
 
 - **Iniciar / Detener** el servidor y **Comprobar impresora** (token, estado, ranuras del ACE y recetas).
-- **Conexión:** "Leer del fork" vuelve a leer el token (por ejemplo, tras volver a iniciar sesión en el fork) y
-  "Pegar token…" permite ponerlo a mano; los dos valen al momento, sin detener el servidor. Con el fork v29 abierto
-  no hace falta: al conectarse a la impresora, Orca le pasa su token al servidor (si funciona, se guarda solo y el
-  registro dice "🔑 Token de Anycubic tomado de Orca"). "Cambiar…" busca `orca-slicer.exe` si está en otro sitio.
+- **Conexión:** lo normal es no tocar nada: con el programa abierto, al entrar en la pestaña **Dispositivo** (o en
+  **Imprimir**) del fork v29, Orca le pasa su token al servidor (se guarda solo y el registro dice "🔑 Token de
+  Anycubic tomado de Orca"). "Leer del fork" lee el token que el fork guardó en disco (solo lo guarda al guardar el
+  perfil de la impresora) y lo prueba con Anycubic antes de usarlo: si ha caducado, no lo toma y te lo dice. "Pegar
+  token…" permite ponerlo a mano; los dos valen al momento, sin detener el servidor. "Cambiar…" busca
+  `orca-slicer.exe` si está en otro sitio.
 - **Móvil:** la dirección, el QR, la contraseña y el acceso desde fuera de casa con Tailscale.
 - **Opciones:** nivelar la cama antes de cada impresión, carpeta vigilada, avisos de ntfy, arrancar con Windows e
   iniciar el servidor al abrir.
@@ -475,11 +477,11 @@ borra al cerrarse.
 
 ### Revisión del G-code dentro de Orca (plugin, desde la v29)
 
-El fork trae el sistema de plugins de OrcaSlicer (en Python). El plugin `orca_plugin/kobra4_review.py` hace en Orca la
+El fork trae el sistema de plugins de OrcaSlicer (en Python). El plugin `orca_plugin/kobra4_review_any.py` hace en Orca la
 misma revisión que la página del móvil antes de imprimir: caudal frente al máximo del filamento, perímetro externo en
 tus bandas VFA, capas sin tiempo para enfriar, primera capa, temperatura, hilos y techo, vuelco y costura.
 
-- **Instalarlo:** en Orca, menú de plugins → instalar desde archivo → `kobra4_review.py`. Al cargarlo pide permiso
+- **Instalarlo:** en Orca, menú de plugins → instalar desde archivo → `kobra4_review_any.py`. Al cargarlo pide permiso
   para leer `orca_bridge.json`, hablar con `http://127.0.0.1` (Kobra 4 Server en este PC) y usar un hilo: acéptalo.
 - **Uso:** cada vez que laminas sale un aviso de Orca («Revisión Kobra 4: todo bien» o los avisos). **Ver revisión**
   (o lanzar el plugin desde el menú) abre un panel a la derecha con todas las revisiones.
