@@ -1617,6 +1617,7 @@ class OrcaPresets(unittest.TestCase):
         entry = orca_presets.filament_entries(self.spools(), {}, "Kobra 4")[0]
         data = plugin.preset_json(entry, "Anycubic PLA @Anycubic Kobra 4 0.4 nozzle")
         self.assertEqual(data["name"], "Spoolman · Anycubic PLA Black")
+        self.assertEqual(data["version"], "2.6.0.0")  # Orca drops a user preset without one
         self.assertEqual((data["nozzle_temperature"], data["textured_plate_temp"], data["filament_cost"]),
                          (["210"], ["60"], ["18"]))
         self.assertEqual(data["pressure_advance"], ["0.04"])

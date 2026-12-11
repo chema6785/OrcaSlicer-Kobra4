@@ -232,8 +232,10 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
    .exe y la app). Con su sí: commit y push a `main` de `chema6785/OrcaSlicer-Kobra4`. El workflow `.github/workflows/kobra4_server_exe.yml`
    compila `Kobra4Server.exe` (unos 3 min) y `kobra4_android_apk.yml` la app. Vigílalos con `gh` (ver *GitHub
    Actions*) y comprueba que la ejecución es la de **tu** commit antes de descargarla.
-5. Los cambios para el fork de JeyciHouses1986 van por PR desde la rama `feature/kobra4-server-mode`, cuyo README
-   principal está en inglés (el de `main` de chema6785 está en español).
+5. **Nada se manda a JeyciHouses1986** (decisión de chema6785, 2026-12-11): ni push, ni PR, ni issues. El
+   proyecto es solo suyo. En GitHub el repositorio sigue marcado como fork del de Jeyci: `gh pr create` iría a
+   Jeyci por defecto, así que el repositorio por defecto de `gh` es `chema6785/OrcaSlicer-Kobra4` (`gh repo
+   set-default`) y cualquier PR lleva `-R chema6785/OrcaSlicer-Kobra4 --base main`.
 6. Al entregar, chema6785 quiere el resultado en su carpeta Descargas como `Kobra4Server-vN.exe` (y la app como
    `Kobra4-vN.apk`): se descarga con `gh run download` y se renombra (ver *GitHub Actions*), sin Chrome.
 
@@ -286,8 +288,8 @@ chema6785 decidió (2026-12-08) mantener el fork por su cuenta, sin esperar a Je
   `OrcaSlicer/OrcaSlicer` main (remoto `upstream`) — como `orca-upstream-fixes` (commits escogidos) u `orca-full-merge`
   (todo) —, compilada con `build_all.yml` por `workflow_dispatch`, y comparada laminando sus modelos reales con el Orca
   instalado antes de que la instale. Solo pasa a `main` si él lo dice.
-- Vigilar el fork de JeyciHouses1986: traer sus arreglos de la Kobra 4; los generales, devolverlos por PR desde
-  `feature/kobra4-server-mode`.
+- Del fork de JeyciHouses1986 solo se puede **leer** (si acaso, traer a mano algún arreglo de la Kobra 4); nunca
+  devolverle nada.
 - PR 17532 de OrcaSlicer (perfil de la Kobra 4): si se fusiona, conservar los perfiles del fork
   (`printer_agent: anycubic`) y quedarse con sus correcciones.
 - Aviso semanal: `.github/workflows/kobra4_upstream_watch.yml` (lunes 06:17 UTC; también `workflow_dispatch`) corre

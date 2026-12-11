@@ -5,7 +5,7 @@
 # name = "Kobra 4 - Revisión del G-code"
 # description = "Revisa cada laminado con Kobra4Server (caudal, bandas VFA, vuelco, costura, material), aplica los arreglos y crea perfiles de filamento desde Spoolman con su calibración."
 # author = "chema6785"
-# version = "1.1.0"
+# version = "1.1.1"
 # ///
 """Kobra 4 G-code review inside OrcaSlicer.
 
@@ -66,6 +66,7 @@ BUNDLE_ID = "kobra4_spoolman"
 PREFIX = "Spoolman · "
 CAL_KEYS = ("filament_flow_ratio", "pressure_advance", "enable_pressure_advance", "filament_max_volumetric_speed")
 NOTE = "spoolman_filament="
+PRESET_VERSION = "2.6.0.0"  # Orca refuses a user preset without a version it can parse
 
 
 def orca_data_dir() -> str:
@@ -116,7 +117,7 @@ def base_candidates(material: str, nozzle: str) -> list:
 def preset_json(entry: dict, base: str) -> dict:
     """The JSON of an Orca user filament preset for a Spoolman filament (filament options are lists of strings)."""
     name = PREFIX + " ".join(x for x in (entry.get("vendor"), entry.get("name")) if x)
-    data = {"from": "User", "inherits": base, "name": name, "filament_settings_id": [name],
+    data = {"from": "User", "inherits": base, "name": name, "version": PRESET_VERSION, "filament_settings_id": [name],
             "filament_colour": [entry.get("color") or "#FFFFFF"],
             "filament_notes": [f"{NOTE}{entry['filament_id']} (Kobra4Server: creado desde Spoolman)"]}
     if entry.get("vendor"):
@@ -172,6 +173,8 @@ def filament_id_of(notes: str):
 
 
 def summary(result: dict) -> str:
+    if not result:
+        return "Lamina para revisar."
     if not result.get("ok"):
         return result.get("error") or "No se pudo revisar."
     warns = [c["title"] for c in result.get("checks") or [] if c.get("level") == "warn"]
