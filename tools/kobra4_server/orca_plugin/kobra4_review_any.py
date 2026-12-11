@@ -3,9 +3,9 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "Kobra 4 - Revisión del G-code"
-# description = "Revisa cada laminado con Kobra4Server (caudal, bandas VFA, vuelco, costura, material) y aplica los arreglos."
+# description = "Revisa cada laminado con Kobra4Server (caudal, bandas VFA, vuelco, costura, material), aplica los arreglos y crea perfiles de filamento desde Spoolman con su calibración."
 # author = "chema6785"
-# version = "1.0.0"
+# version = "1.1.0"
 # ///
 """Kobra 4 G-code review inside OrcaSlicer.
 
@@ -39,20 +39,136 @@ def _bridge():
     return int(data["port"]), str(data["token"])
 
 
-def ask_server(gcode: str) -> dict:
-    """The server's review of `gcode`, or {"ok": False, "error": ...}."""
+def ask(route: str, body: dict, timeout: float = 120) -> dict:
+    """POSTs `body` to the server's /api/orca/<route>; its answer, or {"ok": False, "error": ...}."""
     try:
         port, token = _bridge()
     except (OSError, ValueError, KeyError):
-        return {"ok": False, "error": "Kobra4Server no está abierto: ábrelo para revisar el G-code."}
-    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/orca/review", method="POST",
-                                     data=json.dumps({"gcode": gcode}).encode(),
+        return {"ok": False, "error": "Kobra4Server no está abierto: ábrelo y vuelve a probar."}
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/orca/{route}", method="POST",
+                                     data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json", "X-Kobra4-Token": token})
     try:
-        with urllib.request.urlopen(request, timeout=120) as answer:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
             return json.loads(answer.read().decode("utf-8"))
-    except Exception as e:  # noqa: BLE001 - a review never blocks slicing
+    except Exception as e:  # noqa: BLE001 - never blocks slicing
         return {"ok": False, "error": f"Kobra4Server no contesta ({e})."}
+
+
+def ask_server(gcode: str) -> dict:
+    """The server's review of `gcode`, or {"ok": False, "error": ...}."""
+    return ask("review", {"gcode": gcode})
+
+
+# ---- Filament presets from Spoolman (a local preset bundle) ----
+
+BUNDLE_ID = "kobra4_spoolman"
+PREFIX = "Spoolman · "
+CAL_KEYS = ("filament_flow_ratio", "pressure_advance", "enable_pressure_advance", "filament_max_volumetric_speed")
+NOTE = "spoolman_filament="
+
+
+def orca_data_dir() -> str:
+    """Orca's data folder: the plugin is installed below its orca_plugins folder."""
+    path = os.path.dirname(os.path.abspath(__file__))
+    while True:
+        parent = os.path.dirname(path)
+        if os.path.basename(path) == "orca_plugins":
+            return parent
+        if parent == path:
+            return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "OrcaSlicer")
+        path = parent
+
+
+def preset_folder(data_dir: str) -> str:
+    """The active user's preset folder name (OrcaSlicer.conf "preset_folder"; "default" when not logged in)."""
+    try:
+        with open(os.path.join(data_dir, "OrcaSlicer.conf"), encoding="utf-8") as f:
+            conf, _ = json.JSONDecoder().raw_decode(f.read())  # a checksum line follows the JSON
+        folder = str((conf.get("app") or {}).get("preset_folder") or "")
+    except (OSError, ValueError):
+        folder = ""
+    return folder if folder and os.path.basename(folder) == folder else "default"
+
+
+def bundle_dir(data_dir: str) -> str:
+    return os.path.join(data_dir, "user", preset_folder(data_dir), "_local", BUNDLE_ID)
+
+
+def safe_name(text: str) -> str:
+    return "".join("-" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in text).strip(" .")[:120]
+
+
+def base_candidates(material: str, nozzle: str) -> list:
+    """System presets a Spoolman filament can inherit from, best first."""
+    material = (material or "PLA").strip()
+    names = ["TPU for ACE"] if material.upper().startswith("TPU") else []
+    names += [material, material.split()[0], material.split()[0].rstrip("+")]
+    out = []
+    for vendor in ("Anycubic", "Generic"):
+        for name in names:
+            candidate = f"{vendor} {name} @Anycubic Kobra 4 {nozzle} nozzle"
+            if candidate not in out:
+                out.append(candidate)
+    return out
+
+
+def preset_json(entry: dict, base: str) -> dict:
+    """The JSON of an Orca user filament preset for a Spoolman filament (filament options are lists of strings)."""
+    name = PREFIX + " ".join(x for x in (entry.get("vendor"), entry.get("name")) if x)
+    data = {"from": "User", "inherits": base, "name": name, "filament_settings_id": [name],
+            "filament_colour": [entry.get("color") or "#FFFFFF"],
+            "filament_notes": [f"{NOTE}{entry['filament_id']} (Kobra4Server: creado desde Spoolman)"]}
+    if entry.get("vendor"):
+        data["filament_vendor"] = [entry["vendor"]]
+    nozzle = entry.get("nozzle")
+    if nozzle and 150 <= nozzle <= 350:
+        data["nozzle_temperature"] = data["nozzle_temperature_initial_layer"] = [str(int(nozzle))]
+    bed = entry.get("bed")
+    if bed and 0 < bed <= 120:
+        for key in ("textured_plate_temp", "textured_plate_temp_initial_layer", "hot_plate_temp",
+                    "hot_plate_temp_initial_layer"):
+            data[key] = [str(int(bed))]
+    if entry.get("cost_kg"):
+        data["filament_cost"] = [f"{float(entry['cost_kg']):g}"]
+    if entry.get("density") and 0.5 < entry["density"] < 3:
+        data["filament_density"] = [f"{float(entry['density']):g}"]
+    for key, value in (entry.get("calibration") or {}).items():
+        if key in CAL_KEYS and str(value).strip():
+            data[key] = [str(value)]
+    return data
+
+
+def write_bundle(directory: str, presets: list):
+    """Writes the local bundle (metadata + one filament JSON per preset), replacing the presets it had."""
+    filament_dir = os.path.join(directory, "filament")
+    os.makedirs(filament_dir, exist_ok=True)
+    keep = set()
+    for data in presets:
+        file_name = safe_name(data["name"]) + ".json"
+        keep.add(file_name)
+        with open(os.path.join(filament_dir, file_name), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=4)
+    for old in os.listdir(filament_dir):
+        if old.endswith((".json", ".info")) and os.path.splitext(old)[0] + ".json" not in keep:
+            os.remove(os.path.join(filament_dir, old))
+    with open(os.path.join(directory, "bundle_metadata.json"), "w", encoding="utf-8") as f:
+        json.dump({"id": BUNDLE_ID, "name": "Bobinas de Spoolman (Kobra 4)", "version": "1",
+                   "author": "Kobra4Server", "description": "Un perfil por filamento de Spoolman con bobinas.",
+                   "updated_time": int(time.time())}, f, ensure_ascii=False, indent=4)
+
+
+def filament_id_of(notes: str):
+    """The Spoolman filament id written in a generated preset's notes, or None."""
+    start = str(notes or "").find(NOTE)
+    if start < 0:
+        return None
+    digits = ""
+    for c in str(notes)[start + len(NOTE):]:
+        if not c.isdigit():
+            break
+        digits += c
+    return int(digits) if digits else None
 
 
 def summary(result: dict) -> str:
@@ -97,6 +213,12 @@ PAGE = """
 </div>
 <p id="status">Lamina para revisar.</p>
 <div id="list"></div>
+<h3 style="margin-top:16px">Bobinas de Spoolman</h3>
+<div class="actions">
+  <button type="button" id="presets">Crear perfiles de mis bobinas</button>
+  <button type="button" id="calib">Guardar calibración</button>
+</div>
+<p id="spool_status" class="d">Un perfil «Spoolman · …» por filamento con bobinas: color, temperaturas, precio y la calibración guardada. «Guardar calibración» manda a Spoolman el flujo, el pressure advance y la velocidad volumétrica máxima del perfil de filamento que estás editando.</p>
 <script>
 (function () {
   function esc(v) { var s = document.createElement("span"); s.textContent = v == null ? "" : String(v); return s.innerHTML; }
@@ -109,7 +231,12 @@ PAGE = """
              esc(c.detail) + (c.fix_label ? "<br>Arreglo: " + esc(c.fix_label) : "") + "</div></div>";
     }).join("");
   }
-  orca.onMessage(function (m) { if (m && m.command === "review") render(m); });
+  orca.onMessage(function (m) {
+    if (m && m.command === "review") render(m);
+    if (m && m.command === "spools") document.getElementById("spool_status").textContent = m.status || "";
+  });
+  document.getElementById("presets").addEventListener("click", function () { orca.postMessage({ command: "presets" }); });
+  document.getElementById("calib").addEventListener("click", function () { orca.postMessage({ command: "calib" }); });
   document.getElementById("fix").addEventListener("click", function () { orca.postMessage({ command: "fix" }); });
   document.getElementById("again").addEventListener("click", function () { orca.postMessage({ command: "again" }); });
   orca.postMessage({ command: "show" });
@@ -155,6 +282,70 @@ class Kobra4Review(orca.script.ScriptPluginCapabilityBase):
         elif command == "fix":
             self.post("Aplicando arreglos…")
             threading.Thread(target=self.apply_fix, daemon=True).start()
+        elif command == "presets":
+            self.spool_status("Pidiendo las bobinas a Kobra4Server…")
+            threading.Thread(target=self.make_presets, daemon=True).start()
+        elif command == "calib":
+            self.spool_status("Guardando la calibración en Spoolman…")
+            threading.Thread(target=self.save_calibration, daemon=True).start()
+
+    def spool_status(self, text):
+        if self.panel is not None and self.panel.is_open():
+            self.panel.post({"command": "spools", "status": text})
+
+    @staticmethod
+    def printer_name(bundle):
+        return bundle.printers.get_edited_preset().name
+
+    def make_presets(self):
+        """A filament preset for each Spoolman filament with spools, in the local bundle kobra4_spoolman."""
+        try:
+            bundle = orca.host.preset_bundle()
+            printer = self.printer_name(bundle)
+            nozzle = (bundle.full_config_value("nozzle_diameter") or "0.4").split(",")[0].strip()
+            answer = ask("spools", {"printer": printer})
+            if not answer.get("ok"):
+                return self.spool_status(answer.get("error") or "No se pudieron leer las bobinas.")
+            presets, skipped = [], []
+            for entry in answer.get("filaments") or []:
+                base = next((b for b in base_candidates(entry.get("material"), nozzle)
+                             if bundle.filaments.find_preset(b) is not None), None)
+                if base is None:
+                    skipped.append(entry.get("name") or str(entry.get("filament_id")))
+                    continue
+                presets.append(preset_json(entry, base))
+            if not presets:
+                return self.spool_status("No hay bobinas en Spoolman con un material que conozca la Kobra 4.")
+            write_bundle(bundle_dir(orca_data_dir()), presets)
+            orca.host.preset.bundles.reload_local(BUNDLE_ID)
+            self.spool_status(f"Creados {len(presets)} perfiles «{PREFIX}…»: están en la lista de filamentos."
+                              + (f" Sin perfil base: {', '.join(skipped)}." if skipped else ""))
+        except Exception as e:  # noqa: BLE001
+            self.spool_status(f"No se pudieron crear los perfiles: {e}")
+
+    def save_calibration(self):
+        """Sends the edited filament preset's calibration to its Spoolman filament, for this printer preset."""
+        try:
+            bundle = orca.host.preset_bundle()
+            preset = bundle.filaments.get_edited_preset()
+            filament_id = filament_id_of(preset.config_value("filament_notes"))
+            if filament_id is None:
+                return self.spool_status("Elige en el filamento un perfil «Spoolman · …» (créalos con el botón de "
+                                         "al lado), calibra y luego guarda.")
+            values = {}
+            for key in CAL_KEYS:
+                try:
+                    value = str(preset.config_value(key) or "").split(",")[0].strip().strip('"')
+                except Exception:  # noqa: BLE001 - a key this Orca does not have
+                    continue
+                if value:
+                    values[key] = value
+            answer = ask("calibration", {"filament_id": filament_id, "printer": self.printer_name(bundle),
+                                         "values": values})
+            self.spool_status("Calibración guardada en Spoolman: " + ", ".join(answer.get("saved") or [])
+                              if answer.get("ok") else answer.get("error") or "No se pudo guardar.")
+        except Exception as e:  # noqa: BLE001
+            self.spool_status(f"No se pudo guardar la calibración: {e}")
 
     def on_close(self):
         self.panel = None
@@ -240,7 +431,12 @@ class Kobra4Review(orca.script.ScriptPluginCapabilityBase):
 class Kobra4ReviewPlugin(orca.base):
     def register_capabilities(self):
         try:
-            orca.request_permissions(fs_read=[BRIDGE], network=["http://127.0.0.1"], threading=True)
+            data_dir = orca_data_dir()
+            user = os.path.join(data_dir, "user", preset_folder(data_dir))
+            mine = bundle_dir(data_dir)
+            orca.request_permissions(fs_read=[BRIDGE, os.path.join(data_dir, "OrcaSlicer.conf")],
+                                     fs_readwrite=[mine + "/*"], fs_create=[user + "/*"], fs_delete=[mine + "/*"],
+                                     network=["http://127.0.0.1"], threading=True)
         except Exception:  # noqa: BLE001 - older hosts: asked at run time instead
             pass
         orca.register_capability(Kobra4Review)

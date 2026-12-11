@@ -1539,6 +1539,102 @@ class OrcaBridgeTest(V27Server):
             self.assertFalse(os.path.exists(orca_bridge.path_for(cfg)))  # gone when the server closes
 
 
+class OrcaPresets(unittest.TestCase):
+    """Filament presets from Spoolman and their calibration (orca_presets + the Orca plugin)."""
+
+    def spools(self):
+        black = {"id": 15, "name": "PLA Black", "material": "PLA", "color_hex": "212721", "vendor": {"name": "Anycubic"},
+                 "settings_extruder_temp": 210, "settings_bed_temp": 60, "price": 18, "weight": 1000, "density": 1.24,
+                 "extra": {"orca": json.dumps(json.dumps({"*": {"filament_flow_ratio": "0.98"},
+                                                          "Kobra 4": {"pressure_advance": "0.04"}}))}}
+        tpu = {"id": 3, "name": "TPU", "material": "TPU", "color_hex": "FFFFFF", "vendor": {"name": "Marca"}}
+        return [{"id": 1, "remaining_weight": 300, "filament": black}, {"id": 2, "remaining_weight": 900, "filament": black},
+                {"id": 3, "remaining_weight": 500, "filament": tpu},
+                {"id": 4, "remaining_weight": 50, "filament": tpu, "archived": True}]
+
+    def test_entries_group_spools_by_filament_with_calibration(self):
+        import orca_presets
+        entries = orca_presets.filament_entries(self.spools(), {"TPU": 30.0}, "Kobra 4")
+        self.assertEqual([(e["filament_id"], e["spools"], e["grams"]) for e in entries], [(15, [1, 2], 1200), (3, [3], 500)])
+        black, tpu = entries
+        self.assertEqual((black["nozzle"], black["bed"], black["cost_kg"], black["color"]), (210, 60, 18.0, "#212721"))
+        self.assertEqual(black["calibration"], {"filament_flow_ratio": "0.98", "pressure_advance": "0.04"})
+        self.assertEqual(tpu["cost_kg"], 30.0)  # no price in Spoolman: the page's price per material
+        self.assertEqual(orca_presets.filament_entries(self.spools(), {}, "Otra")[0]["calibration"],
+                         {"filament_flow_ratio": "0.98"})  # another printer only gets "*"
+
+    def test_calibration_is_saved_per_printer(self):
+        import orca_presets
+        filament = self.spools()[0]["filament"]
+        extra = orca_presets.with_calibration(filament, "Kobra 4", {"pressure_advance": 0.05, "nada": 1,
+                                                                    "filament_max_volumetric_speed": "15"})
+        saved = orca_presets.read_calibration({"extra": {"orca": extra}})
+        self.assertEqual(saved["Kobra 4"], {"pressure_advance": "0.05", "filament_max_volumetric_speed": "15"})
+        self.assertEqual(saved["*"], {"filament_flow_ratio": "0.98"})
+        self.assertEqual(orca_presets.read_calibration({"extra": {"orca": "no es json"}}), {})
+
+    def test_jobs_routes(self):
+        import k4server
+        import orca_presets
+        spools = self.spools()
+        calls = []
+
+        def spoolman(method, path, body=None):
+            calls.append((method, path))
+            if path.startswith("/spool"):
+                return spools
+            if path == "/filament/15":
+                if method == "PATCH":
+                    spools[0]["filament"].update(body)
+                return spools[0]["filament"]
+            if path.startswith("/field/filament"):
+                return [] if method == "GET" else {}
+            raise AssertionError(path)
+        jobs = unittest.mock.MagicMock()
+        jobs.ha.configured = True
+        jobs.ha.spoolman = spoolman
+        jobs.library.prices.return_value = {}
+        answer = k4server.Jobs.orca_spools(jobs, {"printer": "Kobra 4"})
+        self.assertEqual(len(answer["filaments"]), 2)
+        self.assertFalse(k4server.Jobs.orca_calibration(jobs, {"values": {"pressure_advance": "0.04"}})["ok"])
+        answer = k4server.Jobs.orca_calibration(jobs, {"filament_id": 15, "printer": "Kobra 4",
+                                                       "values": {"pressure_advance": "0.06"}})
+        self.assertEqual(answer, {"ok": True, "saved": ["pressure_advance"]})
+        self.assertIn(("POST", "/field/filament/orca"), calls)
+        self.assertEqual(orca_presets.read_calibration(spools[0]["filament"])["Kobra 4"], {"pressure_advance": "0.06"})
+
+    def test_plugin_builds_the_bundle(self):
+        sys.modules.setdefault("orca", unittest.mock.MagicMock())
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "orca_plugin"))
+        try:
+            import kobra4_review_any as plugin
+        finally:
+            sys.path.pop(0)
+        import orca_presets
+        self.assertEqual(plugin.CAL_KEYS, orca_presets.CAL_KEYS)
+        self.assertEqual(plugin.base_candidates("TPU", "0.4")[0], "Anycubic TPU for ACE @Anycubic Kobra 4 0.4 nozzle")
+        self.assertIn("Anycubic PLA @Anycubic Kobra 4 0.4 nozzle", plugin.base_candidates("PLA+", "0.4"))
+        entry = orca_presets.filament_entries(self.spools(), {}, "Kobra 4")[0]
+        data = plugin.preset_json(entry, "Anycubic PLA @Anycubic Kobra 4 0.4 nozzle")
+        self.assertEqual(data["name"], "Spoolman · Anycubic PLA Black")
+        self.assertEqual((data["nozzle_temperature"], data["textured_plate_temp"], data["filament_cost"]),
+                         (["210"], ["60"], ["18"]))
+        self.assertEqual(data["pressure_advance"], ["0.04"])
+        self.assertEqual(plugin.filament_id_of(data["filament_notes"][0]), 15)
+        self.assertIsNone(plugin.filament_id_of('"Mi nota"'))
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "OrcaSlicer.conf"), "w", encoding="utf-8") as f:
+                f.write('{"app": {"preset_folder": "1234"}}\n# MD5 checksum 00\n')
+            self.assertTrue(plugin.bundle_dir(d).endswith(os.path.join("user", "1234", "_local", "kobra4_spoolman")))
+            target = plugin.bundle_dir(d)
+            os.makedirs(os.path.join(target, "filament"))
+            open(os.path.join(target, "filament", "Spoolman · Vieja.json"), "w").close()
+            plugin.write_bundle(target, [data])
+            self.assertEqual(os.listdir(os.path.join(target, "filament")), ["Spoolman · Anycubic PLA Black.json"])
+            with open(os.path.join(target, "bundle_metadata.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["id"], "kobra4_spoolman")
+
+
 class NfcSpools(unittest.TestCase):
     TAG = {"uid": "04ab12", "sku": "AHPLSL-101", "material": "PLA+", "color": "#89A84F", "nozzle": [200, 210], "bed": [50, 60],
            "diameter": 1.75, "length": 330, "weight": 1000}

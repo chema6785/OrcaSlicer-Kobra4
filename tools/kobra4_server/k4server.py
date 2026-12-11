@@ -47,6 +47,7 @@ import spools  # noqa: E402
 import library  # noqa: E402
 import nfc_spools  # noqa: E402
 import orca_bridge  # noqa: E402
+import orca_presets  # noqa: E402
 import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
@@ -920,6 +921,41 @@ class Jobs:
         fix = {k: str(v) for k, v in gcode_check.fixes(checks).items()}
         return {"ok": True, "checks": [{k: c.get(k) for k in ("level", "title", "detail", "fix_label")} for c in checks],
                 "fix": fix, "warns": sum(c["level"] == "warn" for c in checks)}
+
+    def orca_spools(self, body: dict) -> dict:
+        """For the Orca plugin: Spoolman's filaments in stock with what a filament preset needs and the calibration
+        saved for the printer preset `body["printer"]` (orca_presets)."""
+        if not self.ha.configured:
+            return {"ok": False, "error": "Spoolman no está configurado en Kobra4Server (Home Assistant)."}
+        try:
+            spools = self.ha.spoolman("GET", "/spool?allow_archived=false") or []
+        except homeassist.HAError as e:
+            return {"ok": False, "error": f"No llego a Spoolman: {e}"}
+        return {"ok": True, "filaments": orca_presets.filament_entries(spools, self.library.prices(),
+                                                                       str(body.get("printer") or ""))}
+
+    def orca_calibration(self, body: dict) -> dict:
+        """For the Orca plugin: saves the calibration of a filament preset (flow ratio, pressure advance, max volumetric
+        speed) to its Spoolman filament, in the section of the printer preset it was calibrated on."""
+        if not self.ha.configured:
+            return {"ok": False, "error": "Spoolman no está configurado en Kobra4Server (Home Assistant)."}
+        try:
+            filament_id = int(body.get("filament_id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Elige un perfil de filamento «Spoolman · …» para guardar su calibración."}
+        values = {k: v for k, v in (body.get("values") or {}).items() if k in orca_presets.CAL_KEYS}
+        if not values:
+            return {"ok": False, "error": "No hay valores de calibración que guardar."}
+        try:
+            filament = self.ha.spoolman("GET", f"/filament/{filament_id}")
+            if not orca_presets.ensure_field(self.ha.spoolman):
+                return {"ok": False, "error": "Este Spoolman no deja crear el campo «Ajustes de Orca»."}
+            extra = orca_presets.with_calibration(filament, str(body.get("printer") or "*"), values)
+            self.ha.spoolman("PATCH", f"/filament/{filament_id}", {"extra": {orca_presets.EXTRA_KEY: extra}})
+        except homeassist.HAError as e:
+            return {"ok": False, "error": f"No llego a Spoolman: {e}"}
+        log(f"🎯 Calibración de Orca guardada en Spoolman (filamento {filament_id})")
+        return {"ok": True, "saved": sorted(values)}
 
     def orca_sent(self, body: dict) -> dict:
         """Orca sent a print to the Kobra 4: remember its slots, so its grams come off the right spools."""
@@ -2784,6 +2820,10 @@ def make_handler(cfg: dict, jobs: Jobs):
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     body = json.loads(self._read_body(2000) or b"{}")
                     return self._json(200, jobs.fail_answer(body.get("op") or (query.get("op") or [""])[0]))
+                if self.path in ("/api/orca/spools", "/api/orca/calibration"):
+                    body = json.loads(self._read_body(10000) or b"{}")
+                    return self._json(200, jobs.orca_spools(body) if self.path.endswith("spools")
+                                      else jobs.orca_calibration(body))
                 if self.path == "/api/orca/review":
                     return self._json(200, jobs.orca_review(json.loads(self._read_body(10000) or b"{}")))
                 if self.path == "/api/orca/token":

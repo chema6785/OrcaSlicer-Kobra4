@@ -490,6 +490,14 @@ tus bandas VFA, capas sin tiempo para enfriar, primera capa, temperatura, hilos 
 - La revisión la hace Kobra 4 Server (`POST /api/orca/review` del puente): con el servidor cerrado, el aviso lo dice.
   Toma como referencia los ajustes con los que Orca laminó (van dentro del G-code), y tus bandas VFA y datos de
   material de la página. No mira los soportes que faltan (eso necesita el modelo, no el G-code).
+- **Perfiles de tus bobinas (desde la versión 1.1 del plugin):** en el panel, **Crear perfiles de mis bobinas**
+  hace un perfil de filamento «Spoolman · Fabricante Nombre» por cada filamento de Spoolman con bobinas. Cada perfil
+  hereda el de la Kobra 4 de su material y lleva el color, las temperaturas, el precio por kg (o el de la página si
+  Spoolman no lo tiene) y la calibración guardada. Salen en la lista de filamentos de Orca (paquete local «Bobinas
+  de Spoolman»). Pulsa otra vez cuando des de alta bobinas nuevas: se rehacen todos.
+- **Guardar calibración:** con un perfil «Spoolman · …» elegido y calibrado (ratio de flujo, pressure advance,
+  velocidad volumétrica máxima), el botón lo guarda en Spoolman, en el filamento (campo «Ajustes de Orca»), aparte
+  para cada perfil de impresora. La próxima vez que crees los perfiles ya vienen con esos valores.
 
 ## Recetas (atajos)
 

@@ -92,7 +92,11 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   G-code a `POST /api/orca/review` (`Jobs.orca_review`: `gcode_check.review` con los ajustes del propio G-code),
   aviso con `orca.host.ui.push_notification`, panel con `create_dock_panel` y "Aplicar arreglos" con
   `orca.host.preset.process/filament.begin_update(...).set().commit()` desde un hilo (nunca desde el hilo de la UI).
-  Permisos con `orca.request_permissions` al cargar. Sin probar aún en el Orca real.
+  Permisos con `orca.request_permissions` al cargar. Botones de Spoolman (`orca_presets.py`, `POST /api/orca/spools` y
+  `/api/orca/calibration`): escribe un paquete local `user/<preset_folder>/_local/kobra4_spoolman/`
+  (`bundle_metadata.json` + `filament/*.json` que heredan `Anycubic <material> @Anycubic Kobra 4 <boquilla> nozzle`;
+  el id del filamento de Spoolman va en `filament_notes`) y llama a `orca.host.preset.bundles.reload_local`; la
+  calibración va en el campo extra `orca` del filamento ({perfil de impresora o "*": {clave: valor}}). Sin probar aún en el Orca real.
 - `orca_bridge.py` — puente con el fork del PC: al arrancar se escribe `orca_bridge.json` junto a `trabajo`
   (`%LOCALAPPDATA%\Kobra4Server`) con puerto y clave nueva (`Jobs.orca_token`); se borra al cerrar. Solo desde
   127.0.0.1 con `X-Kobra4-Token`, y solo `/api/orca/*` (`check`: ranuras, faltas, repuestos, humedad, coste (`print_cost`), compra y gasto del mes;
