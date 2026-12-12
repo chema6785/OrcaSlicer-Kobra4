@@ -52,11 +52,14 @@ jobs:
         run: |
           $env:SPOOLMAN_DIR_DATA = "$PWD\testdata"
           $p = Start-Process dist\Spoolman\python\Spoolman.exe -ArgumentList "`"$PWD\dist\Spoolman\spoolman_launcher.pyw`"", "7913" -PassThru
+          # The first start on a fresh runner is slow (antivirus scans every new file): 2-5 minutes.
           $ok = $false
-          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
-            Start-Sleep 2
-            try { $ok = (Invoke-RestMethod -TimeoutSec 2 http://localhost:7913/api/v1/health).status -eq 'healthy' } catch {}
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          while (-not $ok -and -not $p.HasExited -and $t.Elapsed.TotalMinutes -lt 10) {
+            Start-Sleep 3
+            try { $ok = (Invoke-RestMethod -TimeoutSec 10 http://localhost:7913/api/v1/health).status -eq 'healthy' } catch {}
           }
+          "Healthy: $ok after $([int]$t.Elapsed.TotalSeconds) s, exited: $($p.HasExited)"
           Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
           Get-Content "$env:LOCALAPPDATA\Spoolman\spoolman.log" -ErrorAction SilentlyContinue | Select-Object -Last 20
           if (-not $ok) { throw "Spoolman did not start" }

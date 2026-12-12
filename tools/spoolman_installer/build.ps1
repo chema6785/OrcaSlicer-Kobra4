@@ -32,6 +32,9 @@ foreach ($d in "tests", "tests_frontend", "tests_frontend_v2", "tests_integratio
     --target "$Out\python\Lib\site-packages" -r "$Out\app\requirements.txt"
 if ($LASTEXITCODE -ne 0) { throw "pip failed" }
 Remove-Item -Recurse -Force "$Out\python\Lib\site-packages\bin" -ErrorAction SilentlyContinue
+# Precompiled .pyc, so the first start does not have to compile the app.
+& $Python -m compileall -q "$Out\app" | Out-Null
+$global:LASTEXITCODE = 0  # a file Python 3.12 cannot compile only costs that file its .pyc
 
 Copy-Item "$here\spoolman_launcher.pyw" "$Out\spoolman_launcher.pyw"
 Copy-Item "$Out\app\LICENSE" "$Out\LICENSE-Spoolman.txt"
