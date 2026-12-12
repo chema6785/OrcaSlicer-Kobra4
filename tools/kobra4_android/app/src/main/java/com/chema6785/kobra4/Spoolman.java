@@ -31,7 +31,12 @@ final class Spoolman {
     private Spoolman() {}
 
     static boolean enabled(Context c) { return Server.prefs(c).getBoolean("ha_on", false); }
-    static boolean ready(Context c) { return enabled(c) && !Server.prefs(c).getString("ha_token", "").isEmpty(); }
+    static boolean ready(Context c) {
+        return enabled(c) && !(Server.prefs(c).getString("ha_token", "").isEmpty() && direct(c).isEmpty());
+    }
+
+    /** Spoolman's own address when it runs without Home Assistant (homeassist.direct_url), else "". */
+    private static String direct(Context c) { return Server.prefs(c).getString("spoolman_url", "").replaceAll("/+$", ""); }
 
     /** Keeps (or, with the setting off, forgets) the HA access the PC uses. Called when the app reaches the PC. */
     static void copyFromServer(Context c, String base) {
@@ -42,12 +47,13 @@ final class Spoolman {
         }
         try {
             JSONObject o = Server.getJson(c, base, "/api/ha/access");
-            if (o.optString("token").isEmpty()) {
+            if (o.optString("token").isEmpty() && o.optString("spoolman").isEmpty()) {
                 forget(c);
                 return;
             }
             Server.prefs(c).edit().putString("ha_url", o.optString("url")).putString("ha_token", o.optString("token"))
-                    .putString("ha_addon", o.optString("addon", DEFAULT_ADDON)).apply();
+                    .putString("ha_addon", o.optString("addon", DEFAULT_ADDON))
+                    .putString("spoolman_url", o.optString("spoolman")).apply();
         } catch (Exception ignored) {  // an older PC version
         }
     }
@@ -83,7 +89,7 @@ final class Spoolman {
     }
 
     static void forget(Context c) {
-        Server.prefs(c).edit().remove("ha_url").remove("ha_token").remove("ha_addon").apply();
+        Server.prefs(c).edit().remove("ha_url").remove("ha_token").remove("ha_addon").remove("spoolman_url").apply();
         synchronized (Spoolman.class) {
             session = "";
         }
@@ -136,14 +142,15 @@ final class Spoolman {
     static Object call(Context c, String method, String path, JSONObject body) throws Exception {
         if (!ready(c)) throw new Exception("Activa \"Spoolman sin el PC\" en ⚙️ Ajustes y abre la app una vez con el PC encendido");
         String url = Server.prefs(c).getString("ha_url", "").replaceAll("/+$", "");
+        String own = direct(c);  // Spoolman without Home Assistant: straight to it, no ingress
         int dropped = 0;
         for (int attempt = 0; ; ) {
-            String[] ing = ingress(c, attempt > 0);
-            HttpURLConnection conn = (HttpURLConnection) new URL(url + ing[0] + "/api/v1" + path).openConnection();
+            String[] ing = own.isEmpty() ? ingress(c, attempt > 0) : new String[]{"", ""};
+            HttpURLConnection conn = (HttpURLConnection) new URL((own.isEmpty() ? url + ing[0] : own) + "/api/v1" + path).openConnection();
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(20000);
             conn.setRequestMethod(method);
-            conn.setRequestProperty("Cookie", "ingress_session=" + ing[1]);
+            if (own.isEmpty()) conn.setRequestProperty("Cookie", "ingress_session=" + ing[1]);
             conn.setRequestProperty("User-Agent", "Kobra4App");
             if (body != null) {
                 conn.setDoOutput(true);
@@ -156,11 +163,12 @@ final class Spoolman {
             try {
                 code = conn.getResponseCode();
             } catch (IOException e) {  // a dropped connection: again, but never a change twice
-                if (!"GET".equals(method) || ++dropped >= CONNECT_TRIES) throw new Exception("No se pudo hablar con Spoolman: " + e.getMessage());
+                if (!"GET".equals(method) || ++dropped >= CONNECT_TRIES)
+                    throw new Exception("No se pudo hablar con Spoolman" + (own.isEmpty() ? "" : " en " + own + " (¿estás en casa o en Tailscale?)") + ": " + e.getMessage());
                 Thread.sleep(RETRY_WAIT_MS[dropped - 1]);
                 continue;
             }
-            if ((code == 401 || code == 403) && attempt == 0) {  // the session expired
+            if ((code == 401 || code == 403) && attempt == 0 && own.isEmpty()) {  // the session expired
                 attempt = 1;
                 continue;
             }

@@ -57,7 +57,7 @@ public class SetupActivity extends Activity {
         notifications.setChecked(Server.notificationsOn(this));
         box.addView(notifications, wide(dp(12)));
         spoolman = new CheckBox(this);
-        spoolman.setText("Spoolman sin el PC: guardar en el móvil el acceso a Home Assistant (para dar de alta bobinas por NFC y ver el stock con el PC apagado)");
+        spoolman.setText("Spoolman sin el PC: guardar en el móvil la dirección de Spoolman para dar de alta bobinas por NFC y ver el stock con Kobra 4 Server cerrado");
         spoolman.setChecked(Spoolman.enabled(this));
         box.addView(spoolman, wide(dp(8)));
 

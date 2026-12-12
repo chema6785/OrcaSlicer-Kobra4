@@ -165,9 +165,25 @@ class Library:
         info = {"id": entry_id, "name": os.path.splitext(name)[0], "date": int(time.time()), "gcode": os.path.basename(gcode),
                 "label": label, "summary": summary, "usage": usage, "paint": paint, "recipe": recipe,
                 "preview": has_preview, "pinned": False, "printed": 0}
+        info["printed"] = self._replace_older(info)
         self._write(info)
         self.prune()
         return entry_id
+
+    def _replace_older(self, info: dict) -> int:
+        """Slicing the same model again replaces its earlier unpinned copy (same name and same G-code file, so the
+        same bed of a multi-bed model) instead of keeping one more; its cloud copy goes too. Returns how many times
+        the replaced copies had been printed, to keep the count."""
+        printed = 0
+        with self.lock:
+            for old in self.entries():
+                if old["id"] == info["id"] or old.get("pinned") or old.get("name") != info["name"] \
+                        or old.get("gcode") != info["gcode"]:
+                    continue
+                printed += int(old.get("printed") or 0)
+                shutil.rmtree(old["_dir"], ignore_errors=True)
+                self._removed(old)
+        return printed
 
     def _write(self, info: dict):
         data = {k: v for k, v in info.items() if not k.startswith("_")}

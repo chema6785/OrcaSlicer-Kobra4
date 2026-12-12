@@ -57,7 +57,11 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   están en casas distintas (solo Nabu Casa, que corta a veces el saludo TLS): una conexión HTTPS que se mantiene
   abierta (`_http`), reintentos (`CONNECT_TRIES`, `RETRY_WAIT`; los cambios nunca se repiten) y `STOCK_GRACE` (una
   copia de menos de 30 min se usa sin avisar). Sensores
-  `sensor.kobra4_*` por `POST /api/states` (`Publisher`, solo si cambian). `stock_summary` agrupa por material+color.
+  `sensor.kobra4_*` por `POST /api/states` (`Publisher`, solo si cambian). **Spoolman sin HA** (v31): `spoolman_url`
+  en `config.json` (`direct_url` la limpia; puerto 7912 por defecto) → `_spoolman_direct`, HTTP directo sin ingress;
+  `spoolman_ready` (Spoolman) frente a `configured` (HA, solo sensores); `from_config` crea el cliente;
+  `/api/ha/access` da `spoolman` con `for_phone` (localhost → la dirección del PC que usó el móvil).
+  `Spoolman.java` hace lo mismo (`direct`, pref `spoolman_url`). Instalación para el usuario (desde la v31, decisión de chema6785 del 2026-12-12: Home Assistant se quita de la ventana, la guía y la wiki para que nadie se líe; el código de HA sigue para los `config.json` que ya lo tienen): `Spoolman-Setup.exe` de `../spoolman_installer/` (Inno Setup por usuario, sin administrador: Python embebido 3.12 con `Lib\site-packages` y `..\app` en el `._pth`, `Spoolman.exe` = su `pythonw.exe` copiado para poder cerrarlo por nombre, `spoolman_launcher.pyw` cambia `alembic` por `python -m alembic` porque Spoolman lo lanza como programa; datos en `%LOCALAPPDATA%\Spoolman`; tarea opcional de cortafuegos del puerto 7912; lo compila `kobra4_spoolman_installer.yml`). `find_local` (health en `localhost:7912`) hace que el servidor lo use sin configurar nada, al arrancar y en `spoolman_tick`; los tests lo anulan (el PC de chema6785 tiene uno de verdad). `stock_summary` agrupa por material+color.
   En `spools.py`: `link` ranura→bobina de Spoolman, `pending` (gramos por mandar con `PUT /spool/{id}/use`) y `flush`.
   `Jobs.spoolman_tick` cada minuto (gasto + aviso 🛒 una vez por color); copia en `guardados/stock.json`
   (`/api/stock`; la app sin PC la guarda en `files/stock.json`). `--check` y "Probar conexión" usan `ha_report`.
@@ -131,7 +135,11 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v30 en pruebas (2026-12-11)
+## Estado actual: v31 en pruebas (2026-12-12)
+
+La v31 es la v30 más Spoolman en el PC (`Spoolman-Setup.exe`, sin Home Assistant ni Docker), «Mis impresiones» que reemplaza la copia anterior del mismo modelo y los enlaces de descarga a las Releases (v30 publicada como pre-release con el Orca, el .exe, la app y el plugin).
+
+### Antes: v30
 
 La v30 es la v29 más el plugin de Orca 1.1 (perfiles de filamento desde Spoolman y calibración). chema6785 quiere
 que **cada entrega suba el número** (`VERSION`, `versionName`, `BuildConfigInfo.VERSION`, README), también en la
@@ -194,6 +202,9 @@ probarlo antes (también el Orca compilado) y solo entonces pasarlo a `main` (fu
 - La página del móvil es una cadena dentro de `k4server.py`: tras tocarla, comprueba el JavaScript (por ejemplo
   extrayendo el `<script>` y pasando `node --check`).
 - Nunca se imprime sin confirmar en el móvil que la cama está libre.
+- La Kobra 4 **sí obedece** `SET_PRESSURE_ADVANCE` de Orca (prueba de líneas de Dinámica de flujo, 2026-12-12: las líneas
+  cambian con K y la mejor sale ~0,035, como el 0,034 del perfil). No hace falta convertir a `M900`/`M204` (KobraOrcaFix,
+  GCODEAdapterForKobraOS): eso es para otras Anycubic con KobraOS.
 - **Token de Anycubic:** iniciar sesión en un Orca ("Log in to Anycubic" en Conexión, icono de señal junto a «Impresora»)
   caduca el token de los demás (el servidor y el otro Orca). Se guarda en `printhost_apikey` del perfil de impresora
   solo al guardar el perfil; un Orca portátil lo guarda en su `data_dir` (`autodetect.find_token(orca_path)`).

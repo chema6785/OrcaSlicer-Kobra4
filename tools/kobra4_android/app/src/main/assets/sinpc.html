@@ -81,7 +81,7 @@ function loadStock(live){try{const d=ask(()=>live?Kobra4App.stockLive():Kobra4Ap
  const dot=c=>`<span style="display:inline-block;width:14px;height:14px;border-radius:50%;border:1px solid #ccc;margin-right:4px;vertical-align:-2px;background:${esc(c)}"></span>`;
  $('stock').innerHTML=d.groups.map(g=>`<div class=st>${dot(g.color)}<b>${esc(g.material)}</b> ${esc(g.name)} · <span class="${g.low?'err':''}">${g.grams} g</span></div>`).join('')+
   ((d.shopping||[]).length?'<div style="margin-top:6px"><b>🛒 Lista de la compra</b>'+d.shopping.map(g=>`<div class=st>${dot(g.color)}${esc(g.material)} ${esc(g.name)} — quedan ${g.grams} g</div>`).join('')+'</div>':'')}catch(e){}}
-// A spool tag read by NFC (MainActivity.onTag): straight to Spoolman through Home Assistant, only with "Spoolman sin el PC" on
+// A spool tag read by NFC (MainActivity.onTag): straight to Spoolman (through Home Assistant or at its own address), only with "Spoolman sin el PC" on
 let tag=null;
 if(Kobra4App.spoolmanReady())window.k4Tag=function(t){tag=t;const c=$('tagc');c.style.display='';
  c.innerHTML=`<b>🏷️ Bobina leída</b><div class=st style="margin-top:6px"><span class=dot style="background:${esc(t.color)};vertical-align:-3px"></span> `+

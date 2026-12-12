@@ -12,6 +12,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anycubic_cloud as ac  # noqa: E402
 import slicing  # noqa: E402
+import homeassist  # noqa: E402
+
+homeassist.find_local = lambda timeout=1.5: ""  # a real Spoolman on this PC must not change the tests
 
 
 class CloudHelpers(unittest.TestCase):
@@ -443,6 +446,26 @@ class SavedPrints(unittest.TestCase):
                              ("2026-11", 2, 110.0, "1,95 €", 1))
             with self.assertRaises(ValueError):
                 lib.get("../x")
+
+    def test_slicing_again_replaces_the_earlier_copy(self):
+        import library
+        with tempfile.TemporaryDirectory() as d:
+            beds = [os.path.join(d, f"Napkin (cama {i} de 2).gcode") for i in (1, 2)]
+            for g in beds:
+                write(g, b"G1\n")
+            lib = library.Library(os.path.join(d, "lib"))
+            removed = []
+            lib.on_remove = removed.append
+            old = [lib.add("Napkin.3mf", g, "", {}, "", "", [], []) for g in beds]
+            lib.mark_printed(old[0])
+            pinned = lib.add("Napkin.3mf", beds[0], "", {}, "", "", [], [])
+            lib.pin(pinned, True)
+            new = [lib.add("Napkin.3mf", g, "", {}, "", "", [], []) for g in beds]
+            other = lib.add("Otra.stl", beds[0], "", {}, "", "", [], [])
+            kept = sorted(e["id"] for e in lib.entries())
+            self.assertEqual(kept, sorted([pinned, other] + new))  # one copy per bed, plus the pinned one
+            self.assertEqual(sorted(r["id"] for r in removed), sorted(old))  # their cloud copies go too
+            self.assertEqual(lib.get(pinned)["printed"], 1)  # the print count carries over to the copy that replaced it
 
     def test_history_usage(self):
         import library
@@ -1234,6 +1257,78 @@ class HomeAssistantTest(unittest.TestCase):
                 pos[0] += n
                 return frame[pos[0] - n:pos[0]]
             self.assertEqual(homeassist.ws_read(read), (1, text.encode()))
+
+    def test_spoolman_at_its_own_address_without_home_assistant(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import homeassist
+        import k4server
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _answer(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                seen.append((self.command, self.path, self.headers.get("Cookie"), self.rfile.read(size)))
+                body = {"/api/v1/health": {"status": "healthy"},
+                        "/api/v1/spool?allow_archived=false": [spool(3, "PLA", "ffffff", 500)]}.get(self.path)
+                if self.command == "PUT":
+                    body = {"id": 3}
+                data = json.dumps(body).encode()
+                self.send_response(200 if body is not None else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            do_GET = do_PUT = _answer
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+            cfg = {"spoolman_url": f"127.0.0.1:{port}/api/v1/"}
+            ha = homeassist.from_config(cfg)
+            self.assertEqual(ha.spoolman_url, f"http://127.0.0.1:{port}")
+            self.assertTrue(ha.spoolman_ready)
+            self.assertFalse(ha.configured)  # no HA: no sensors
+            self.assertEqual(ha.spoolman("GET", "/spool?allow_archived=false")[0]["id"], 3)
+            ha.spoolman("PUT", "/spool/3/use", {"use_weight": 12.5})
+            self.assertEqual(seen[-1][:3], ("PUT", "/api/v1/spool/3/use", None))  # no ingress cookie
+            self.assertEqual(json.loads(seen[-1][3]), {"use_weight": 12.5})
+            with self.assertRaises(homeassist.HAError):
+                ha.spoolman("GET", "/nothing")
+            report = k4server.ha_report(cfg)
+            self.assertTrue(report[0].startswith("Spoolman en http://127.0.0.1:"))
+            self.assertTrue(report[-1].startswith("Spoolman: healthy ✔, 1 bobina"))
+            with tempfile.TemporaryDirectory() as d:
+                jobs = k4server.Jobs(k4server.normalize_config(
+                    {**cfg, "recipes": [{"name": "r"}], "orca_path": os.path.join(d, "orca.exe")},
+                    os.path.join(d, "trabajo")))
+                try:
+                    self.assertIsNotNone(jobs.stock(max_age=0))  # Spoolman works without Home Assistant
+                    jobs.publish_sensors()  # and the HA sensors stay off without it
+                finally:
+                    jobs.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        stopped = homeassist.HomeAssistant("", "", spoolman_url=f"127.0.0.1:{port}")
+        with unittest.mock.patch.object(homeassist, "RETRY_WAIT", (0, 0)), self.assertRaises(homeassist.HAOffline):
+            stopped.spoolman("GET", "/health")
+
+    def test_spoolman_address_is_cleaned_and_given_to_the_phone(self):
+        import homeassist
+        self.assertEqual(homeassist.direct_url(""), "")
+        self.assertEqual(homeassist.direct_url("localhost"), "http://localhost:7912")
+        self.assertEqual(homeassist.direct_url("192.168.1.20:8000/"), "http://192.168.1.20:8000")
+        self.assertEqual(homeassist.direct_url("https://spool.example.org"), "https://spool.example.org")
+        self.assertEqual(homeassist.direct_url("http://nas/spoolman/api/v1"), "http://nas/spoolman")
+        self.assertEqual(homeassist.for_phone("localhost:7912", "192.168.1.5:8765"), "http://192.168.1.5:7912")
+        self.assertEqual(homeassist.for_phone("http://127.0.0.1:7912", "pc.tail1234.ts.net"),
+                         "http://pc.tail1234.ts.net:7912")
+        self.assertEqual(homeassist.for_phone("192.168.1.20", "192.168.1.5:8765"), "http://192.168.1.20:7912")
+        self.assertEqual(homeassist.for_phone("", "192.168.1.5"), "")
 
     def test_spoolman_through_ingress_and_sensors(self):
         import homeassist

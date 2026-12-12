@@ -1,0 +1,75 @@
+name: Build Spoolman installer
+
+# Spoolman-Setup.exe: Spoolman (Donkie/Spoolman, MIT) with its own embeddable Python, for Kobra 4 Server users who
+# have neither Docker nor Home Assistant. Not called build_*.yml on purpose (see tools/kobra4_server/CLAUDE.md).
+
+on:
+  push:
+    branches:
+      - main
+      - ccr-cc2e6432-068w3t
+    paths:
+      - 'tools/spoolman_installer/**'
+      - '.github/workflows/kobra4_spoolman_installer.yml'
+  workflow_dispatch:
+    inputs:
+      spoolman:
+        description: 'Spoolman release tag (empty = latest)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tools/spoolman_installer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/spoolman_installer
+
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: '3.12'
+
+      - name: Download Spoolman
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download ${{ inputs.spoolman }} -R Donkie/Spoolman --pattern spoolman.zip --dir .
+
+      - name: Build the Spoolman folder
+        id: build
+        run: |
+          $v = .\build.ps1 -Out dist\Spoolman -SpoolmanZip spoolman.zip -PythonVersion "${{ steps.py.outputs.python-version }}" -Python python | Select-Object -Last 1
+          "version=$($v.TrimStart('v'))" >> $env:GITHUB_OUTPUT
+
+      - name: Check that it starts
+        run: |
+          $env:SPOOLMAN_DIR_DATA = "$PWD\testdata"
+          $p = Start-Process dist\Spoolman\python\Spoolman.exe -ArgumentList "`"$PWD\dist\Spoolman\spoolman_launcher.pyw`"", "7913" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep 2
+            try { $ok = (Invoke-RestMethod -TimeoutSec 2 http://localhost:7913/api/v1/health).status -eq 'healthy' } catch {}
+          }
+          Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
+          Get-Content "$env:LOCALAPPDATA\Spoolman\spoolman.log" -ErrorAction SilentlyContinue | Select-Object -Last 20
+          if (-not $ok) { throw "Spoolman did not start" }
+          Remove-Item -Recurse -Force testdata
+
+      - name: Make the installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Q "/DAppVersion=${{ steps.build.outputs.version }}" /DSrc=dist\Spoolman spoolman.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spoolman-Setup
+          path: tools/spoolman_installer/Output/Spoolman-Setup.exe

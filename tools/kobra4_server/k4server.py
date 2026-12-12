@@ -52,7 +52,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "30"
+VERSION = "31"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -255,8 +255,9 @@ class Jobs:
         self.library.on_remove = self._forget_cloud_copy
         self.spools = spools.Spools(os.path.join(cfg["saved_dir"], "bobinas.json"))
         self.orca_token = orca_bridge.new_token()  # OrcaSlicer on this PC asks with it (orca_bridge)
-        self.ha = homeassist.HomeAssistant(cfg.get("ha_url", ""), cfg.get("ha_token", ""),
-                                           cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON)
+        self.ha = homeassist.from_config(cfg)
+        if not self.ha.spoolman_ready:  # the Spoolman installer for Windows: nothing to configure
+            self.ha.spoolman_url = homeassist.find_local()
         self.ha.on_native = lambda e: log(f"🔒 Home Assistant: el SSL de Python falló ({e}); uso el de Windows")
         self.ha_sensors = homeassist.Publisher(self.ha)
         self.watcher = failwatch.Watcher(cfg.get("fail_sensitivity", 1.0))
@@ -582,7 +583,7 @@ class Jobs:
     def stock(self, max_age: float = 120) -> dict:
         """Spoolman's spools grouped by material + colour (homeassist.stock_summary) plus the slot links, or None
         without Spoolman. When Spoolman cannot be reached, the last copy (guardados/stock.json) with "offline"."""
-        if not self.ha.configured:
+        if not self.ha.spoolman_ready:
             return None
         stamp, cached = self._stock_cache
         if cached is not None and time.time() - stamp < max_age:
@@ -633,8 +634,8 @@ class Jobs:
     def add_nfc_spool(self, body: dict) -> dict:
         """The app read an Anycubic spool's RFID tag: the spool goes into Spoolman (or is found there) and, with
         "slot", is linked to that ACE slot."""
-        if not self.ha.configured:
-            raise ValueError("Para dar de alta bobinas, conecta Spoolman (Home Assistant) en la ventana del programa")
+        if not self.ha.spoolman_ready:
+            raise ValueError("Para dar de alta bobinas, conecta Spoolman en la ventana del programa")
         nfc_spools.tag_of(body)  # a bad tag is an error now, not in the queue
         try:
             return self._add_nfc_now(body)
@@ -696,8 +697,11 @@ class Jobs:
 
     def spoolman_tick(self):
         """Once a minute: the grams of finished prints to Spoolman, and the low-stock notice per colour."""
-        if not self.ha.configured:
-            return
+        if not self.ha.spoolman_ready:
+            self.ha.spoolman_url = homeassist.find_local()  # installed after the server started
+            if not self.ha.spoolman_url:
+                return
+            log(f"🧵 Spoolman encontrado en {self.ha.spoolman_url}")
         if self.nfc_queue():
             self.nfc_flush()
         if not getattr(self, "_names_done", False):  # once per run: Anycubic's own names for older NFC filaments
@@ -925,8 +929,8 @@ class Jobs:
     def orca_spools(self, body: dict) -> dict:
         """For the Orca plugin: Spoolman's filaments in stock with what a filament preset needs and the calibration
         saved for the printer preset `body["printer"]` (orca_presets)."""
-        if not self.ha.configured:
-            return {"ok": False, "error": "Spoolman no está configurado en Kobra4Server (Home Assistant)."}
+        if not self.ha.spoolman_ready:
+            return {"ok": False, "error": "Spoolman no está configurado en Kobra4Server."}
         try:
             spools = self.ha.spoolman("GET", "/spool?allow_archived=false") or []
         except homeassist.HAError as e:
@@ -937,8 +941,8 @@ class Jobs:
     def orca_calibration(self, body: dict) -> dict:
         """For the Orca plugin: saves the calibration of a filament preset (flow ratio, pressure advance, max volumetric
         speed) to its Spoolman filament, in the section of the printer preset it was calibrated on."""
-        if not self.ha.configured:
-            return {"ok": False, "error": "Spoolman no está configurado en Kobra4Server (Home Assistant)."}
+        if not self.ha.spoolman_ready:
+            return {"ok": False, "error": "Spoolman no está configurado en Kobra4Server."}
         try:
             filament_id = int(body.get("filament_id"))
         except (TypeError, ValueError):
@@ -2161,7 +2165,7 @@ function k4Tag(t){tagNow=t;const o=$('tagcard')||document.body.appendChild(Objec
 let tagNow=null;
 async function addTag(){$('tagmsg').textContent='Guardando…';try{const r=await fetch('/api/spoolman/nfc',{method:'POST',headers:{'Content-Type':'application/json'},
  body:JSON.stringify(Object.assign({},tagNow,{left:$('tagleft').value,slot:$('tagslot').value}))});const d=await jget(r);if(!r.ok)throw new Error(d.error);
- if(d.queued){$('tagmsg').textContent='⏳ Home Assistant no responde ahora: la bobina se añadirá sola en cuanto conecte'+(d.slot?' (y irá a la ranura '+d.slot+')':'')+'. Te aviso.';return}
+ if(d.queued){$('tagmsg').textContent='⏳ Spoolman no responde ahora: la bobina se añadirá sola en cuanto conecte'+(d.slot?' (y irá a la ranura '+d.slot+')':'')+'. Te aviso.';return}
  $('tagmsg').innerHTML=(d.created?'✔ Añadida a Spoolman: ':'Ya estaba en Spoolman: ')+'<b>'+esc(d.spool.name)+'</b> (~'+d.spool.left+' g)'+(d.slot?' · en la ranura '+d.slot:'');
  loadPrinter();loadStock(true)}catch(e){$('tagmsg').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Speed','PLA-CF','PETG','PETG-CF','ABS','ASA','TPU','PVA'];
@@ -2718,7 +2722,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                     self._json(200, {"token": cfg.get("anycubic_token", ""), "printer": cfg.get("printer", "")})
                 elif self.path == "/api/ha/access":  # the app keeps it only if "Spoolman sin el PC" is on
                     self._json(200, {"url": cfg.get("ha_url", ""), "token": cfg.get("ha_token", ""),
-                                     "addon": cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON})
+                                     "addon": cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON,
+                                     "spoolman": homeassist.for_phone(jobs.ha.spoolman_url,
+                                                                      self.headers.get("Host", ""))})
                 elif self.path == "/api/schema":
                     self._json(200, slicing.settings_schema())
                 elif self.path.startswith("/api/settings?"):
@@ -3057,17 +3063,24 @@ def check_report(cfg: dict) -> list:
 
 
 def ha_report(cfg: dict) -> list:
-    """Lines checking Home Assistant (token) and Spoolman (ingress) with the options' address and token."""
-    ha = homeassist.HomeAssistant(cfg.get("ha_url", ""), cfg.get("ha_token", ""),
-                                  cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON)
-    if not ha.configured:
-        return ["Home Assistant: sin configurar (Spoolman y sensores apagados)"]
+    """Lines checking Home Assistant (token) and Spoolman (its own address, or HA's ingress) with the options."""
+    ha = homeassist.from_config(cfg)
+    if not ha.spoolman_ready:
+        ha.spoolman_url = homeassist.find_local()
+    if not ha.spoolman_ready:
+        return ["Spoolman: no lo encuentro en este PC (instálalo con Spoolman-Setup.exe, mira la wiki «Bobinas y"
+                " Spoolman»); sin él, Kobra 4 Server sigue contando los gramos"]
     out = []
-    try:
-        ha.set_state("sensor.kobra4_prueba", "ok", {"friendly_name": "Kobra 4 prueba de conexión"})
-        out.append("Home Assistant: token correcto ✔")
-    except homeassist.HAError as e:
-        out.append(f"Home Assistant: {e}")
+    if ha.configured:
+        try:
+            ha.set_state("sensor.kobra4_prueba", "ok", {"friendly_name": "Kobra 4 prueba de conexión"})
+            out.append("Home Assistant: token correcto ✔")
+        except homeassist.HAError as e:
+            out.append(f"Home Assistant: {e}")
+    else:
+        pass  # Home Assistant is optional (only the sensor.kobra4_* sensors)
+    if ha.spoolman_url:
+        out.append(f"Spoolman en {ha.spoolman_url}")
     try:
         health = ha.spoolman("GET", "/health")
         spools_now = ha.spoolman("GET", "/spool?allow_archived=false") or []

@@ -6,7 +6,11 @@ house. So nothing opens a port: with an HA long-lived token,
      (`/addons/<slug>/info`) and an ingress session (`/ingress/session`);
   2. Spoolman's REST API is then `https://<ha>/<ingress entry>/api/v1/...` with the cookie `ingress_session=<session>`.
 The WebSocket client is a small standard-library one (RFC 6455: masked text frames out, plain frames in).
-Sensors go through HA's REST API: `POST /api/states/sensor.kobra4_*`."""
+Sensors go through HA's REST API: `POST /api/states/sensor.kobra4_*`.
+
+Without Home Assistant, Spoolman can also run on its own (Docker or its standalone install, on this PC or another one
+at home): with `spoolman_url` (e.g. http://localhost:7912) its API is called straight at that address, no HA involved;
+the HA sensors then stay off unless HA is set up too."""
 
 import base64
 import http.client
@@ -26,6 +30,7 @@ import urllib.request
 import winhttp
 
 SPOOLMAN_ADDON = "2c829f0e_spoolman_ingress"
+SPOOLMAN_PORT = 7912  # Spoolman's usual port when it runs on its own (Docker: -p 7912:8000)
 CONNECT_TRIES = 3  # attempts to open a connection to Home Assistant before giving up
 RETRY_WAIT = (2, 5)  # s before the 2nd and 3rd attempts: the Nabu Casa tunnel takes a few seconds to come back
 SESSION_AGE = 600  # s an ingress session is reused (HA lets an unused one expire after 15 min)
@@ -140,8 +145,9 @@ class HomeAssistant:
     """url: the HA address (the Nabu Casa one, https://xxxx.ui.nabu.casa); token: a long-lived access token of an
     administrator (the Supervisor calls need one)."""
 
-    def __init__(self, url: str, token: str, addon: str = SPOOLMAN_ADDON):
+    def __init__(self, url: str, token: str, addon: str = SPOOLMAN_ADDON, spoolman_url: str = ""):
         self.url = (url or "").strip().rstrip("/")
+        self.spoolman_url = direct_url(spoolman_url)
         self.token = (token or "").strip()
         self.addon = (addon or SPOOLMAN_ADDON).strip()
         self._ingress = ("", "", 0.0)  # (entry, session, when)
@@ -174,7 +180,37 @@ class HomeAssistant:
 
     @property
     def configured(self) -> bool:
+        """Home Assistant itself is set up (the sensors need it)."""
         return bool(self.url.startswith(("http://", "https://")) and self.token)
+
+    @property
+    def spoolman_ready(self) -> bool:
+        """Spoolman can be reached: at its own address, or through Home Assistant."""
+        return bool(self.spoolman_url) or self.configured
+
+    def _spoolman_direct(self, method: str, path: str, body=None):
+        """Spoolman at its own address (no HA, usually on the home network: plain HTTP, a new connection each
+        time). Raises HAError / HAOffline like spoolman()."""
+        req = urllib.request.Request(f"{self.spoolman_url}/api/v1{path}", method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": "Kobra4Server"})
+        for attempt in range(CONNECT_TRIES if method == "GET" else 1):
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    data = resp.read()
+                return json.loads(data) if data.strip() else None
+            except urllib.error.HTTPError as e:
+                if e.code in (502, 503, 504):
+                    raise HAOffline(f"Spoolman no responde ({e.code})")
+                raise HAError(f"Spoolman respondió {e.code}")
+            except ValueError as e:
+                raise HAError(f"No se pudo hablar con Spoolman: {e}")
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                error = e
+                if method != "GET" or attempt + 1 >= CONNECT_TRIES:
+                    break
+                time.sleep(RETRY_WAIT[attempt])
+        raise HAOffline(f"Spoolman no responde en {self.spoolman_url} ({error})")
 
     def ws_calls(self, calls: list) -> list:
         """Runs several WebSocket commands in one connection; their results in order. Raises HAError."""
@@ -285,6 +321,8 @@ class HomeAssistant:
 
     def spoolman(self, method: str, path: str, body=None):
         """Spoolman's REST API (path after /api/v1, e.g. "/spool"). Raises HAError."""
+        if self.spoolman_url:
+            return self._spoolman_direct(method, path, body)
         dropped = 0
         attempt = 0
         while True:
@@ -322,6 +360,57 @@ class HomeAssistant:
             raise HAError(f"Home Assistant respondió {e.code}" + (" (¿token?)" if e.code == 401 else ""))
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             raise HAOffline(f"No se pudo hablar con Home Assistant: {e}")
+
+
+def direct_url(text: str) -> str:
+    """The Spoolman address the user typed, cleaned: "localhost:7912", "192.168.1.20" or "http://x:7912/" →
+    "http://localhost:7912"…; its own port when none is given; "" when empty."""
+    text = (text or "").strip().rstrip("/")
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    parts = urllib.parse.urlsplit(text)
+    if not parts.hostname:
+        return ""
+    path = parts.path.rstrip("/")
+    for tail in ("/api/v1", "/api"):  # someone pasted the API address
+        if path.endswith(tail):
+            path = path[: -len(tail)]
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    port = parts.port or (None if parts.scheme == "https" or path else SPOOLMAN_PORT)
+    return f"{parts.scheme}://{host}" + (f":{port}" if port else "") + path
+
+
+def for_phone(spoolman_url: str, host: str) -> str:
+    """The Spoolman address for the app: "localhost" is this PC, which the phone reaches by the name or address it
+    used for this request (its Host header)."""
+    url = direct_url(spoolman_url)
+    parts = urllib.parse.urlsplit(url)
+    if not url or parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return url
+    pc = urllib.parse.urlsplit("//" + (host or "")).hostname
+    if not pc or pc in ("localhost", "127.0.0.1", "::1"):
+        return url
+    pc = f"[{pc}]" if ":" in pc else pc
+    return f"{parts.scheme}://{pc}" + (f":{parts.port}" if parts.port else "") + parts.path
+
+
+LOCAL_SPOOLMAN = f"http://localhost:{SPOOLMAN_PORT}"
+
+
+def find_local(timeout: float = 1.5) -> str:
+    """LOCAL_SPOOLMAN when Spoolman answers there (the Spoolman installer for Windows, or Docker on this PC), else ""."""
+    try:
+        with urllib.request.urlopen(LOCAL_SPOOLMAN + "/api/v1/health", timeout=timeout) as r:
+            return LOCAL_SPOOLMAN if json.loads(r.read() or b"{}").get("status") == "healthy" else ""
+    except (OSError, ValueError, http.client.HTTPException):
+        return ""
+
+
+def from_config(cfg: dict) -> "HomeAssistant":
+    return HomeAssistant(cfg.get("ha_url", ""), cfg.get("ha_token", ""),
+                         cfg.get("spoolman_addon") or SPOOLMAN_ADDON, cfg.get("spoolman_url", ""))
 
 
 # ---- Spoolman data ----
