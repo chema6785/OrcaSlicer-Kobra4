@@ -291,6 +291,15 @@ En el PC de chema6785 (Windows) Python se llama con **`py`**, no con `python` (p
 - `py k4gui.py` abre el programa sin compilar (QR y bandeja con `pip install qrcode pillow pystray`).
 - `py k4server.py --check` comprueba token, impresora, ranuras y recetas con `config.json`.
 
+## Pendiente para la próxima release (chema6785 lo pidió el 2026-12-23)
+
+- El `Spoolman-Setup.exe` de la v31 es anterior a `c6fe2acf` (app sin precompilar: el primer arranque tarda minutos).
+  La próxima release debe llevar el de una compilación de `main` con ese commit (arranca en segundos).
+- La rama `ccr-cc2e6432-068w3t` no tiene `c6fe2acf`: fusiona `main` en ella antes de sacar nada de ahí.
+- Las sesiones de Claude no pueden crear ni editar releases (403): chema6785 las publica y sube los ficheros a mano;
+  dale los enlaces a las compilaciones.
+- Cuando esté hecho, borra esta sección.
+
 ## Mantener el fork
 
 chema6785 decidió (2026-12-08) mantener el fork por su cuenta, sin esperar a JeyciHouses1986:
