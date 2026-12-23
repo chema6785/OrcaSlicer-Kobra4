@@ -354,7 +354,8 @@ final class Cloud {
         return out;
     }
 
-    private static JSONArray aceUnits(JSONObject info) throws JSONException {
+    /** With the printer off the cloud keeps the last readings (even "drying"): blank them and mark the units offline. */
+    private static JSONArray aceUnits(JSONObject info, boolean online) throws JSONException {
         Object boxes = info.opt("multi_color_box");
         JSONArray units = boxes instanceof JSONArray ? (JSONArray) boxes : new JSONArray(), out = new JSONArray();
         if (boxes instanceof JSONObject) units.put(boxes);
@@ -362,10 +363,11 @@ final class Cloud {
             JSONObject box = units.optJSONObject(i);
             if (box == null) continue;
             JSONObject d = box.optJSONObject("drying_status");
+            if (!online) { box = new JSONObject().putOpt("id", box.opt("id")); d = null; }
             out.put(new JSONObject().put("id", num(box.opt("id"), i)).put("index", i).put("temp", num(box.opt("temp"), -1))
                     .put("humidity", num(box.opt("humidity"), -1)).put("drying", d != null && num(d.opt("status"), 0) == 1)
                     .put("dry_temp", d == null ? 0 : num(d.opt("target_temp"), 0))
-                    .put("dry_remain", d == null ? 0 : num(d.opt("remain_time"), 0)));
+                    .put("dry_remain", d == null ? 0 : num(d.opt("remain_time"), 0)).put("offline", !online));
         }
         return out;
     }
@@ -375,6 +377,7 @@ final class Cloud {
         if (minutes > 0 && (temp < 35 || temp > 70 || minutes < 30 || minutes > 24 * 60))
             throw new CloudException("Temperatura entre 35 y 70 °C y tiempo entre 30 min y 24 h");
         JSONObject st = status(c);
+        if (!st.optBoolean("online")) throw new CloudException("La impresora está apagada o sin conexión");
         try {
             JSONObject unit = st.getJSONArray("ace").optJSONObject(index);
             if (unit == null) throw new CloudException("Ese ACE no existe");
@@ -439,12 +442,12 @@ final class Cloud {
             Object data = call(c, "GET", "/v2/printer/info?id=" + URLEncoder.encode(id, "UTF-8"), null);
             JSONObject info = data instanceof JSONObject ? (JSONObject) data : new JSONObject();
             JSONObject par = info.optJSONObject("parameter");
-            boolean busy = num(p.opt("is_printing"), 0) == 2;
+            boolean busy = num(p.opt("is_printing"), 0) == 2, online = num(p.opt("device_status"), 0) == 1;
             JSONObject out = new JSONObject().put("id", id).put("name", p.optString("name"))
-                    .put("online", num(p.opt("device_status"), 0) == 1).put("busy", busy)
+                    .put("online", online).put("busy", busy)
                     .put("nozzle", par == null ? -1 : num(par.opt("curr_nozzle_temp"), -1))
                     .put("bed", par == null ? -1 : num(par.opt("curr_hotbed_temp"), -1))
-                    .put("slots", slots(info)).put("ace", aceUnits(info));
+                    .put("slots", slots(info)).put("ace", aceUnits(info, online));
             JSONObject left = spoolsLeft(c);
             JSONArray sl = out.getJSONArray("slots");
             for (int i = 0; i < sl.length(); i++) {

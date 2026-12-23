@@ -181,8 +181,9 @@ def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: b
             "ams_info": ams_info, "settings": None}
 
 
-def parse_ace_units(printer_info) -> list:
-    """Each ACE unit's temperature, humidity and drying state. Port of AnycubicCloud::parse_ace_units."""
+def parse_ace_units(printer_info, online: bool = True) -> list:
+    """Each ACE unit's temperature, humidity and drying state. Port of AnycubicCloud::parse_ace_units.
+    With the printer off the cloud keeps its last readings (even "drying"), so they are blanked and marked offline."""
     boxes = printer_info.get("multi_color_box") if isinstance(printer_info, dict) else None
     if boxes is None:
         return []
@@ -191,10 +192,12 @@ def parse_ace_units(printer_info) -> list:
         if not isinstance(box, dict):
             continue
         drying = box.get("drying_status") if isinstance(box.get("drying_status"), dict) else {}
+        if not online:
+            box, drying = {"id": box.get("id")}, {}
         units.append({"id": _int(box.get("id"), i), "index": i, "temp": _int(box.get("temp"), -1),
                       "humidity": _int(box.get("humidity"), -1), "drying": _int(drying.get("status")) == 1,
                       "dry_temp": _int(drying.get("target_temp")), "dry_minutes": _int(drying.get("duration")),
-                      "dry_remain": _int(drying.get("remain_time"))})
+                      "dry_remain": _int(drying.get("remain_time")), "offline": not online})
     return units
 
 

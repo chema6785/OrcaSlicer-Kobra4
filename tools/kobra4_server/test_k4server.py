@@ -144,6 +144,8 @@ class Progress(unittest.TestCase):
                                      "drying_status": {"status": 1, "target_temp": 45, "duration": 240, "remain_time": 95}}]}
         unit = ac.parse_ace_units(info)[0]
         self.assertEqual((unit["humidity"], unit["drying"], unit["dry_temp"], unit["dry_remain"]), (38, True, 45, 95))
+        off = ac.parse_ace_units(info, online=False)[0]  # printer off: the cloud's last "drying" is stale
+        self.assertEqual((off["id"], off["humidity"], off["temp"], off["drying"], off["offline"]), (0, -1, -1, False, True))
         self.assertEqual(ac.ace_drying_order("42", 0, 55, 240)["data"]["multi_color_box"][0]["drying_status"],
                          {"duration": 240, "remain_time": None, "status": 1, "target_temp": 55})
         self.assertEqual(ac.ace_slot_order("42", 0, 2, "PETG", [255, 136, 0])["data"]["multi_color_box"][0]["slots"],

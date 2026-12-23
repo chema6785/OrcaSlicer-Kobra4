@@ -135,7 +135,12 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v31 en pruebas (2026-12-12)
+## Estado actual: v32 en `main` (2026-12-23)
+
+La v32 es la v31 (ya en `main`) más: con la impresora apagada el ACE sale «sin datos» (la nube guarda la última
+lectura, incluso «secando») y no se puede mandar secar; y el instalador de Spoolman con la app precompilada.
+
+### Antes: v31 (2026-12-12)
 
 La v31 es la v30 más Spoolman en el PC (`Spoolman-Setup.exe`, sin Home Assistant ni Docker), «Mis impresiones» que reemplaza la copia anterior del mismo modelo y los enlaces de descarga a las Releases (v30 publicada como pre-release con el Orca, el .exe, la app y el plugin).
 

@@ -52,7 +52,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "31"
+VERSION = "32"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1125,7 +1125,7 @@ class Jobs:
         slots = ac.parse_ace_slots(info)
         nozzle, bed = ac.temperatures(info)
         status = {"id": printer.id, "name": printer.name, "online": printer.online, "busy": printer.busy,
-                  "nozzle": nozzle, "bed": bed, "job": None, "ace": ac.parse_ace_units(info),
+                  "nozzle": nozzle, "bed": bed, "job": None, "ace": ac.parse_ace_units(info, printer.online),
                   "slots": [{"slot": s.index + 1, "loaded": s.loaded, "type": s.material_type,
                              "color": "#" + "".join(f"{c:02X}" for c in s.rgb)} for s in slots]}
         left = self._slot_left()
@@ -1219,6 +1219,8 @@ class Jobs:
 
     def dry(self, unit_index: int, temp: int, minutes: int) -> dict:
         status = self.printer_status(max_age=0)
+        if not status["online"]:
+            raise ValueError("La impresora está apagada o sin conexión")
         unit = self._unit(status, unit_index)
         if minutes and not (35 <= temp <= 70 and 30 <= minutes <= 24 * 60):
             raise ValueError("Temperatura entre 35 y 70 °C y tiempo entre 30 min y 24 h")
@@ -2182,11 +2184,12 @@ async function saveSpool(n){const r=await fetch('/api/spools',{method:'POST',hea
  if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Gramos guardados ✔</div>';loadPrinter()}
 async function saveSlot(n){const r=await fetch('/api/ace/slot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,type:$('emat').value,color:$('ecol').value})});
  if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Guardado ✔ (tarda unos segundos en verse)</div>';setTimeout(loadPrinter,4000)}
-function drawAce(units){$('ace').innerHTML=units.map(u=>{const h=humid.find(x=>x.unit==u.index);return `<div class=ace><b>ACE ${u.index+1}</b> · 💧 ${u.humidity>=0?u.humidity+' %':'—'}${u.temp>=0?' · '+u.temp+' °C':''}<br>`+
+function drawAce(units){$('ace').innerHTML=units.map(u=>{const h=humid.find(x=>x.unit==u.index);return `<div class=ace><b>ACE ${u.index+1}</b>`+(u.offline?' · <span class=st>sin datos: la impresora está apagada</span></div>':
+ ` · 💧 ${u.humidity>=0?u.humidity+' %':'—'}${u.temp>=0?' · '+u.temp+' °C':''}<br>`+
  (h&&!u.drying?`<div class=err>${esc(h.text)}</div>`:'')+
  (u.drying?`<span class=okc>Secando a ${u.dry_temp} °C${u.dry_remain>0?' · quedan '+hm(u.dry_remain):''}</span> <button class=bad style="padding:6px 10px" onclick="dry(${u.index},0)">Parar</button>`:
  `<div class=form><select id=dt${u.index}><option value=45>PLA 45 °C</option><option value=50>TPU 50 °C</option><option value=55>PETG 55 °C</option><option value=60>ABS/ASA 60 °C</option></select>
- <select id=dh${u.index}>${[2,4,6,8,12].map(n=>`<option value=${n} ${n==(h?Math.round(h.minutes/60):4)?'selected':''}>${n} h</option>`).join('')}</select><button class=sec onclick="dry(${u.index},1)">♨️ Secar</button></div>`)+'</div>'}).join('');
+ <select id=dh${u.index}>${[2,4,6,8,12].map(n=>`<option value=${n} ${n==(h?Math.round(h.minutes/60):4)?'selected':''}>${n} h</option>`).join('')}</select><button class=sec onclick="dry(${u.index},1)">♨️ Secar</button></div>`)+'</div>')}).join('');
  units.forEach(u=>{const h=humid.find(x=>x.unit==u.index),t=$('dt'+u.index);if(h&&t)t.value=String(h.temp)})}
 async function dry(i,on){const body=on?{unit:i,temp:+$('dt'+i).value,minutes:+$('dh'+i).value*60}:{unit:i,temp:0,minutes:0};
  const r=await fetch('/api/ace/dry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
