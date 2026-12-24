@@ -50,6 +50,7 @@ ctest --test-dir ./tests/fff_print -C Release
 - GUI: `src/slic3r/GUI/`
 - Core algorithms: `src/libslic3r/` (GCode/, Fill/, Support/, Geometry/, Format/, Arachne/)
 - Printer profiles: `resources/profiles/[manufacturer].json`
+- System map (what each piece is, what it touches, what breaks if you change it; in Spanish): [docs/map/AGENTS.md](docs/map/AGENTS.md)
 
 ## Critical Constraints
 
