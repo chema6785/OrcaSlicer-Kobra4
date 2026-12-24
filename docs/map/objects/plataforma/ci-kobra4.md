@@ -15,7 +15,7 @@ Cuatro workflows del fork, cada uno con sus rutas.
 
 ## Por qué es así
 
-El dueño no compila nada: un empuje a `main` publica en Releases lo que instala. Por eso empujar a `main` es entregar una versión.
+El dueño no compila nada: un empuje a `main` compila lo que instala y lo deja como artefacto de la ejecución (la release la publica a mano). Por eso empujar a `main` es entregar una versión.
 
 ## Forma
 
@@ -30,7 +30,7 @@ El dueño no compila nada: un empuje a `main` publica en Releases lo que instala
 
 ## Si cambias esto
 
-- **Afecta:** lo que se descarga desde Releases; la firma del APK depende de dos secretos del repositorio
+- **Afecta:** los artefactos que se descargan y luego se suben a Releases; la firma del APK depende de dos secretos del repositorio
 - **No afecta:** ramas que no sean `main`, salvo pull requests y la rama escrita en cada workflow
 
 ## Ver

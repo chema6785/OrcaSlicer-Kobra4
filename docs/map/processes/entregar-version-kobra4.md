@@ -10,11 +10,11 @@ verified: 2026-12-24 @ bdb73d3c
 
 # Entregar una versión de la Kobra 4
 
-Un empuje a `main` compila y publica el .exe y el APK que instala el dueño.
+Un empuje a `main` compila el .exe y el APK que instala el dueño.
 
 ## Entrada → movimiento → salida
 
-Entran cambios probados y un número nuevo. GitHub compila y prueba. Salen los archivos en Releases.
+Entran cambios probados y un número nuevo. GitHub compila y prueba. Salen como artefactos de cada ejecución; el dueño publica la release a mano.
 
 ## Por qué es así
 
@@ -26,7 +26,7 @@ Empujar a `main` es entregar: se pregunta antes. El número va escrito en varios
 2. App `tools/kobra4_android/app/build.gradle:15` (`versionName '`) y `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/BuildConfigInfo.java:5` (`VERSION = `)
 3. Notas en `tools/kobra4_server/README.md`
 4. Probar con `python test_k4server.py` y revisar el JavaScript de la página con `node --check`
-5. Preguntar y empujar a `main`
+5. Preguntar y empujar a `main`; luego, dar los enlaces de los artefactos
 
 ## Si cambias esto
 

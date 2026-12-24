@@ -135,7 +135,13 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v32 en `main` (2026-12-23)
+## Estado actual: v33 en `main` (2026-12-24)
+
+La v33 es la v32 más: casillas «Compensar la resonancia» y «Calibrar el flujo» en la página del móvil y en la app sin PC
+(como en el diálogo de Orca; apagadas de serie, sin probar aún con la impresora), y el mapa del proyecto en `docs/map/`
+(empieza por su `AGENTS.md`). Falta añadir las casillas a la wiki.
+
+### Antes: v32 (2026-12-23)
 
 La v32 es la v31 (ya en `main`) más: con la impresora apagada el ACE sale «sin datos» (la nube guarda la última
 lectura, incluso «secando») y no se puede mandar secar; y el instalador de Spoolman con la app precompilada.
