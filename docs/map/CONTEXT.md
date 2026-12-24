@@ -10,7 +10,7 @@ piezas principales, no cada archivo.
 
 - **live**: en vigor.
 - **leftover**: sigue en el código pero no es el camino actual ([SLA](objects/nucleo/impresion-sla.md)).
-- **ghost**: existe y nadie lo usa ([mrgtmp0](objects/gui/webviewdialog-temporal.md)). Si tu búsqueda acaba ahí, vuelve.
+- **ghost**: existe y nadie lo usa. Ahora no hay ninguno.
 
 ## Cuánto fiarse
 
@@ -18,12 +18,9 @@ piezas principales, no cada archivo.
 buenas y que «Afecta» no se ha seguido llamada a llamada. El fork se añade sobre un upstream que se mueve: las fichas de
 `nucleo` y `gui` envejecen con cada fusión.
 
-## Reglas que ya no se cumplen del todo
+## Reglas que no se cumplen del todo
 
-- «Un protocolo, tres copias iguales»: la orden de impresión de Python y Java no envía compensación de vibraciones ni
-  calibración de flujo, y la de C++ sí.
 - «La tabla de secado es una»: hay dos, `tools/kobra4_server/ace_watch.py` y `sinpc.html`. Hoy coinciden.
-- `tools/kobra4_server/CLAUDE.md` nombra una rama de trabajo antigua y un tamaño de `k4server.py` que ya no es el real.
 
 ## Mantenerlo
 

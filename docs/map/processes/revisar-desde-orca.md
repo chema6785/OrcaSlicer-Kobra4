@@ -23,7 +23,7 @@ Hacerlo en el hilo del evento congelaría Orca. Pasar la ruta y no el archivo va
 ## Pasos
 
 1. Llega el evento `tools/kobra4_server/orca_plugin/kobra4_review_any.py:356` (`def on_lifecycle_event(`)
-2. El servidor revisa `tools/kobra4_server/k4server.py:915` (`def orca_review(`)
+2. El servidor revisa `tools/kobra4_server/k4server.py:918` (`def orca_review(`)
 3. Aplicar un arreglo `tools/kobra4_server/orca_plugin/kobra4_review_any.py:393` (`def apply_fix(self)`)
 
 ## Si cambias esto

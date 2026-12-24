@@ -19,8 +19,8 @@ Un solo .exe sin recursos que extraer. El precio es que Python no detecta errore
 
 ## Forma
 
-- Página: `tools/kobra4_server/k4server.py:2017` (`PAGE = r"""`), hasta `tools/kobra4_server/k4server.py:2465` (`MANIFEST = {`)
-- Página de la cámara (WebRTC de Agora): `tools/kobra4_server/k4server.py:2475` (`CAMERA_PAGE = r"""`)
+- Página: `tools/kobra4_server/k4server.py:2025` (`PAGE = r"""`), hasta `tools/kobra4_server/k4server.py:2478` (`MANIFEST = {`)
+- Página de la cámara (WebRTC de Agora): `tools/kobra4_server/k4server.py:2488` (`CAMERA_PAGE = r"""`)
 - Visor 3D, otra cadena servida en `/viewer.js`: `tools/kobra4_server/viewer.py:6` (`VIEWER_JS`)
 
 ## Conectado con

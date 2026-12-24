@@ -21,7 +21,7 @@ El identificador de la etiqueta queda en el comentario y en el campo extra `nfc`
 
 - Alta: `tools/kobra4_server/nfc_spools.py:141` (`def add(spoolman`)
 - Colores oficiales: `tools/kobra4_server/nfc_spools.py:23` (`ANYCUBIC_COLOURS = {`)
-- Si Spoolman no contesta, espera en cola: `tools/kobra4_server/k4server.py:675` (`def nfc_flush(self)`)
+- Si Spoolman no contesta, espera en cola: `tools/kobra4_server/k4server.py:678` (`def nfc_flush(self)`)
 
 ## Conectado con
 

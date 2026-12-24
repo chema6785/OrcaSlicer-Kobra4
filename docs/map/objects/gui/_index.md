@@ -20,4 +20,3 @@
 - [Tareas (`Job`, `Worker`)](tareas-gui.md) - ordenar, orientar e imprimir en un hilo aparte (cited)
 - [Ventana principal (`MainFrame`)](ventana-principal.md) - pestañas, menús y botones de laminar e imprimir (cited)
 - [Vista previa (`GCodeViewer`)](visor-gcode.md) - dibuja el G-code por capas, tipos, velocidad o caudal (cited)
-- [`mrgtmp0`](webviewdialog-temporal.md) - resto de una fusión, versionado por error (verified)

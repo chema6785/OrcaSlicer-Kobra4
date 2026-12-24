@@ -159,12 +159,15 @@ def rgb_from_hex(colour: str) -> list:
 
 
 def start_print_order(printer_id: str, file_id: int, mapping: list, timelapse: bool = False,
-                      auto_leveling: bool = False, delete_after: bool = True) -> dict:
+                      auto_leveling: bool = False, delete_after: bool = True, vibration_compensation: bool = False,
+                      flow_calibration: bool = False) -> dict:
     """mapping: list of dicts with paint_index, ams_index, material_type, paint_color, ams_color."""
     data = {
         "filetype": 0, "file_key": "", "file_name": "",
         "task_settings": {"ai_detect": 0, "camera_timelapse": 1 if timelapse else 0,
-                          "auto_leveling": 1 if auto_leveling else 0},
+                          "auto_leveling": 1 if auto_leveling else 0,
+                          "vibration_compensation": 1 if vibration_compensation else 0,
+                          "flow_calibration": 1 if flow_calibration else 0},
         "file_id": file_id, "hollow_param": None,
         # A temporary cloud file is removed once printed; one from the user's cloud files stays
         "is_delete_file": 1 if delete_after else 0,
@@ -531,8 +534,10 @@ class Client:
         return self.call("POST", "/work/operation/sendOrder", order)
 
     def start_print(self, printer_id: str, file_id: int, mapping: list, timelapse: bool = False,
-                    auto_leveling: bool = False, delete_after: bool = True):
-        order = start_print_order(printer_id, file_id, mapping, timelapse, auto_leveling, delete_after)
+                    auto_leveling: bool = False, delete_after: bool = True, vibration_compensation: bool = False,
+                    flow_calibration: bool = False):
+        order = start_print_order(printer_id, file_id, mapping, timelapse, auto_leveling, delete_after,
+                                  vibration_compensation, flow_calibration)
         for attempt in range(1, FILE_READ_ATTEMPTS + 1):
             try:
                 return self.send_order(order)

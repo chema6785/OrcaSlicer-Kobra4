@@ -69,6 +69,17 @@ class CloudHelpers(unittest.TestCase):
         self.assertIsNone(ac.start_print_order("123", 9, [])["ams_info"])
         self.assertEqual(o["data"]["task_settings"]["auto_leveling"], 0)
         self.assertEqual(ac.start_print_order("1", 2, [], auto_leveling=True)["data"]["task_settings"]["auto_leveling"], 1)
+        self.assertEqual((o["data"]["task_settings"]["vibration_compensation"], o["data"]["task_settings"]["flow_calibration"]),
+                         (0, 0))
+
+    def test_start_print_passes_every_choice(self):
+        client, sent = ac.Client("t"), []
+        client.send_order = sent.append
+        for vibration, flow in ((True, False), (False, True)):
+            client.start_print("1", 2, [], vibration_compensation=vibration, flow_calibration=flow)
+            self.assertEqual(sent[-1]["data"]["task_settings"],
+                             {"ai_detect": 0, "camera_timelapse": 0, "auto_leveling": 0,
+                              "vibration_compensation": int(vibration), "flow_calibration": int(flow)})
 
     def test_statistics_block(self):
         gcode = ["; estimated printing time (normal mode) = 1h 2m 3s\n", "; total layers count = 50\n",
@@ -117,6 +128,9 @@ class PhoneChoices(unittest.TestCase):
         self.assertEqual((r["filament"], r["slot"], r["enable_support"], r["support_type"]), ("auto", 3, "1", "tree(auto)"))
         self.assertEqual((r["sparse_infill_density"], r["brim_type"], r["scale"], r["auto_leveling"]),
                          ("35%", "no_brim", 1.5, False))
+        self.assertNotIn("flow_calibration", r)
+        r = self.k.resolve_recipe(self.cfg, {"vibration": True, "flow": False})
+        self.assertEqual((r["vibration_compensation"], r["flow_calibration"]), (True, False))
 
     def test_recipe_shortcut_keeps_its_presets(self):
         r = self.k.resolve_recipe(self.cfg, {"recipe": "PETG 0.4 resistente", "slot": "auto", "scale": "100"})

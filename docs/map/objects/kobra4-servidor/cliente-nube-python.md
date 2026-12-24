@@ -19,11 +19,11 @@ Anycubic no documenta esta API; firma y constantes vienen del proyecto anycubic-
 
 ## Forma
 
-- Cliente: `tools/kobra4_server/anycubic_cloud.py:432` (`class Client:`)
+- Cliente: `tools/kobra4_server/anycubic_cloud.py:435` (`class Client:`)
 - Cabeceras firmadas: `tools/kobra4_server/anycubic_cloud.py:43` (`def request_headers(`)
-- Orden de impresión: `tools/kobra4_server/anycubic_cloud.py:161` (`def start_print_order(`). Envía detección por IA, timelapse y nivelación; el C++ envía además compensación de vibraciones y calibración de flujo
-- Reparto de ranuras: `tools/kobra4_server/anycubic_cloud.py:398` (`def auto_slot_mapping(`)
-- Bloque de estadísticas que lee la nube: `tools/kobra4_server/anycubic_cloud.py:309` (`def statistics_block(`)
+- Orden de impresión: `tools/kobra4_server/anycubic_cloud.py:161` (`def start_print_order(`); las opciones previas (nivelación, resonancia, flujo, timelapse) son las mismas que en C++
+- Reparto de ranuras: `tools/kobra4_server/anycubic_cloud.py:401` (`def auto_slot_mapping(`)
+- Bloque de estadísticas que lee la nube: `tools/kobra4_server/anycubic_cloud.py:312` (`def statistics_block(`)
 
 ## Conectado con
 

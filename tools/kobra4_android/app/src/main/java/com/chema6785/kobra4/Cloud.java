@@ -621,8 +621,9 @@ final class Cloud {
     }
 
     /** Prints a G-code that is already in the cloud (it stays there). Returns the slots used, as text. */
-    static String print(Context c, int fileId, String url, int preferSlot, boolean level) throws CloudException {
-        return print(c, fileId, url, null, null, "", preferSlot, level, true);
+    static String print(Context c, int fileId, String url, int preferSlot, boolean level, boolean vibration, boolean flow)
+            throws CloudException {
+        return print(c, fileId, url, null, null, "", preferSlot, level, vibration, flow, true);
     }
 
     static final String SHORT = "⚠️ Filamento justo";
@@ -630,7 +631,7 @@ final class Cloud {
     /** paint: the G-code's filaments when known (saved prints), else read from url. usage ([{"type","grams"}]) and
      * name: to check the grams left on the spools (unless force) and to tell the PC which slots it used. */
     static String print(Context c, long fileId, String url, JSONArray paint, JSONArray usage, String name, int preferSlot,
-                        boolean level, boolean force) throws CloudException {
+                        boolean level, boolean vibration, boolean flow, boolean force) throws CloudException {
         JSONObject st = status(c);
         if (!st.optBoolean("online")) throw new CloudException("La impresora «" + st.optString("name") + "» no está conectada");
         if (st.optBoolean("busy")) throw new CloudException("La impresora «" + st.optString("name") + "» está ocupada con otra impresión");
@@ -643,7 +644,8 @@ final class Cloud {
                 if (!short_.isEmpty()) throw new CloudException(SHORT + ": " + short_ + ".");
             }
             JSONObject data = new JSONObject().put("filetype", 0).put("file_key", "").put("file_name", "")
-                    .put("task_settings", new JSONObject().put("ai_detect", 0).put("camera_timelapse", 0).put("auto_leveling", level ? 1 : 0))
+                    .put("task_settings", new JSONObject().put("ai_detect", 0).put("camera_timelapse", 0).put("auto_leveling", level ? 1 : 0)
+                            .put("vibration_compensation", vibration ? 1 : 0).put("flow_calibration", flow ? 1 : 0))
                     .put("file_id", fileId).put("hollow_param", JSONObject.NULL).put("is_delete_file", 0).put("matrix", "")
                     .put("project_type", 1).put("punching_param", JSONObject.NULL).put("slice_param", JSONObject.NULL)
                     .put("slice_size", JSONObject.NULL).put("template_id", 0);

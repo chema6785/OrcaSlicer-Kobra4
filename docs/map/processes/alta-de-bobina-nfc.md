@@ -23,9 +23,9 @@ Buscar antes por identificador evita duplicados; la cola evita perder una lectur
 ## Pasos
 
 1. Leer `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/MainActivity.java:188` (`private void onTag(Tag tag)`)
-2. Con PC `tools/kobra4_server/k4server.py:634` (`def add_nfc_spool(`), sin PC `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/Spoolman.java:289` (`static JSONObject addTag(`)
+2. Con PC `tools/kobra4_server/k4server.py:637` (`def add_nfc_spool(`), sin PC `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/Spoolman.java:289` (`static JSONObject addTag(`)
 3. Crear o encontrar `tools/kobra4_server/nfc_spools.py:141` (`def add(spoolman`)
-4. Reintentar lo pendiente `tools/kobra4_server/k4server.py:675` (`def nfc_flush(self)`)
+4. Reintentar lo pendiente `tools/kobra4_server/k4server.py:678` (`def nfc_flush(self)`)
 
 ## Si cambias esto
 

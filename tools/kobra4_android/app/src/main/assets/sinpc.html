@@ -32,7 +32,9 @@ lo que ya está laminado en tu nube de Anycubic. Para laminar algo nuevo hace fa
 <div class="card"><div class="row" style="justify-content:space-between"><b>☁️ Tu nube de Anycubic</b>
 <button class="sec" onclick="loadFiles()">↻</button></div>
 <div class="row st" style="margin-top:8px">Ranura: <select id="slot"><option value="0">automática (por material y color)</option></select>
-<label><input type="checkbox" id="level"> Nivelar antes</label></div>
+<label><input type="checkbox" id="level"> Nivelar antes</label>
+<label><input type="checkbox" id="vibration"> Compensar resonancia</label>
+<label><input type="checkbox" id="flow"> Calibrar flujo</label></div>
 <div id="msg" style="margin-top:6px"></div><div id="files"><span class="st">Cargando…</span></div></div>
 <div class="card"><details id="histd" ontoggle="if(this.open)loadHistory()"><summary><b>📜 Historial</b></summary><div id="hist"><span class="st">Cargando…</span></div></details></div>
 <script>
@@ -109,7 +111,7 @@ function drawSaved(){const q=($('ssearch').value||'').trim().toLowerCase();const
 function printSaved(id,force){const x=saved.find(z=>z.id==id);
  if(!force&&!bedOk('¿Imprimir «'+x.name+'»? Comprueba que la cama está libre.'))return;
  $('msg').innerHTML='<span class=st>Mandando a la impresora…</span>';document.querySelectorAll('button').forEach(b=>b.disabled=true);
- later(()=>{let again=false;try{const used=ask(()=>Kobra4App.cloudPrintSaved(id,+$('slot').value,$('level').checked,!!force));
+ later(()=>{let again=false;try{const used=ask(()=>Kobra4App.cloudPrintSaved(id,+$('slot').value,$('level').checked,$('vibration').checked,$('flow').checked,!!force));
    $('msg').innerHTML='<span class=okc>🖨️ Imprimiendo «'+esc(x.name)+'» ('+esc(used)+')</span>'}
   catch(e){if(!force&&e.message.startsWith('⚠️ Filamento justo')&&confirm(e.message+'\n\n¿Imprimir de todas formas?'))again=true;
    else $('msg').innerHTML='<span class=err>'+esc(e.message)+'</span>'}
@@ -129,7 +131,7 @@ function drawFiles(){const ok=files.filter(f=>f.printable);
 function printFile(id){const f=files.find(x=>x.id==id);
  if(!bedOk('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
  $('msg').innerHTML='<span class=st>Mandando a la impresora…</span>';document.querySelectorAll('button').forEach(b=>b.disabled=true);
- later(()=>{try{const used=ask(()=>Kobra4App.cloudPrint(f.id,f.url||'',+$('slot').value,$('level').checked));
+ later(()=>{try{const used=ask(()=>Kobra4App.cloudPrint(f.id,f.url||'',+$('slot').value,$('level').checked,$('vibration').checked,$('flow').checked));
    $('msg').innerHTML='<span class=okc>🖨️ Imprimiendo ('+esc(used)+')</span>'}
   catch(e){$('msg').innerHTML='<span class=err>'+esc(e.message)+'</span>'}
   document.querySelectorAll('button').forEach(b=>b.disabled=false);loadPrinter()})}

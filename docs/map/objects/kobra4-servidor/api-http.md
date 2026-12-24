@@ -19,10 +19,10 @@ Solo librería estándar, para que el .exe sea pequeño y no haya dependencias. 
 
 ## Forma
 
-- Rutas (busca `path ==`): `tools/kobra4_server/k4server.py:2558` (`def make_handler(`)
-- Autenticación: `tools/kobra4_server/k4server.py:2567` (`def _has_auth(self)`)
-- Descubrimiento por UDP que usa la app: `tools/kobra4_server/k4server.py:3101` (`DISCOVERY_PORT = 8764`)
-- No reutiliza el puerto a propósito: `tools/kobra4_server/k4server.py:3139` (`class _Server(ThreadingHTTPServer)`)
+- Rutas (busca `path ==`): `tools/kobra4_server/k4server.py:2571` (`def make_handler(`)
+- Autenticación: `tools/kobra4_server/k4server.py:2580` (`def _has_auth(self)`)
+- Descubrimiento por UDP que usa la app: `tools/kobra4_server/k4server.py:3114` (`DISCOVERY_PORT = 8764`)
+- No reutiliza el puerto a propósito: `tools/kobra4_server/k4server.py:3152` (`class _Server(ThreadingHTTPServer)`)
 
 ## Conectado con
 

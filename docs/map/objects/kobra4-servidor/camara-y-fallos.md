@@ -19,10 +19,10 @@ La cámara es WebRTC de Agora: solo un navegador puede ver un fotograma. Python 
 
 ## Forma
 
-- Sacar la foto: `tools/kobra4_server/k4server.py:317` (`def camera_snapshot(`)
-- Cerrar todos los navegadores ocultos: `tools/kobra4_server/k4server.py:1820` (`def kill_snapshot_browsers(`)
+- Sacar la foto: `tools/kobra4_server/k4server.py:320` (`def camera_snapshot(`)
+- Cerrar todos los navegadores ocultos: `tools/kobra4_server/k4server.py:1828` (`def kill_snapshot_browsers(`)
 - Detector: `tools/kobra4_server/failwatch.py:135` (`class Watcher:`)
-- Cada cuánto: `tools/kobra4_server/k4server.py:1781` (`PHOTO_EVERY = 300`), `tools/kobra4_server/k4server.py:1783` (`FAIL_EVERY = 90`)
+- Cada cuánto: `tools/kobra4_server/k4server.py:1789` (`PHOTO_EVERY = 300`), `tools/kobra4_server/k4server.py:1791` (`FAIL_EVERY = 90`)
 
 ## Conectado con
 

@@ -60,7 +60,7 @@ dirección `http://192.168…` de casa la página avisa de ello).
 
 **☁️ Mi nube de Anycubic:** los archivos que tienes en tu nube (los subidos desde aquí con "Solo subir a la nube",
 desde Slicer Next o desde la app), con su miniatura, fecha, tamaño y el espacio usado. Los G-code se imprimen con
-**🖨️ Imprimir** (con la ranura elegida arriba y las casillas de nivelar y timelapse; el archivo se queda en la nube),
+**🖨️ Imprimir** (con la ranura elegida arriba y las casillas de nivelar, resonancia, flujo y timelapse; el archivo se queda en la nube),
 los modelos (STL, 3MF…) se laminan con **⚙️ Laminar y ver**, y cualquiera se borra con **🗑️**.
 
 **⭐ Mis impresiones:** todo lo que laminas se guarda en el PC (el G-code, su imagen, el tiempo, los gramos y las
@@ -136,7 +136,8 @@ nube. Para guardar un modelo en Mi nube y reimprimirlo cuando quieras, usa "Solo
   en español y el valor del perfil elegido. Arriba hay un **buscador** ("costura", "retracción", "ventilador"…). Lo
   que cambies se marca en naranja, se puede deshacer (↺) y se guarda en tus atajos. La lista sale del propio código
   del fork, así que se actualiza sola con él.
-- **Nivelar la cama antes de imprimir.**
+- **Nivelar la cama**, **compensar la resonancia** y **calibrar el flujo** antes de imprimir, como en el diálogo de Orca
+  (cada una alarga el arranque).
 - **Atajos:** rellenan todo de una vez. Además de los cuatro de serie, con **💾 Guardar como atajo** guardas lo que
   tengas elegido (boquilla, calidad, filamento, ranura y opciones) con el nombre que quieras; aparece en "Mis atajos" y
   se puede borrar con **🗑️ Borrar atajo**. Se guardan en `%LOCALAPPDATA%\Kobra4Server\atajos.json`.
@@ -241,7 +242,8 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
 - **Sin el PC (desde la v26):** cada vez que conecta con el PC, la app guarda el token de Anycubic y la página de la
   cámara. Si luego no encuentra el PC, abre **"Kobra 4 · sin PC"**, que habla directamente con Anycubic Cloud: la
   impresora (estado, temperaturas, progreso con pausa, reanudar y detener), las ranuras del ACE, la **cámara** y tus
-  **G-code de la nube de Anycubic** para imprimirlos (ranura automática o la que elijas, nivelar antes y la
+  **G-code de la nube de Anycubic** para imprimirlos (ranura automática o la que elijas, con
+  nivelado, resonancia o flujo antes, y la
   confirmación de cama libre). También **⭐ Mis impresiones** (las que están en tu nube, con su imagen y buscador; la
   app las copia del PC cada vez que lo encuentra), el **historial**, el **ACE** (secar y cambiar material y color de
   una ranura) y los gramos que quedan en cada bobina. La notificación fija y el widget siguen funcionando, y avisa
@@ -457,6 +459,7 @@ usuario exportado):
 | `scale`, `orient` | Escala (1 = 100 %) y orientación automática |
 | `timelapse` | `true` para grabar timelapse |
 | `auto_leveling` | `true` para nivelar la cama antes de imprimir (en la raíz de `config.json` vale para todo) |
+| `vibration_compensation`, `flow_calibration` | `true` para compensar la resonancia o calibrar el flujo antes de imprimir |
 
 Sin `slot` ni `color`, cada filamento va a una ranura cargada con el mismo material. Si no hay ninguna, el trabajo
 falla y dice qué ranuras hay cargadas.

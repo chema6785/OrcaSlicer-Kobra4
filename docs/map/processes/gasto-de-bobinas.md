@@ -24,7 +24,7 @@ Descontar al enviar cobraría impresiones canceladas. La cola evita perder gramo
 
 1. Recordar el reparto `tools/kobra4_server/spools.py:178` (`def remember(`) (los de Orca y la app llegan por `tools/kobra4_server/spools.py:190` (`def remember_many(`))
 2. Cada minuto, contar lo terminado `tools/kobra4_server/spools.py:201` (`def account(`)
-3. Mandar lo pendiente `tools/kobra4_server/spools.py:149` (`def flush(`), llamado desde `tools/kobra4_server/k4server.py:698` (`def spoolman_tick(self)`)
+3. Mandar lo pendiente `tools/kobra4_server/spools.py:149` (`def flush(`), llamado desde `tools/kobra4_server/k4server.py:701` (`def spoolman_tick(self)`)
 
 ## Si cambias esto
 

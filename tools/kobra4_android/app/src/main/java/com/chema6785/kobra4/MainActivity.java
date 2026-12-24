@@ -424,12 +424,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String cloudPrint(int id, String url, int slot, boolean level) {
-            return answer(() -> Cloud.print(MainActivity.this, id, url, slot, level));
+        public String cloudPrint(int id, String url, int slot, boolean level, boolean vibration, boolean flow) {
+            return answer(() -> Cloud.print(MainActivity.this, id, url, slot, level, vibration, flow));
         }
 
         @JavascriptInterface
-        public String cloudPrintSaved(String id, int slot, boolean level, boolean force) {
+        public String cloudPrintSaved(String id, int slot, boolean level, boolean vibration, boolean flow, boolean force) {
             return answer(() -> {
                 org.json.JSONArray items = Cloud.savedCache(MainActivity.this).optJSONArray("items");
                 for (int i = 0; items != null && i < items.length(); i++) {
@@ -437,7 +437,8 @@ public class MainActivity extends Activity {
                     if (!id.equals(x.optString("id"))) continue;
                     org.json.JSONArray paint = x.optJSONArray("paint");
                     return Cloud.print(MainActivity.this, x.getLong("cloud"), "", paint == null ? new org.json.JSONArray() : paint,
-                            x.optJSONArray("usage"), x.optString("gcode", x.optString("name")), slot, level, force);
+                            x.optJSONArray("usage"), x.optString("gcode", x.optString("name")), slot, level,
+                            vibration, flow, force);
                 }
                 throw new Exception("Esa impresión ya no está guardada");
             });

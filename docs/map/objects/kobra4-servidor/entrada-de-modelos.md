@@ -20,7 +20,7 @@ Printables y Thingiverse están tras Cloudflare y a veces devuelven 403: la deci
 ## Forma
 
 - Enlaces: `tools/kobra4_server/model_links.py:111` (`def resolve(`)
-- Carpeta vigilada: `tools/kobra4_server/k4server.py:1985` (`def watch_folder(`)
+- Carpeta vigilada: `tools/kobra4_server/k4server.py:1993` (`def watch_folder(`)
 - ZIP con varios modelos: `tools/kobra4_server/slicing.py:125` (`def models_in_zip(`)
 - Miniatura dibujada desde el G-code: `tools/kobra4_server/preview.py:149` (`def add_to_gcode(`)
 

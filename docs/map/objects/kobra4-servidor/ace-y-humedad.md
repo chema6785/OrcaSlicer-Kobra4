@@ -21,7 +21,7 @@ La nube no da el identificador de la etiqueta de la bobina cargada, así que sol
 
 - Tabla (humedad %, °C, minutos): `tools/kobra4_server/ace_watch.py:14` (`DRY = {`)
 - Avisos: `tools/kobra4_server/ace_watch.py:23` (`def humidity_warnings(`); enlaces: `tools/kobra4_server/ace_watch.py:53` (`def auto_links(`)
-- Orden de secado: `tools/kobra4_server/k4server.py:1220` (`def dry(self`)
+- Orden de secado: `tools/kobra4_server/k4server.py:1223` (`def dry(self`)
 
 ## Conectado con
 

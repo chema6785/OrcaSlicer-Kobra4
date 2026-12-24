@@ -21,7 +21,7 @@ Es un puerto parcial de `anycubic_cloud.py` y de parte de la página. Copia por 
 
 - Copiar del PC: `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/Cloud.java:52` (`static void copyFromServer(`)
 - Imprimir: `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/Cloud.java:624` (`static String print(`); reparto de ranuras: `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/Cloud.java:566` (`static JSONArray mapping(`)
-- Reparto recordado que se manda luego al PC: `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/Cloud.java:723` (`private static void rememberSlots(`)
+- Reparto recordado que se manda luego al PC: `tools/kobra4_android/app/src/main/java/com/chema6785/kobra4/Cloud.java:725` (`private static void rememberSlots(`)
 - Página propia: `tools/kobra4_android/app/src/main/assets/sinpc.html`
 
 ## Conectado con
@@ -32,7 +32,7 @@ Es un puerto parcial de `anycubic_cloud.py` y de parte de la página. Copia por 
 
 ## Si cambias esto
 
-- **Afecta:** si tocas protocolo, reparto o tabla `DRY`, mira el gemelo en Python; la orden sin PC solo envía nivelación
+- **Afecta:** si tocas protocolo, reparto o tabla `DRY`, mira el gemelo en Python; sin PC se eligen nivelación, resonancia y flujo, pero no timelapse
 - **No afecta:** laminar: sin PC solo se imprime G-code que ya está en la nube
 
 ## Ver

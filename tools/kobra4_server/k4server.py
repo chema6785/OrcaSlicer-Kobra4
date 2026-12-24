@@ -131,7 +131,8 @@ def save_user_recipe(cfg: dict, name: str, options: dict, delete: bool = False) 
     if not delete and any(r.get("name") == name for r in cfg["recipes"]):
         raise ValueError("Ya hay un atajo de serie con ese nombre")
     keep = {k: options.get(k) for k in ("printer", "process", "filament", "slot", "supports", "infill", "brim", "bed", "scale",
-                                        "level", "timelapse", "overrides") if options.get(k) not in (None, "", {})}
+                                        "level", "vibration", "flow", "timelapse",
+                                        "overrides") if options.get(k) not in (None, "", {})}
     recipes = [r for r in load_user_recipes(cfg) if r["name"] != name]
     if not delete:
         if keep.get("slot") == "auto":
@@ -170,7 +171,8 @@ def resolve_recipe(cfg: dict, options: dict) -> dict:
     """The slicing recipe for a job: a saved recipe (a shortcut) with the choices made on the phone on top.
 
     options: recipe, printer, process, filament ("auto" = from the chosen ACE slot), slot (1-8), supports
-    (no/tree/normal), infill (%), brim (no/auto/outer), scale (%), level, timelapse. Empty values keep the recipe's."""
+    (no/tree/normal), infill (%), brim (no/auto/outer), scale (%), level, vibration, flow, timelapse. Empty values keep the
+    recipe's."""
     recipe = dict(find_recipe(cfg, options["recipe"])) if options.get("recipe") else {}
     for key in ("printer", "process", "filament"):
         if options.get(key):
@@ -193,7 +195,8 @@ def resolve_recipe(cfg: dict, options: dict) -> dict:
         recipe["brim_type"] = BRIMS[options["brim"]]
     if str(options.get("scale") or "").strip() and float(options["scale"]) != 100:
         recipe["scale"] = float(options["scale"]) / 100
-    for key, cfg_key in (("level", "auto_leveling"), ("timelapse", "timelapse")):
+    for key, cfg_key in (("level", "auto_leveling"), ("vibration", "vibration_compensation"),
+                         ("flow", "flow_calibration"), ("timelapse", "timelapse")):
         if options.get(key) is not None:
             recipe[cfg_key] = bool(options[key])
     recipe.setdefault("auto_leveling", bool(cfg.get("auto_leveling")))
@@ -1285,7 +1288,9 @@ class Jobs:
                 mapping = [{"paint_index": 0, "ams_index": chosen.index, "material_type": chosen.material_type,
                             "paint_color": list(chosen.rgb), "ams_color": list(chosen.rgb)}]
         self.cloud.start_print(status["id"], file_id, mapping, timelapse=bool(options.get("timelapse")),
-                               auto_leveling=bool(options.get("level")), delete_after=False)
+                               auto_leveling=bool(options.get("level")), delete_after=False,
+                               vibration_compensation=bool(options.get("vibration")),
+                               flow_calibration=bool(options.get("flow")))
         self.spools.remember(info["name"], mapping)
         self._printer_cache = (0.0, None)
         slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
@@ -1568,6 +1573,7 @@ class Jobs:
             options = {k: recipe[k] for k in ("printer", "process", "filament", "slot") if recipe.get(k)}
             options["bed"] = recipe.get("curr_bed_type")
             options["level"], options["timelapse"] = recipe.get("auto_leveling"), recipe.get("timelapse")
+            options["vibration"], options["flow"] = recipe.get("vibration_compensation"), recipe.get("flow_calibration")
             options["overrides"] = {**{k: str(v) for k, v in recipe.items() if k in known and k != "curr_bed_type"},
                                     **(recipe.get("overrides") or {})}
         save_user_recipe(self.cfg, name, options)
@@ -1760,7 +1766,9 @@ class Jobs:
         if printing:
             self._set(job, "Enviando a la impresora")
             self.cloud.start_print(printer["id"], file_id, mapping, timelapse=bool(recipe.get("timelapse")),
-                                   auto_leveling=bool(recipe.get("auto_leveling")))
+                                   auto_leveling=bool(recipe.get("auto_leveling")),
+                                   vibration_compensation=bool(recipe.get("vibration_compensation")),
+                                   flow_calibration=bool(recipe.get("flow_calibration")))
             self.spools.remember(os.path.basename(gcode), mapping)
             slots_text = ", ".join(f"ranura {m['ams_index'] + 1}" for m in mapping) or "sin ACE"
             self._set(job, "Imprimiendo", " · ".join(x for x in (summary, slots_text) if x))
@@ -2087,6 +2095,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div class="tabs" id="tabs"></div><div id="allset" class="st">Cargando…</div>
 <button class="sec" id="allreset" style="display:none;margin-top:8px" onclick="ovr={};drawAll()">↺ Restablecer todos los ajustes</button></details>
 <label class="chk"><input type="checkbox" id="level" __LEVEL__>Nivelar la cama antes de imprimir</label>
+<label class="chk"><input type="checkbox" id="vibration">Compensar la resonancia antes de imprimir</label>
+<label class="chk"><input type="checkbox" id="flow">Calibrar el flujo antes de imprimir</label>
 <div class="btns"><button id="bprev">Laminar y ver</button><button class="ok" id="bprint">Imprimir ya</button>
 <button class="sec" id="bup">Solo subir a la nube</button></div>
 <div id="msg" class="st" style="margin-top:8px"></div></div>
@@ -2112,7 +2122,7 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div class="form"><input id="matnew" placeholder="Otro material, p. ej. PLA+ o PETG-HF" style="flex:1"><button class="sec" onclick="addMat()">➕</button></div>
 <button class="sec" style="margin-top:8px" onclick="saveMats()">💾 Guardar datos del fabricante</button></details></div>
 <div class="card"><details id="cloudd"><summary><b>☁️ Mi nube de Anycubic</b> <span id="cloudstore" class="st"></span></summary>
-<div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar y timelapse.</div>
+<div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar, resonancia, flujo y timelapse.</div>
 <div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
 <div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div>
 <button class="sec" id="histmore" style="display:none;margin-top:8px;width:100%" onclick="loadHist(histPage+1)">Ver más</button></div>
@@ -2135,7 +2145,8 @@ async function loadCat(){cat=await jget(await fetch('/api/catalog'));
 $('printer').onchange=()=>{LS.set('printer',$('printer').value);fillPrinter()};
 for(const k of ['process','filament','supports','brim','infill','bed'])$(k).onchange=()=>LS.set(k,$(k).value);
 function curOpts(){return {printer:$('printer').value,process:$('process').value,filament:$('filament').value,slot:slot,
- supports:$('supports').value,brim:$('brim').value,bed:$('bed').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,timelapse:$('timelapse').checked,
+ supports:$('supports').value,brim:$('brim').value,bed:$('bed').value,infill:$('infill').value,scale:$('scale').value,level:$('level').checked,
+ vibration:$('vibration').checked,flow:$('flow').checked,timelapse:$('timelapse').checked,
  overrides:Object.assign({},ovr)}}
 async function saveRecipe(){const n=prompt('Nombre del atajo (guarda boquilla, calidad, filamento, ranura y opciones):');if(!n)return;
  const r=await fetch('/api/recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,options:curOpts()})});
@@ -2144,7 +2155,8 @@ async function delRecipe(){const n=$('recipe').value;if(!n||!USER[n]||!confirm('
  const r=await fetch('/api/recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,delete:true})});
  if(!r.ok){alert((await jget(r)).error);return}location.href='/'}
 function applyUser(o){if(o.printer){$('printer').value=o.printer;fillPrinter()}if(o.process)$('process').value=o.process;if(o.filament)$('filament').value=o.filament;
- for(const k of ['supports','brim','infill','scale'])$(k).value=o[k]||(k=='scale'?'100':'');if(o.bed)$('bed').value=o.bed;$('level').checked=!!o.level;$('timelapse').checked=!!o.timelapse;
+ for(const k of ['supports','brim','infill','scale'])$(k).value=o[k]||(k=='scale'?'100':'');if(o.bed)$('bed').value=o.bed;$('level').checked=!!o.level;
+ $('vibration').checked=!!o.vibration;$('flow').checked=!!o.flow;$('timelapse').checked=!!o.timelapse;
  slot=o.slot?String(o.slot):'auto';drawSlots();ovr=Object.assign({},o.overrides||{});refreshAll()}
 $('recipe').onchange=()=>{$('bdel').style.display=USER[$('recipe').value]?'':'none';const u=USER[$('recipe').value];if(u){applyUser(u);return}
  const r=RECIPES[$('recipe').value];if(!r)return;
@@ -2451,7 +2463,8 @@ async function cloudSlice(id){const r=await fetch('/api/cloud/slice',{method:'PO
   zipList(t.choose);$('msg').scrollIntoView();return}
  if(!r.ok){alert(t.error);return}loadJobs();$('jobs').scrollIntoView()}
 async function cloudPrint(id){const f=cloudFiles.find(x=>x.id==id);if(!bedOk('¿Imprimir «'+f.name+'»? Comprueba que la cama está libre.'))return;
- const r=await fetch('/api/cloud/print',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,slot,level:$('level').checked,timelapse:$('timelapse').checked})});
+ const r=await fetch('/api/cloud/print',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,slot,level:$('level').checked,
+  vibration:$('vibration').checked,flow:$('flow').checked,timelapse:$('timelapse').checked})});
  const t=await jget(r);if(!r.ok){alert(t.error);return}alert('Imprimiendo ('+t.slots+')');setTimeout(loadPrinter,3000)}
 async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿Borrar «'+f.name+'» de tu nube de Anycubic? No se puede deshacer.'))return;
  const r=await fetch('/api/cloud/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});

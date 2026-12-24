@@ -22,11 +22,11 @@ La persona no está delante: se comprueba que la impresora esté libre antes de 
 
 ## Pasos
 
-1. Recibir y encolar `tools/kobra4_server/k4server.py:1102` (`def _worker(self)`)
-2. Laminar todas las camas `tools/kobra4_server/k4server.py:1317` (`def run(self, job)`)
-3. Estadísticas, vista previa y revisión `tools/kobra4_server/k4server.py:1381` (`def finish_slice(self`), `tools/kobra4_server/k4server.py:1441` (`def review_gcode(`)
-4. Relaminar con el arreglo, si se pide `tools/kobra4_server/k4server.py:1494` (`def fix_and_reslice(`)
-5. Subir, ordenar y recordar el reparto `tools/kobra4_server/k4server.py:1738` (`def send(self, job)`)
+1. Recibir y encolar `tools/kobra4_server/k4server.py:1105` (`def _worker(self)`)
+2. Laminar todas las camas `tools/kobra4_server/k4server.py:1322` (`def run(self, job)`)
+3. Estadísticas, vista previa y revisión `tools/kobra4_server/k4server.py:1386` (`def finish_slice(self`), `tools/kobra4_server/k4server.py:1446` (`def review_gcode(`)
+4. Relaminar con el arreglo, si se pide `tools/kobra4_server/k4server.py:1499` (`def fix_and_reslice(`)
+5. Subir, ordenar y recordar el reparto `tools/kobra4_server/k4server.py:1744` (`def send(self, job)`)
 
 ## Si cambias esto
 

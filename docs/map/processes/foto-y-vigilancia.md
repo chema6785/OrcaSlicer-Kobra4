@@ -22,9 +22,9 @@ Un solo navegador de foto a la vez y siempre se cierra: si quedara abierto, se a
 
 ## Pasos
 
-1. Decidir si toca `tools/kobra4_server/k4server.py:970` (`def _monitor(self)`)
-2. Abrir el navegador `tools/kobra4_server/k4server.py:317` (`def camera_snapshot(`)
-3. Comparar `tools/kobra4_server/k4server.py:516` (`def watch_frame(`) con `tools/kobra4_server/failwatch.py:135` (`class Watcher:`)
+1. Decidir si toca `tools/kobra4_server/k4server.py:973` (`def _monitor(self)`)
+2. Abrir el navegador `tools/kobra4_server/k4server.py:320` (`def camera_snapshot(`)
+3. Comparar `tools/kobra4_server/k4server.py:519` (`def watch_frame(`) con `tools/kobra4_server/failwatch.py:135` (`class Watcher:`)
 
 ## Si cambias esto
 

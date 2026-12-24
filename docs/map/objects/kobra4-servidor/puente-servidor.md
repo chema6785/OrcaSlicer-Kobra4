@@ -20,8 +20,8 @@ Sin configuración: si el archivo no está, el servidor no corre y Orca no pregu
 ## Forma
 
 - Archivo y clave: `tools/kobra4_server/orca_bridge.py:27` (`def write_token(`), cabecera `tools/kobra4_server/orca_bridge.py:16` (`HEADER = `)
-- Respuesta al diálogo: `tools/kobra4_server/k4server.py:829` (`def orca_check(`)
-- Reparto enviado: `tools/kobra4_server/k4server.py:964` (`def orca_sent(`); token nuevo: `tools/kobra4_server/k4server.py:899` (`def orca_login(`)
+- Respuesta al diálogo: `tools/kobra4_server/k4server.py:832` (`def orca_check(`)
+- Reparto enviado: `tools/kobra4_server/k4server.py:967` (`def orca_sent(`); token nuevo: `tools/kobra4_server/k4server.py:902` (`def orca_login(`)
 - Perfiles y calibración para el plugin: `tools/kobra4_server/orca_presets.py:54` (`def filament_entries(`)
 
 ## Conectado con

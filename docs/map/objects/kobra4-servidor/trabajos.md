@@ -19,9 +19,9 @@ Hay una sola impresora y una sola cama, así que un único hilo procesa los trab
 
 ## Forma
 
-- Clase y acciones `print` / `upload` / `preview`: `tools/kobra4_server/k4server.py:247` (`class Jobs:`)
-- Hilo de trabajos: `tools/kobra4_server/k4server.py:1102` (`def _worker(self)`); hilo de vigilancia (60 s): `tools/kobra4_server/k4server.py:970` (`def _monitor(self)`)
-- Laminar `tools/kobra4_server/k4server.py:1317` (`def run(self, job)`), cerrar el laminado `tools/kobra4_server/k4server.py:1381` (`def finish_slice(self`), enviar `tools/kobra4_server/k4server.py:1738` (`def send(self, job)`)
+- Clase y acciones `print` / `upload` / `preview`: `tools/kobra4_server/k4server.py:250` (`class Jobs:`)
+- Hilo de trabajos: `tools/kobra4_server/k4server.py:1105` (`def _worker(self)`); hilo de vigilancia (60 s): `tools/kobra4_server/k4server.py:973` (`def _monitor(self)`)
+- Laminar `tools/kobra4_server/k4server.py:1322` (`def run(self, job)`), cerrar el laminado `tools/kobra4_server/k4server.py:1386` (`def finish_slice(self`), enviar `tools/kobra4_server/k4server.py:1744` (`def send(self, job)`)
 - Versión que se entrega: `tools/kobra4_server/k4server.py:55` (`VERSION = `)
 
 ## Conectado con
