@@ -337,6 +337,9 @@ chema6785 decidió (2026-12-08) mantener el fork por su cuenta, sin esperar a Je
   `grep -n` y lee solo ese trozo con `offset`/`limit`. Anclas: `^class Jobs` (trabajos), `^PAGE = ` (HTML+JS de la
   página, hasta `^MANIFEST`), `^CAMERA_PAGE`, `^def make_handler` (rutas HTTP: busca `self.path ==`), `^def main`.
   Igual con `viewer.py` (una sola cadena JS) y `slicing.py`.
+- **Mapa (`docs/map/`), solo donde ahorra** (chema6785, 2026-12-27): úsalo para orientarte en partes poco conocidas
+  (motor, ventana, perfiles) o para ver qué rompe un cambio (`effects/`); si ya sabes el archivo, `grep` directo.
+  Corrige una ficha solo si tu cambio la deja mal, y pasa `cites.py`/`links.py` mirando solo la última línea.
 - **Recorta las salidas:** tests con `py test_k4server.py 2>&1 | tail -3` (solo hace falta el `OK`/`FAILED`; si falla,
   entonces el detalle); logs de Actions con `gh run view <id> --log-failed | tail -80`; Orca con `tail`/`grep`.
 - **Esperas largas en segundo plano** (`gh run watch`, laminados) y sin consultar el progreso mientras tanto.
