@@ -21,7 +21,7 @@ Todo es opcional y en segundo plano: sin servidor no pregunta ni enseña nada, y
 
 - Localizar el servidor: `src/slic3r/Utils/Kobra4Bridge.cpp:45` (`std::optional<Endpoint> find()`)
 - Preguntar: `src/slic3r/Utils/Kobra4Bridge.cpp:110` (`"/api/orca/check"`); avisar: `src/slic3r/Utils/Kobra4Bridge.cpp:124` (`"/api/orca/sent"`); token: `src/slic3r/Utils/Kobra4Bridge.cpp:118` (`"/api/orca/token"`)
-- Llamadas desde el agente: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:395` (`Kobra4Bridge::share_token(token);`), `src/slic3r/Utils/AnycubicPrinterAgent.cpp:794` (`Kobra4Bridge::notify_sent(filename, slots);`)
+- Llamadas desde el agente: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:414` (`Kobra4Bridge::share_token(token);`), `src/slic3r/Utils/AnycubicPrinterAgent.cpp:813` (`Kobra4Bridge::notify_sent(filename, slots);`)
 
 ## Conectado con
 

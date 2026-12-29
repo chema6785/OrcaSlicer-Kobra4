@@ -19,10 +19,10 @@ La página Dispositivo entiende mensajes con forma de Bambu; el agente traduce l
 
 ## Forma
 
-- Clase: `src/slic3r/Utils/AnycubicPrinterAgent.hpp:30` (`class AnycubicPrinterAgent final : public MoonrakerPrinterAgent`)
-- Estado para la página: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:123` (`nlohmann::json AnycubicPrinterAgent::status_payload(`)
-- Bucle de consulta: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:532` (`void AnycubicPrinterAgent::run_connection(`)
-- Imprimir: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:754` (`bool AnycubicPrinterAgent::print_uploaded_file(`)
+- Clase: `src/slic3r/Utils/AnycubicPrinterAgent.hpp:32` (`class AnycubicPrinterAgent final : public MoonrakerPrinterAgent`)
+- Estado para la página: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:125` (`nlohmann::json AnycubicPrinterAgent::status_payload(`)
+- Bucle de consulta: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:551` (`void AnycubicPrinterAgent::run_connection(`)
+- Imprimir: `src/slic3r/Utils/AnycubicPrinterAgent.cpp:773` (`bool AnycubicPrinterAgent::print_uploaded_file(`)
 - Registro: `src/slic3r/Utils/NetworkAgentFactory.cpp:193` (`register_agent<AnycubicPrinterAgent>();`)
 
 ## Conectado con

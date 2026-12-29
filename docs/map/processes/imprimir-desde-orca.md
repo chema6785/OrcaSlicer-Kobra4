@@ -25,8 +25,8 @@ La nube tarda en leer un archivo recién subido, así que se reintenta. Sin avis
 1. El diálogo pregunta por bobinas `src/slic3r/GUI/SelectMachine.cpp:3153` (`void SelectMachineDialog::update_kobra4_spools(`)
 2. Se lanza la tarea `src/slic3r/GUI/Jobs/PrintJob.cpp:160` (`void PrintJob::process(`)
 3. El agente base sube y ordena `src/slic3r/Utils/MoonrakerPrinterAgent.cpp:476` (`int MoonrakerPrinterAgent::start_local_print(`)
-4. Anycubic pone el transporte `src/slic3r/Utils/AnycubicPrinterAgent.cpp:754` (`bool AnycubicPrinterAgent::print_uploaded_file(`)
-5. Se avisa al servidor `src/slic3r/Utils/AnycubicPrinterAgent.cpp:794` (`Kobra4Bridge::notify_sent(filename, slots);`)
+4. Anycubic pone el transporte `src/slic3r/Utils/AnycubicPrinterAgent.cpp:773` (`bool AnycubicPrinterAgent::print_uploaded_file(`)
+5. Se avisa al servidor `src/slic3r/Utils/AnycubicPrinterAgent.cpp:813` (`Kobra4Bridge::notify_sent(filename, slots);`)
 
 ## Si cambias esto
 
