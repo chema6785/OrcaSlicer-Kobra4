@@ -320,7 +320,8 @@ chema6785 decidió (2026-12-08) mantener el fork por su cuenta, sin esperar a Je
   (todo) —, compilada con `build_all.yml` por `workflow_dispatch`, y comparada laminando sus modelos reales con el Orca
   instalado antes de que la instale. Solo pasa a `main` si él lo dice.
 - Del fork de JeyciHouses1986 solo se puede **leer** (si acaso, traer a mano algún arreglo de la Kobra 4); nunca
-  devolverle nada.
+  devolverle nada. Lo que se trae es del proyecto (chema6785, 2026-12-29): commit con autor chema6785 y mensaje
+  propio, sin nombrar a Jeyci ni el commit de origen.
 - PR 17532 de OrcaSlicer (perfil de la Kobra 4): si se fusiona, conservar los perfiles del fork
   (`printer_agent: anycubic`) y quedarse con sus correcciones.
 - Aviso semanal: `.github/workflows/kobra4_upstream_watch.yml` (lunes 06:17 UTC; también `workflow_dispatch`) corre
