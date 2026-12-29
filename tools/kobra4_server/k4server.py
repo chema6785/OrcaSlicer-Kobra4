@@ -2101,10 +2101,9 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <button class="sec" id="bup">Solo subir a la nube</button></div>
 <div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
-<div class="card"><b>⭐ Mis impresiones</b><div class="st" style="margin-top:4px">Lo que ya has laminado, para imprimirlo otra vez sin volver a laminar. Se guardan las últimas; las fijadas (📌) no se borran nunca.</div>
+<div class="card"><div id="queue"></div><details id="savedd" class="keep"><summary><b>⭐ Mis impresiones</b> <span id="savedn" class="st"></span></summary><div class="st" style="margin-top:4px">Lo que ya has laminado, para imprimirlo otra vez sin volver a laminar. Se guardan las últimas; las fijadas (📌) no se borran nunca.</div>
 <input id="ssearch" placeholder="🔎 Buscar por nombre" oninput="drawSaved()" style="margin-top:8px;width:100%;box-sizing:border-box">
-<div id="queue"></div>
-<div id="saved" class="st">—</div></div>
+<div id="saved" class="st">—</div></details></div>
 <div class="card" id="albumc" style="display:none"><b>🎞️ Así se imprimió</b><div class="st">Las fotos de la cámara (cada 5 min) de las últimas impresiones.</div>
 <select id="albsel" onchange="showAlbum()" style="margin-top:6px"></select><div id="album"></div></div>
 <div class="card"><details id="spendd"><summary><b>💶 Filamento y gasto</b> <span id="spendnow" class="st"></span></summary>
@@ -2124,8 +2123,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div class="card"><details id="cloudd"><summary><b>☁️ Mi nube de Anycubic</b> <span id="cloudstore" class="st"></span></summary>
 <div class="st" style="margin-top:6px">Al imprimir se usan la ranura elegida arriba y las casillas de nivelar, resonancia, flujo y timelapse.</div>
 <div id="cloudlist" class="st">Cargando…</div><button class="sec" id="cloudmore" style="display:none;margin-top:8px;width:100%" onclick="loadCloud(cloudPage+1)">Ver más</button></details></div>
-<div class="card"><b>Historial de la impresora</b><div id="hist" class="st">—</div>
-<button class="sec" id="histmore" style="display:none;margin-top:8px;width:100%" onclick="loadHist(histPage+1)">Ver más</button></div>
+<div class="card"><details id="histd" class="keep"><summary><b>📜 Historial de la impresora</b></summary><div id="hist" class="st">—</div>
+<button class="sec" id="histmore" style="display:none;margin-top:8px;width:100%" onclick="loadHist(histPage+1)">Ver más</button></details></div>
 <div class="st" style="text-align:center;padding:6px 0 18px">Kobra 4 Server v__VERSION__ · creado por <b>__CREATOR__</b>
 <div id="appset" style="display:none;margin-top:8px"><button class="sec" onclick="Kobra4App.settings()">⚙️ Ajustes de la app</button></div></div>
 <script src="/viewer.js"></script>
@@ -2133,6 +2132,8 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 const $=id=>document.getElementById(id);
 async function jget(r){const t=await r.text();try{return JSON.parse(t)}catch(e){throw new Error(r.status==401?'Vuelve a entrar con la contraseña':'Sin respuesta del PC: comprueba que Kobra 4 Server está abierto y vuelve a intentarlo')}}let cat=null,slot='auto',slotsData=[];
 const LS={get(k){try{return JSON.parse(localStorage.getItem('k4_'+k))}catch(e){return null}},set(k,v){try{localStorage.setItem('k4_'+k,JSON.stringify(v))}catch(e){}}};
+// Long lists start folded; each remembers whether it was left open
+document.querySelectorAll('details.keep').forEach(d=>{d.open=!!LS.get('open_'+d.id);d.addEventListener('toggle',()=>LS.set('open_'+d.id,d.open))});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function opts(sel,items,val){sel.innerHTML=items.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('');if(val&&items.some(i=>i[0]==val))sel.value=val}
 function fillPrinter(){const p=$('printer').value;
@@ -2372,7 +2373,7 @@ let savedData=null;
 async function loadSaved(){try{const r=await fetch('/api/saved');const d=await jget(r);if(!r.ok)throw new Error(d.error);savedData=d;drawSaved();drawSpend()}
  catch(e){$('saved').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const day=t=>new Date(t*1000).toLocaleDateString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-function drawSaved(){drawQueue();const q=($('ssearch').value||'').trim().toLowerCase();
+function drawSaved(){drawQueue();$('savedn').textContent=savedData.items.length?'('+savedData.items.length+')':'';const q=($('ssearch').value||'').trim().toLowerCase();
  const it=savedData.items.filter(x=>!q||(x.name+' '+(x.label||'')).toLowerCase().includes(q));$('saved').innerHTML=it.length?it.map(x=>`<div class=hist>${x.preview?`<img src="/api/saved/${encodeURIComponent(x.id)}/preview.png" loading=lazy>`:'<img alt="">'}`+
  `<div style="flex:1"><b>${x.pinned?'<span class=pin>📌</span> ':''}${esc(x.name)}</b><br>${esc(x.summary||'')}${x.cost&&!(x.summary||'').includes('€')?' · '+esc(x.cost):''}<br>`+
  `${esc(x.label||'')}<br>${day(x.date)}${x.printed?' · impresa '+x.printed+(x.printed>1?' veces':' vez'):''}`+

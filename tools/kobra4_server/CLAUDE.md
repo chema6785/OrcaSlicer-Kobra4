@@ -139,7 +139,8 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 
 La v34 es la v33 más, en Orca: el avance de presión llega a la Kobra 4 (arreglo de OrcaSlicer 2.5.5: el Klipper de
 Anycubic leía `ADVANCE=0.04;` como 0 si el `;` iba pegado) y las órdenes de la página Dispositivo van en cola, un
-segundo entre una y otra. El resto de la 2.5.5 queda para la próxima fusión por `orca-upstream-fixes`.
+segundo entre una y otra. En la página del móvil y en la app sin PC, «Mis impresiones» y el historial se pliegan
+(cerrados de serie; cada uno recuerda cómo lo dejaste). El resto de la 2.5.5 queda para la próxima fusión por `orca-upstream-fixes`.
 
 ### Antes: v33 (2026-12-24)
 

@@ -26,9 +26,9 @@ lo que ya está laminado en tu nube de Anycubic. Para laminar algo nuevo hace fa
 <div class="card" id="acec" style="display:none"><b>🧺 ACE</b><div id="ace"></div><div id="slotedit"></div></div>
 <div class="card" id="stockc" style="display:none"><div class="row" style="justify-content:space-between"><b>📦 Stock de filamento</b><span class="st" id="stockt"></span></div><div id="stock"></div></div>
 <div class="card" id="tagc" style="display:none"></div>
-<div class="card"><div class="row" style="justify-content:space-between"><b>⭐ Mis impresiones</b><span class="st" id="savedt"></span></div>
+<div class="card"><details id="savedd" class="keep"><summary><b>⭐ Mis impresiones</b> <span class="st" id="savedn"></span></summary><div class="st" id="savedt"></div>
 <input id="ssearch" placeholder="🔎 Buscar por nombre" oninput="drawSaved()" style="margin-top:8px;width:100%;box-sizing:border-box;font-size:1em;padding:8px;border-radius:8px;border:1px solid #ccc">
-<div id="saved"></div></div>
+<div id="saved"></div></details></div>
 <div class="card"><div class="row" style="justify-content:space-between"><b>☁️ Tu nube de Anycubic</b>
 <button class="sec" onclick="loadFiles()">↻</button></div>
 <div class="row st" style="margin-top:8px">Ranura: <select id="slot"><option value="0">automática (por material y color)</option></select>
@@ -36,7 +36,7 @@ lo que ya está laminado en tu nube de Anycubic. Para laminar algo nuevo hace fa
 <label><input type="checkbox" id="vibration"> Compensar resonancia</label>
 <label><input type="checkbox" id="flow"> Calibrar flujo</label></div>
 <div id="msg" style="margin-top:6px"></div><div id="files"><span class="st">Cargando…</span></div></div>
-<div class="card"><details id="histd" ontoggle="if(this.open)loadHistory()"><summary><b>📜 Historial</b></summary><div id="hist"><span class="st">Cargando…</span></div></details></div>
+<div class="card"><details id="histd" class="keep" ontoggle="if(this.open)loadHistory()"><summary><b>📜 Historial</b></summary><div id="hist"><span class="st">Cargando…</span></div></details></div>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -103,7 +103,7 @@ function addTag(){$('tagbtn').disabled=true;$('tagmsg').innerHTML='Hablando con 
 let saved=[];
 function loadSaved(){try{const d=ask(()=>Kobra4App.savedList());saved=d.items||[];
  $('savedt').textContent=d.t?'copiado del PC el '+new Date(d.t*1000).toLocaleDateString('es-ES'):'';drawSaved()}catch(e){$('saved').innerHTML='<span class=err>'+esc(e.message)+'</span>'}}
-function drawSaved(){const q=($('ssearch').value||'').trim().toLowerCase();const it=saved.filter(x=>!q||(x.name+' '+(x.label||'')).toLowerCase().includes(q));
+function drawSaved(){$('savedn').textContent=saved.length?'('+saved.length+')':'';const q=($('ssearch').value||'').trim().toLowerCase();const it=saved.filter(x=>!q||(x.name+' '+(x.label||'')).toLowerCase().includes(q));
  $('saved').innerHTML=it.length?it.map(x=>`<div class=file>${x.img?`<img src="${x.img}" alt="">`:'<img alt="">'}`+
   `<div class=n>${x.pinned?'📌 ':''}${esc(x.name)}<div class=st>${esc(x.summary||'')}${x.cost&&!(x.summary||'').includes('€')?' · '+esc(x.cost):''}<br>${esc(x.label||'')}</div></div>`+
   `<button onclick="printSaved('${esc(x.id)}')">🖨️</button></div>`).join(''):
@@ -137,5 +137,7 @@ function printFile(id){const f=files.find(x=>x.id==id);
   document.querySelectorAll('button').forEach(b=>b.disabled=false);loadPrinter()})}
 function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
  later(()=>{try{ask(()=>Kobra4App.cloudControl(a))}catch(e){alert(e.message)}setTimeout(loadPrinter,1500)})}
+// Long lists start folded; each remembers whether it was left open
+document.querySelectorAll('details.keep').forEach(d=>{d.open=localStorage.getItem('k4_open_'+d.id)==='1';d.addEventListener('toggle',()=>{try{localStorage.setItem('k4_open_'+d.id,d.open?'1':'0')}catch(e){}})});
 loadPrinter();loadSaved();loadStock();if(Kobra4App.spoolmanReady())setTimeout(()=>later(()=>loadStock(true)),300);setTimeout(loadFiles,100);setInterval(loadPrinter,20000);
 </script></body></html>
