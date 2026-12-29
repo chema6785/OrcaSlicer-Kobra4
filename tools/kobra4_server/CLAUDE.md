@@ -326,7 +326,8 @@ chema6785 decidió (2026-12-08) mantener el fork por su cuenta, sin esperar a Je
 - Aviso semanal: `.github/workflows/kobra4_upstream_watch.yml` (lunes 06:17 UTC; también `workflow_dispatch`) corre
   `upstream_watch.py`: release y nightly de OrcaSlicer, commits/releases de Jeyci y estado de la PR 17532. Guarda lo
   visto en el issue "Vigilancia del fork" y comenta lo nuevo (GitHub avisa); con el secreto `KOBRA4_NTFY_TOPIC`,
-  también por ntfy. Action y no tarea de Windows: funciona con el PC apagado y ya tiene token de GitHub.
+  también por ntfy. El fork tiene los issues desactivados (410) y Claude no puede activarlos: entonces guarda lo visto en
+  el artefacto `kobra4-watch-state` y deja las novedades en el resumen de la ejecución y en ntfy. Action y no tarea de Windows: funciona con el PC apagado y ya tiene token de GitHub.
 - Anycubic Slicer Next (2.0.0.7, basado en OrcaSlicer 2.3.1-alpha) trae casi los mismos perfiles de la Kobra 4. Su
   purga es fija (280 mm³ ×1) frente a la de Orca por colores (×0,3): con un modelo pintado gasta unas 3 veces más
   filamento. Sus perfiles se sacan del .deb de su repositorio apt oficial sin instalar nada.

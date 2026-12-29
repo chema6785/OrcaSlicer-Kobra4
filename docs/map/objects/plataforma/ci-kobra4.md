@@ -21,7 +21,7 @@ El dueño no compila nada: un empuje a `main` compila lo que instala y lo deja c
 
 - Servidor: `.github/workflows/kobra4_server_exe.yml`; app: `.github/workflows/kobra4_android_apk.yml`
 - Spoolman: `.github/workflows/kobra4_spoolman_installer.yml`
-- Vigía semanal: `.github/workflows/kobra4_upstream_watch.yml`, con `tools/kobra4_server/upstream_watch.py:98` (`def main(`)
+- Vigía semanal: `.github/workflows/kobra4_upstream_watch.yml`, con `tools/kobra4_server/upstream_watch.py:109` (`def main(`)
 
 ## Conectado con
 

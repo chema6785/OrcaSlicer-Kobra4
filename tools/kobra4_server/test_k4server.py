@@ -2028,6 +2028,27 @@ class UpstreamWatch(unittest.TestCase):
         self.assertEqual(u.report(state, state), ([], False))
         self.assertEqual(u.state_of(u.body_for(state)), state)
 
+    def test_issues_off_keeps_state_in_file(self):
+        import io, tempfile, urllib.error, contextlib
+        import upstream_watch as u
+        calls = []
+        def gh(path, token="", method="GET", body=None):
+            calls.append((method, path))
+            if "/issues" in path:
+                raise urllib.error.HTTPError(path, 410, "Gone", {}, None)
+        state = {"orca_release": "v2.5.5", "orca_release_date": "", "orca_nightly": "", "orca_week_commits": 0,
+                 "jeyci_head": "", "jeyci_new": [], "jeyci_release": "", "pr_state": "open", "pr_title": "", "pr_updated": ""}
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(u, "gh", gh), \
+                unittest.mock.patch.object(u, "collect", lambda get: state), \
+                unittest.mock.patch.dict(os.environ, {"STATE_FILE": os.path.join(d, "s", "state.json"), "NTFY_TOPIC": "",
+                                             "GITHUB_STEP_SUMMARY": ""}):
+            for expected in ("OrcaSlicer v2.5.5", "Sin novedades"):  # second run: same state, nothing new
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    u.main()
+                self.assertIn(expected, out.getvalue())
+        self.assertEqual([m for m, _ in calls], ["GET", "GET"])  # never tried to create or comment an issue
+
 class AceWatchTest(unittest.TestCase):
     """v29: humidity warnings per ACE unit and Spoolman spools linked on their own when loaded."""
 

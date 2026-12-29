@@ -3,6 +3,8 @@ name: Kobra 4 upstream watch
 # Every Monday: new OrcaSlicer releases and nightly activity, new commits and releases in
 # JeyciHouses1986/OrcaSlicer-Kobra4 and the state of OrcaSlicer PR 17532. Changes go as a comment on the issue
 # "Vigilancia del fork" (GitHub notifies the owner) and, with the secret KOBRA4_NTFY_TOPIC, as an ntfy notice.
+# With issues off in the repository, what it saw is kept as the artifact kobra4-watch-state and the news go to the
+# run summary and ntfy.
 # Not named build_*.yml on purpose: changing those starts the full OrcaSlicer build.
 
 on:
@@ -13,6 +15,7 @@ on:
 permissions:
   contents: read
   issues: write
+  actions: read  # previous state artifact
 
 jobs:
   watch:
@@ -25,7 +28,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Previous state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=kobra4-watch-state&per_page=1" --jq '.artifacts[0] | select(.expired | not) | .id')
+          if [ -n "$id" ]; then gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > state.zip && unzip -o state.zip -d watch-state; fi
       - run: python tools/kobra4_server/upstream_watch.py
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NTFY_TOPIC: ${{ secrets.KOBRA4_NTFY_TOPIC }}
+          STATE_FILE: watch-state/state.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kobra4-watch-state
+          path: watch-state/state.json
+          retention-days: 90

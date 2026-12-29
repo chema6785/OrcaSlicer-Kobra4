@@ -7,6 +7,8 @@
 
 What it saw last time is kept in the body of an issue ("Vigilancia del fork"); when something changed it adds a
 comment there (GitHub then notifies chema6785) and, with the secret KOBRA4_NTFY_TOPIC, sends an ntfy notice too.
+A fork starts with issues off (GitHub answers 410): then the state lives only in STATE_FILE, which the workflow keeps
+as an artifact between runs, and the news go to the run summary and ntfy.
 Standard library only; GITHUB_TOKEN and GITHUB_REPOSITORY come from Actions."""
 
 import json
@@ -14,6 +16,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -95,27 +98,51 @@ def body_for(state: dict) -> str:
             f"{MARK}{json.dumps(state)}-->")
 
 
+def read_state(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
 def main():
     token, repo = os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
+    state_file = os.environ.get("STATE_FILE", "")
     new = collect(lambda path: gh(path, token))
-    issues = gh(f"/repos/{repo}/issues?state=open&per_page=100&creator=github-actions%5Bbot%5D", token) or []
-    issue = next((i for i in issues if i.get("title") == ISSUE_TITLE), None)
-    old = state_of(issue["body"]) if issue else {}
+    try:
+        issues = gh(f"/repos/{repo}/issues?state=open&per_page=100&creator=github-actions%5Bbot%5D", token) or []
+    except urllib.error.HTTPError as e:
+        if e.code != 410:
+            raise
+        issues = None
+        print("Issues desactivados en el repositorio: el estado se guarda como artefacto", file=sys.stderr)
+    issue = next((i for i in issues or [] if i.get("title") == ISSUE_TITLE), None)
+    old = state_of(issue["body"]) if issue else read_state(state_file) if state_file else {}
     lines, changed = report(old, new)
     print("\n".join(lines) or "Sin novedades")
-    if not issue:
+    if state_file:
+        os.makedirs(os.path.dirname(state_file) or ".", exist_ok=True)
+        with open(state_file, "w", encoding="utf-8") as f:
+            json.dump(new, f)
+    if changed and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write("## Novedades de la semana\n\n" + "\n".join(lines) + "\n")
+    if issues is not None and not issue:
         issue = gh(f"/repos/{repo}/issues", token, "POST", {"title": ISSUE_TITLE, "body": body_for(new)})
-    else:
+    elif issue:
         gh(f"/repos/{repo}/issues/{issue['number']}", token, "PATCH", {"body": body_for(new)})
     if changed:
-        gh(f"/repos/{repo}/issues/{issue['number']}/comments", token, "POST",
-           {"body": "**Novedades de la semana**\n\n" + "\n".join(lines)})
+        if issue:
+            gh(f"/repos/{repo}/issues/{issue['number']}/comments", token, "POST",
+               {"body": "**Novedades de la semana**\n\n" + "\n".join(lines)})
         topic = os.environ.get("NTFY_TOPIC", "")
         if topic:
             text = "Novedades del fork: " + "; ".join(re.sub(r"[*`]", "", l.strip("- ")) for l in lines
                                                        if l.startswith("- "))
             req = urllib.request.Request(f"https://ntfy.sh/{urllib.parse.quote(topic)}?" + urllib.parse.urlencode(
-                {"title": "Kobra 4 · mantenimiento", "click": issue.get("html_url", "")}), data=text.encode("utf-8"))
+                {"title": "Kobra 4 · mantenimiento", "click": (issue or {}).get("html_url") or
+                 f"https://github.com/{repo}/actions/workflows/kobra4_upstream_watch.yml"}), data=text.encode("utf-8"))
             try:
                 urllib.request.urlopen(req, timeout=20).read()
             except OSError as e:

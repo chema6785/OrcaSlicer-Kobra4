@@ -22,7 +22,7 @@ Solo se lee del repositorio de origen: nunca se le empuja ni se le abre nada. Si
 
 ## Pasos
 
-1. Leer la incidencia que abre `tools/kobra4_server/upstream_watch.py:98` (`def main(`)
+1. Leer las novedades (incidencia, o resumen de la ejecución si los issues están desactivados) de `tools/kobra4_server/upstream_watch.py:109` (`def main(`)
 2. Fusionar y mirar lo compartido: [dialogo-imprimir](../objects/kobra4-orca/dialogo-imprimir.md), [agentes-impresora](../objects/gui/agentes-impresora.md), [exportar-gcode](../objects/nucleo/exportar-gcode.md), [perfiles-kobra4](../objects/kobra4-orca/perfiles-kobra4.md)
 3. Revisar la API que usa el [plugin-orca](../objects/kobra4-orca/plugin-orca.md)
 4. Corregir este mapa con `python3 -I docs/map/_tools/cites.py --fix`

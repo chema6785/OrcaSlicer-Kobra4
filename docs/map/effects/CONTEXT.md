@@ -35,4 +35,4 @@ Copias que no se actualizan con el código:
 - Orca, .exe y APK ya instalados: hablan con versiones distintas del servidor.
 - `orca_bridge.json` en `%LOCALAPPDATA%\Kobra4Server`, y `config.json` en `%APPDATA%\Kobra4Server`.
 - La copia suelta de `tools/kobra4_server/CLAUDE.md` y del README en el PC del dueño.
-- La wiki del usuario y la incidencia «Vigilancia del fork» en GitHub.
+- La wiki del usuario y la incidencia «Vigilancia del fork» en GitHub (o el artefacto `kobra4-watch-state` si los issues están desactivados).

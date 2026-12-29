@@ -539,7 +539,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   `/api/orca/sent`, enlace `/orca`). En el fork, `src/slic3r/Utils/Kobra4Bridge.cpp` y el diálogo de imprimir.
 - `model_links.py`: enlaces de Printables (su API pública) y Thingiverse (su API, con tu clave) a los archivos.
 - `upstream_watch.py` + `.github/workflows/kobra4_upstream_watch.yml`: cada lunes mira OrcaSlicer, el fork de
-  JeyciHouses1986 y la PR 17532, y apunta las novedades en el issue "Vigilancia del fork".
+  JeyciHouses1986 y la PR 17532, y apunta las novedades en el issue "Vigilancia del fork" (con los issues
+  desactivados, en el resumen de la ejecución y en ntfy).
 - `viewer.py`: el visor 3D de la página (WebGL, sin librerías), que lee STL, OBJ, 3MF y ZIP en el propio móvil.
 - `k4gui.py` y `autodetect.py`: el programa de Windows. El workflow `kobra4_server_exe.yml` lo compila en
   `Kobra4Server.exe` con PyInstaller cada vez que cambia esta carpeta.
