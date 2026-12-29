@@ -135,7 +135,13 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v33 en `main` (2026-12-24)
+## Estado actual: v34 (2026-12-29)
+
+La v34 es la v33 más, en Orca: el avance de presión llega a la Kobra 4 (arreglo de OrcaSlicer 2.5.5: el Klipper de
+Anycubic leía `ADVANCE=0.04;` como 0 si el `;` iba pegado) y las órdenes de la página Dispositivo van en cola, un
+segundo entre una y otra. El resto de la 2.5.5 queda para la próxima fusión por `orca-upstream-fixes`.
+
+### Antes: v33 (2026-12-24)
 
 La v33 es la v32 más: casillas «Compensar la resonancia» y «Calibrar el flujo» en la página del móvil y en la app sin PC
 (como en el diálogo de Orca; apagadas de serie, sin probar aún con la impresora), y el mapa del proyecto en `docs/map/`
