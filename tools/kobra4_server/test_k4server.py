@@ -2034,8 +2034,9 @@ class UpstreamWatch(unittest.TestCase):
         calls = []
         def gh(path, token="", method="GET", body=None):
             calls.append((method, path))
-            if "/issues" in path:
+            if "/issues" in path and method == "POST":  # as GitHub: listing answers [], creating 410
                 raise urllib.error.HTTPError(path, 410, "Gone", {}, None)
+            return []
         state = {"orca_release": "v2.5.5", "orca_release_date": "", "orca_nightly": "", "orca_week_commits": 0,
                  "jeyci_head": "", "jeyci_new": [], "jeyci_release": "", "pr_state": "open", "pr_title": "", "pr_updated": ""}
         with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(u, "gh", gh), \
@@ -2047,7 +2048,7 @@ class UpstreamWatch(unittest.TestCase):
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                     u.main()
                 self.assertIn(expected, out.getvalue())
-        self.assertEqual([m for m, _ in calls], ["GET", "GET"])  # never tried to create or comment an issue
+        self.assertEqual([m for m, _ in calls], ["GET", "POST"] * 2)  # no comment on a missing issue
 
 class AceWatchTest(unittest.TestCase):
     """v29: humidity warnings per ACE unit and Spoolman spools linked on their own when loaded."""

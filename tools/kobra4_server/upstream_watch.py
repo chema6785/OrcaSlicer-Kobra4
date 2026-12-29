@@ -110,14 +110,8 @@ def main():
     token, repo = os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
     state_file = os.environ.get("STATE_FILE", "")
     new = collect(lambda path: gh(path, token))
-    try:
-        issues = gh(f"/repos/{repo}/issues?state=open&per_page=100&creator=github-actions%5Bbot%5D", token) or []
-    except urllib.error.HTTPError as e:
-        if e.code != 410:
-            raise
-        issues = None
-        print("Issues desactivados en el repositorio: el estado se guarda como artefacto", file=sys.stderr)
-    issue = next((i for i in issues or [] if i.get("title") == ISSUE_TITLE), None)
+    issues = gh(f"/repos/{repo}/issues?state=open&per_page=100&creator=github-actions%5Bbot%5D", token) or []
+    issue = next((i for i in issues if i.get("title") == ISSUE_TITLE), None)
     old = state_of(issue["body"]) if issue else read_state(state_file) if state_file else {}
     lines, changed = report(old, new)
     print("\n".join(lines) or "Sin novedades")
@@ -128,9 +122,14 @@ def main():
     if changed and os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write("## Novedades de la semana\n\n" + "\n".join(lines) + "\n")
-    if issues is not None and not issue:
-        issue = gh(f"/repos/{repo}/issues", token, "POST", {"title": ISSUE_TITLE, "body": body_for(new)})
-    elif issue:
+    if not issue:
+        try:
+            issue = gh(f"/repos/{repo}/issues", token, "POST", {"title": ISSUE_TITLE, "body": body_for(new)})
+        except urllib.error.HTTPError as e:
+            if e.code != 410:  # 410: issues are off (listing still answers, empty)
+                raise
+            print("Issues desactivados en el repositorio: el estado se guarda como artefacto", file=sys.stderr)
+    else:
         gh(f"/repos/{repo}/issues/{issue['number']}", token, "PATCH", {"body": body_for(new)})
     if changed:
         if issue:
