@@ -2028,6 +2028,18 @@ class UpstreamWatch(unittest.TestCase):
         self.assertEqual(u.report(state, state), ([], False))
         self.assertEqual(u.state_of(u.body_for(state)), state)
 
+    def test_ha_report_checks_ha_without_spoolman(self):
+        import k4server
+        sent = []
+        def no_spoolman(self, *a, **k):
+            raise homeassist.HAError("sin Spoolman")
+        with unittest.mock.patch.object(homeassist.HomeAssistant, "set_state",
+                                        lambda self, *a, **k: sent.append(a[0])), \
+                unittest.mock.patch.object(homeassist.HomeAssistant, "spoolman", no_spoolman):
+            report = k4server.ha_report({"ha_url": "https://x.ui.nabu.casa", "ha_token": "t"})
+        self.assertEqual(sent, ["sensor.kobra4_prueba"])
+        self.assertEqual(report[0], "Home Assistant: token correcto ✔")
+
     def test_issues_off_keeps_state_in_file(self):
         import io, tempfile, urllib.error, contextlib
         import upstream_watch as u

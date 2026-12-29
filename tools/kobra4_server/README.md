@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 31 · creado por **chema6785**.*
+*Versión 35 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -116,7 +116,7 @@ nube. Para guardar un modelo en Mi nube y reimprimirlo cuando quieras, usa "Solo
 - Elige el archivo (STL, 3MF, OBJ o STEP) o pega un **enlace**: directo al archivo, o la **página del modelo** en
   **Printables** o **Thingiverse**. El PC baja sus archivos (con varios, salen todos marcados para elegir, como con
   un ZIP). Thingiverse necesita tu clave de app gratuita (thingiverse.com/developers → crear app → *App Token*) en
-  *Spoolman y Thingiverse…* del programa. **MakerWorld** no deja descargar desde otros programas:
+  *Spoolman, Home Assistant y Thingiverse…* del programa. **MakerWorld** no deja descargar desde otros programas:
   bájalo en el móvil y usa **Compartir → Kobra 4**. Si Printables o Thingiverse rechazan al PC (a veces bloquean
   programas), el aviso te dice que hagas lo mismo.
 - **Visor 3D:** al elegir un STL, OBJ o 3MF (o un ZIP con ellos, o un archivo compartido desde Android) se ve el modelo
@@ -392,10 +392,18 @@ Desde la v31 se instala en el mismo PC que Kobra 4 Server, sin Docker ni Home As
 
 Tus bobinas se guardan en `%LOCALAPPDATA%\Spoolman` (con una copia de seguridad cada noche en `data\backups`) y se
 conservan si desinstalas Spoolman. Si ya tienes Spoolman en otro equipo de casa (un NAS, una Raspberry Pi, Docker),
-escribe su dirección en **Spoolman y Thingiverse…** del programa y pulsa **Probar conexión**.
+escribe su dirección en **Spoolman, Home Assistant y Thingiverse…** del programa y pulsa **Probar conexión**.
 
 Con *Spoolman sin el PC* la app usa la dirección de este PC en tu red (o la de Tailscale): como Spoolman vive en el
 PC, sirve con Kobra 4 Server cerrado pero no con el PC apagado.
+
+### Sensores en Home Assistant (opcional)
+
+En **Spoolman, Home Assistant y Thingiverse…** pega la dirección de tu Home Assistant (la de Nabu Casa,
+`https://….ui.nabu.casa`) y un token de larga duración (tu perfil de HA → Seguridad → Crear token), deja marcada
+*Publicar el estado de la impresora en Home Assistant*, pulsa **Probar conexión** (debe decir "token correcto ✔") y
+**Guardar**, y reinicia el servidor. Kobra 4 Server publica los sensores `sensor.kobra4_*` (estado, progreso, tiempo
+restante…). Spoolman no lo necesita.
 
 ## OrcaSlicer del PC: bobinas y gasto (desde la v29)
 
@@ -527,7 +535,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
 - `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
 - `homeassist.py`: Spoolman (stock, lista de la compra, gasto por bobina) en su dirección o en este PC
-  (`find_local`); de versiones anteriores sigue funcionando Home Assistant por Nabu Casa si está en `config.json`.
+  (`find_local`), y Home Assistant por Nabu Casa (`ha_url`, `ha_token`) para los sensores `sensor.kobra4_*`.
 - `../spoolman_installer/`: `Spoolman-Setup.exe` (Inno Setup) con Python embebido, la release de Spoolman y
   `spoolman_launcher.pyw`; lo compila `kobra4_spoolman_installer.yml`.
 - `winhttp.py`: HTTPS y WebSocket con el SSL de Windows (WinHTTP por ctypes), de respaldo cuando falla el de Python.

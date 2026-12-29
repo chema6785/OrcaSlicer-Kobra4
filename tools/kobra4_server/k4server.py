@@ -52,7 +52,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "34"
+VERSION = "35"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -3084,18 +3084,16 @@ def ha_report(cfg: dict) -> list:
     ha = homeassist.from_config(cfg)
     if not ha.spoolman_ready:
         ha.spoolman_url = homeassist.find_local()
-    if not ha.spoolman_ready:
-        return ["Spoolman: no lo encuentro en este PC (instálalo con Spoolman-Setup.exe, mira la wiki «Bobinas y"
-                " Spoolman»); sin él, Kobra 4 Server sigue contando los gramos"]
     out = []
-    if ha.configured:
+    if ha.configured:  # optional: only the sensor.kobra4_* sensors
         try:
             ha.set_state("sensor.kobra4_prueba", "ok", {"friendly_name": "Kobra 4 prueba de conexión"})
             out.append("Home Assistant: token correcto ✔")
         except homeassist.HAError as e:
             out.append(f"Home Assistant: {e}")
-    else:
-        pass  # Home Assistant is optional (only the sensor.kobra4_* sensors)
+    if not ha.spoolman_ready:
+        return out + ["Spoolman: no lo encuentro en este PC (instálalo con Spoolman-Setup.exe, mira la wiki «Bobinas"
+                      " y Spoolman»); sin él, Kobra 4 Server sigue contando los gramos"]
     if ha.spoolman_url:
         out.append(f"Spoolman en {ha.spoolman_url}")
     try:

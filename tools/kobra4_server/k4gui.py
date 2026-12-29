@@ -178,7 +178,7 @@ class App:
         self.autopause_var = tk.BooleanVar(value=bool(self.cfg.get("fail_autopause")))
         ttk.Checkbutton(opts, text="Pausar sola si ve un fallo (nunca la detiene)", variable=self.autopause_var,
                         command=self.save).grid(row=7, column=0, columnspan=3, sticky="w", padx=24)
-        ttk.Button(opts, text="Spoolman y Thingiverse…", command=self.ha_options).grid(
+        ttk.Button(opts, text="Spoolman, Home Assistant y Thingiverse…", command=self.ha_options).grid(
             row=8, column=0, columnspan=3, sticky="w", padx=6, pady=4)
         opts.columnconfigure(1, weight=1)
 
@@ -320,12 +320,15 @@ class App:
         ttk.Button(win, text="Guardar", command=ok).pack(pady=8)
 
     def ha_options(self):
-        """Spoolman's address (empty: the one on this PC, found by itself), the low-stock notice and the Thingiverse
-        key. Home Assistant is no longer offered here (an older config.json with ha_url/ha_token still works)."""
+        """Spoolman's address (empty: the one on this PC, found by itself), the low-stock notice, Home Assistant
+        (Nabu Casa address and token, optional: only for the sensor.kobra4_* sensors) and the Thingiverse key.
+        The user pastes the secrets here; they stay in config.json on this PC."""
         win = tk.Toplevel(self.root)
-        win.title("Spoolman y Thingiverse")
+        win.title("Spoolman, Home Assistant y Thingiverse")
         fields = [("spoolman_url", "Dirección de Spoolman (vacío: el de este PC, lo encuentra solo):", False),
                   ("low_stock_grams", "Avisar cuando un color baje de (g):", False),
+                  ("ha_url", "Home Assistant, opcional (la de Nabu Casa, https://….ui.nabu.casa):", False),
+                  ("ha_token", "Token de larga duración de HA (tu perfil → Seguridad → Crear token):", True),
                   ("thingiverse_token", "Clave de app de Thingiverse (opcional, thingiverse.com/developers):", True)]
         defaults = {"low_stock_grams": "250"}
         variables = {}
@@ -334,6 +337,9 @@ class App:
             var = tk.StringVar(value=str(self.cfg.get(key) or defaults.get(key, "")))
             ttk.Entry(win, textvariable=var, width=60, show="•" if secret else "").pack(padx=10, fill="x")
             variables[key] = var
+        sensors = tk.BooleanVar(value=self.cfg.get("ha_sensors", True))
+        ttk.Checkbutton(win, text="Publicar el estado de la impresora en Home Assistant (sensor.kobra4_*)",
+                        variable=sensors).pack(anchor="w", padx=10, pady=6)
         result = ttk.Label(win, text="Instala Spoolman en este PC con Spoolman-Setup.exe (en las Releases de GitHub;"
                                      " mira la wiki, «Bobinas y Spoolman»): Kobra 4 Server lo encuentra solo. Sin"
                                      " Spoolman, sigue contando los gramos como antes.",
@@ -352,7 +358,8 @@ class App:
                     except ValueError:
                         value = 250
                 self.cfg[key] = value
-                save_settings(self.cfg)
+            self.cfg["ha_sensors"] = sensors.get()
+            save_settings(self.cfg)
 
         def test():
             store()
@@ -370,7 +377,7 @@ class App:
             store()
             win.destroy()
             if getattr(self, "jobs", None):
-                self.write_log("Reinicia el servidor (Detener → Iniciar) para usar los cambios de Spoolman.")
+                self.write_log("Reinicia el servidor (Detener → Iniciar) para usar los cambios de Spoolman y Home Assistant.")
         row = ttk.Frame(win)
         row.pack(pady=8)
         ttk.Button(row, text="Probar conexión", command=test).pack(side="left", padx=4)

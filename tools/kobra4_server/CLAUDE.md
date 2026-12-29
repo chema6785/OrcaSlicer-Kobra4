@@ -61,7 +61,7 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   en `config.json` (`direct_url` la limpia; puerto 7912 por defecto) → `_spoolman_direct`, HTTP directo sin ingress;
   `spoolman_ready` (Spoolman) frente a `configured` (HA, solo sensores); `from_config` crea el cliente;
   `/api/ha/access` da `spoolman` con `for_phone` (localhost → la dirección del PC que usó el móvil).
-  `Spoolman.java` hace lo mismo (`direct`, pref `spoolman_url`). Instalación para el usuario (desde la v31, decisión de chema6785 del 2026-12-12: Home Assistant se quita de la ventana, la guía y la wiki para que nadie se líe; el código de HA sigue para los `config.json` que ya lo tienen): `Spoolman-Setup.exe` de `../spoolman_installer/` (Inno Setup por usuario, sin administrador: Python embebido 3.12 con `Lib\site-packages` y `..\app` en el `._pth`, `Spoolman.exe` = su `pythonw.exe` copiado para poder cerrarlo por nombre, `spoolman_launcher.pyw` cambia `alembic` por `python -m alembic` porque Spoolman lo lanza como programa; datos en `%LOCALAPPDATA%\Spoolman`; tarea opcional de cortafuegos del puerto 7912; lo compila `kobra4_spoolman_installer.yml`). `find_local` (health en `localhost:7912`) hace que el servidor lo use sin configurar nada, al arrancar y en `spoolman_tick`; los tests lo anulan (el PC de chema6785 tiene uno de verdad). `stock_summary` agrupa por material+color.
+  `Spoolman.java` hace lo mismo (`direct`, pref `spoolman_url`). Instalación para el usuario (desde la v31, decisión de chema6785 del 2026-12-12: Home Assistant se quita de la ventana, la guía y la wiki para que nadie se líe; el código de HA sigue para los `config.json` que ya lo tienen; desde la v35, a petición suya, la ventana vuelve a pedir `ha_url`, `ha_token` y la casilla `ha_sensors`, solo para los sensores): `Spoolman-Setup.exe` de `../spoolman_installer/` (Inno Setup por usuario, sin administrador: Python embebido 3.12 con `Lib\site-packages` y `..\app` en el `._pth`, `Spoolman.exe` = su `pythonw.exe` copiado para poder cerrarlo por nombre, `spoolman_launcher.pyw` cambia `alembic` por `python -m alembic` porque Spoolman lo lanza como programa; datos en `%LOCALAPPDATA%\Spoolman`; tarea opcional de cortafuegos del puerto 7912; lo compila `kobra4_spoolman_installer.yml`). `find_local` (health en `localhost:7912`) hace que el servidor lo use sin configurar nada, al arrancar y en `spoolman_tick`; los tests lo anulan (el PC de chema6785 tiene uno de verdad). `stock_summary` agrupa por material+color.
   En `spools.py`: `link` ranura→bobina de Spoolman, `pending` (gramos por mandar con `PUT /spool/{id}/use`) y `flush`.
   `Jobs.spoolman_tick` cada minuto (gasto + aviso 🛒 una vez por color); copia en `guardados/stock.json`
   (`/api/stock`; la app sin PC la guarda en `files/stock.json`). `--check` y "Probar conexión" usan `ha_report`.
@@ -135,7 +135,12 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v34 (2026-12-29)
+## Estado actual: v35 (2026-12-29)
+
+La v35 es la v34 más los campos de Home Assistant (dirección, token y casilla de sensores) otra vez en la ventana
+«Spoolman, Home Assistant y Thingiverse…», y «Probar conexión» comprueba HA aunque no haya Spoolman.
+
+### Antes: v34 (2026-12-29)
 
 La v34 es la v33 más, en Orca: el avance de presión llega a la Kobra 4 (arreglo de OrcaSlicer 2.5.5: el Klipper de
 Anycubic leía `ADVANCE=0.04;` como 0 si el `;` iba pegado) y las órdenes de la página Dispositivo van en cola, un
