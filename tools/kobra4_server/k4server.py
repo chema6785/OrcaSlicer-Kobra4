@@ -52,7 +52,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "35"
+VERSION = "36"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -617,22 +617,43 @@ class Jobs:
         stock = self._stock_cache[1] or {}
         return next((v for v in stock.get("spools") or [] if v["id"] == int(spool_id or 0)), None)
 
-    def link_spool(self, slot: int, spool_id) -> dict:
-        """Links an ACE slot to a Spoolman spool and sets the slot's material and colour to the spool's."""
+    def link_spool(self, slot: int, spool_id, since=None, waiting=None, weighed: bool = False) -> dict:
+        """Links an ACE slot to a Spoolman spool and sets the slot's material and colour to the spool's. since: when it
+        was loaded, if not now (Spools.link). waiting: what to do with the grams the slot used without a spool: True
+        takes them off this one, False forgets them, None takes only those of its material and colour. weighed: the
+        user typed what the spool had left at `since`."""
         if int(spool_id or 0):
             self.stock(max_age=30)
+            if not self.stock_view(spool_id):  # added a moment ago, perhaps by the app
+                self.stock(max_age=0)
             view = self.stock_view(spool_id)
             if not view:
-                raise ValueError("Esa bobina no está en Spoolman")
-            self.spools.link(slot, spool_id)
-            try:
-                self.set_slot(slot, view["material"], view["color"])
-            except Exception as e:
-                log(f"  (no se pudo cambiar la ranura {slot} en el ACE: {e})")
+                raise ValueError("Spoolman no responde ahora" if (self.stock() or {}).get("offline") else
+                                 "Esa bobina no está en Spoolman")
+            links = self.spools.link(slot, spool_id, since)
+            if waiting is False:
+                self.spools.settle(slot)
+            else:
+                self._settle(slot, view, bool(waiting), (int(since or 0) or int(time.time())) if weighed else None)
+            if links.get(str(int(slot))) == int(spool_id):
+                try:
+                    self.set_slot(slot, view["material"], view["color"])
+                except Exception as e:
+                    log(f"  (no se pudo cambiar la ranura {slot} en el ACE: {e})")
         else:
-            self.spools.link(slot, 0)
+            self.spools.link(slot, 0, since)
+            if waiting is False:
+                self.spools.settle(slot)
         self._printer_cache = (0.0, None)
         return {"links": self.spools.links()}
+
+    def _settle(self, slot: int, view: dict, every: bool = False, weighed=None):
+        """The grams that waited in `slot` go to its spool (`every`: also those of another material or colour)."""
+        went = self.spools.settle(slot, view["id"], None if every else view, weighed)
+        if went:
+            names = ", ".join(dict.fromkeys(w["name"] for w in went))
+            notify(self.cfg, f"🧵 {sum(w['grams'] for w in went):.0f} g que esperaban en la ranura {slot} se restan de la "
+                             f"bobina {view['name']}: {names}.")
 
     def add_nfc_spool(self, body: dict) -> dict:
         """The app read an Anycubic spool's RFID tag: the spool goes into Spoolman (or is found there) and, with
@@ -655,7 +676,9 @@ class Jobs:
         self._stock_cache = (0.0, None)
         slot = int(body.get("slot") or 0)
         if slot:
-            self.link_spool(slot, result["spool"]["id"])
+            # A new spool with less than its tag says: the user has weighed it, what it used before is off already
+            weighed = result["created"] and abs(result["spool"]["left"] - nfc_spools.tag_of(body)["weight"]) > 1
+            self.link_spool(slot, result["spool"]["id"], since=body.get("t"), weighed=weighed)
             result["slot"] = slot
         return result
 
@@ -672,6 +695,7 @@ class Jobs:
     def _nfc_queue_put(self, body: dict):
         with self.__dict__.setdefault("_nfc_lock", threading.Lock()):
             uid = nfc_spools.tag_of(body)["uid"]
+            body = {"t": int(time.time()), **body}  # it is in its slot since now, not since Spoolman answers
             queue = [b for b in self.nfc_queue() if nfc_spools.tag_of(b)["uid"] != uid] + [body]
             homeassist.save_json(self._nfc_queue_path(), queue)
 
@@ -716,15 +740,19 @@ class Jobs:
                     log(f"🏷️ Spoolman: {renamed} filamento(s) con el nombre de color de Anycubic")
             except homeassist.HAError:
                 pass
-        use = lambda spool_id, grams: self.ha.spoolman("PUT", f"/spool/{spool_id}/use", {"use_weight": grams})
-        sent =self.spools.flush(use) if self.spools.pending() else 0
+        sent, gone = self.spools.flush(self._use_spool) if self.spools.pending() else (0, [])
         if sent:
             log(f"🧵 Spoolman: gasto de {sent} bobina(s) anotado")
+        if gone:
+            grams = "; ".join(f"{g['grams']:.0f} g de la bobina {g['spool']}" for g in gone)
+            notify(self.cfg, f"⚠️ Sin restar en Spoolman: {grams} (ya no está en Spoolman). Réstalos a mano a la "
+                             "bobina que corresponda.")
         stock = self.stock(max_age=0 if sent else 600)
         if not stock or stock.get("offline"):
             return
         if self.cfg.get("spoolman_autolink", True):
             self.ace_autolink(stock)
+        self._tell_waiting()
         alerted = set(getattr(self, "_low_alerted", None) or stock.get("alerted") or [])
         low = {f"{g['material']} {g['color']}": g for g in stock["shopping"]}
         new = [k for k in low if k not in alerted]
@@ -737,6 +765,29 @@ class Jobs:
             stock["alerted"] = self._low_alerted
             homeassist.save_json(os.path.join(self.cfg["saved_dir"], "stock.json"), stock)
 
+    def _tell_waiting(self):
+        """Once: the grams of a finished print that could not be taken off any spool."""
+        news = self.spools.news()
+        known = "; ".join(f"{w['grams']:.0f} g de la ranura {w['slot']} ({w['name']})" for w in news if w["slot"])
+        lost = "; ".join(f"{w['grams']:.0f} g de {w['type'] or 'filamento'} ({w['name']})" for w in news if not w["slot"])
+        if known:
+            notify(self.cfg, f"⏳ Sin restar en Spoolman, porque la ranura no tenía bobina enlazada: {known}. Elígela en "
+                             "la página (✏️ Editar ranuras) y se restan.")
+        if lost:
+            notify(self.cfg, f"⚠️ Sin restar en Spoolman, porque no sé de qué ranura salieron: {lost}. Réstalos a mano.")
+
+    def _use_spool(self, spool_id: int, grams: float):
+        """Takes the grams off the spool in Spoolman. SpoolGone when it is not there, checked against its list: a 404
+        alone could also be a wrong address."""
+        try:
+            self.ha.spoolman("PUT", f"/spool/{spool_id}/use", {"use_weight": grams})
+        except homeassist.HAError as e:
+            if e.code == 404:
+                every = self.ha.spoolman("GET", "/spool?allow_archived=true")
+                if isinstance(every, list) and all(s.get("id") != spool_id for s in every):
+                    raise spools.SpoolGone(str(e))
+            raise
+
     def ace_autolink(self, stock: dict):
         """A spool loaded in (or taken out of) an ACE slot gets linked to its Spoolman spool on its own."""
         try:
@@ -745,10 +796,18 @@ class Jobs:
             return
         if not status.get("online") or not status.get("slots"):
             return
+        if set(self.spools.links().values()) - {v["id"] for v in stock.get("spools") or []}:
+            # A linked spool is missing: deleted, or just added and this copy is older. Only a fresh list can tell.
+            stock = self.stock(max_age=0)
+            if stock.get("offline") or time.time() - float(stock.get("t") or 0) > 60:
+                return
         seen = self.spools.ace_seen()
         for slot, spool_id, text in ace_watch.auto_links(status, seen, self.spools.links(), stock.get("spools") or []):
             if spool_id is not None:
                 self.spools.link(int(slot), spool_id)
+                view = next((v for v in stock["spools"] if v["id"] == spool_id), None)
+                if view:
+                    self._settle(int(slot), view)
                 self._printer_cache = (0.0, None)
             if text and seen:  # the first look only links: what was loaded before is not news
                 notify(self.cfg, text + ".")
@@ -981,8 +1040,15 @@ class Jobs:
                 job = ac.latest_job(projects, printer.id)
             except Exception:
                 continue
+            if job:  # first: the notice must not wait for a Home Assistant or Spoolman that does not answer
+                try:
+                    last = self._watch_job(job, last)
+                except Exception as e:
+                    last = None if job["status"] in ac.JOB_DONE else last
+                    log_exception("aviso", e)
             try:
-                if self.spools.account(projects, lambda: self.printer_status(max_age=300)["slots"]):
+                if self.spools.account(projects, lambda: self.printer_status(max_age=300)["slots"],
+                                       self.ha.spoolman_ready):
                     self._printer_cache = (0.0, None)
             except Exception as e:
                 log_exception("bobinas", e)
@@ -991,26 +1057,33 @@ class Jobs:
                     task()
                 except Exception as e:
                     log_exception(task.__name__, e)
-            if not job:
-                continue
-            if job["status"] in ac.JOB_ACTIVE:
-                last = (job["id"], job["status"])
-                every = FAIL_EVERY if self.cfg.get("fail_watch") else PHOTO_EVERY
-                if time.time() - getattr(self, "photo_time", 0) >= every:
-                    self._photo_later((job["id"], job["name"]))
-            elif last and last[0] == job["id"]:
-                last = None
-                self._history_cache = (0.0, None)
-                self.fail_alert = None
-                # the real piece, if the camera answers
-                picture = self.camera_snapshot((job["id"], job["name"])) or self.picture_of(job["name"])
-                nxt = self.queue_items()[:1]
-                after = (f" Siguiente en la cola: {nxt[0]['name']}. Cuando la cama esté libre, imprímela desde el "
-                         "móvil (Mis impresiones → Cola).") if nxt else ""
-                if job["status"] == 2:
-                    notify(self.cfg, f"🎉 Impresión terminada: {job['name']}.{after}", picture, camera=True)
-                else:
-                    notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}.{after}", picture, camera=True)
+
+    def _watch_job(self, job: dict, last):
+        """The photos while it prints and the notice when it ends. last: the job seen running; returns the new one."""
+        seen = last
+        if job["status"] not in ac.JOB_DONE:
+            seen = (job["id"], job["status"])
+            every = FAIL_EVERY if self.cfg.get("fail_watch") else PHOTO_EVERY
+            if job["status"] in ac.JOB_ACTIVE and time.time() - getattr(self, "photo_time", 0) >= every:
+                self._photo_later((job["id"], job["name"]))
+        elif last and last[0] == job["id"]:
+            seen = None
+            self._history_cache = (0.0, None)
+            self.fail_alert = None
+            try:  # the real piece, if the camera answers
+                picture = self.camera_snapshot((job["id"], job["name"]))
+            except Exception as e:
+                picture = ""
+                log_exception("foto final", e)
+            picture = picture or self.picture_of(job["name"])
+            nxt = self.queue_items()[:1]
+            after = (f" Siguiente en la cola: {nxt[0]['name']}. Cuando la cama esté libre, imprímela desde el "
+                     "móvil (Mis impresiones → Cola).") if nxt else ""
+            if job["status"] == 2:
+                notify(self.cfg, f"🎉 Impresión terminada: {job['name']}.{after}", picture, camera=True)
+            else:
+                notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}.{after}", picture, camera=True)
+        return seen
 
     def picture_of(self, gcode_name: str) -> str:
         """The picture of the printer's job when this server sent it (the model as sliced), for the notification."""
@@ -1143,8 +1216,8 @@ class Jobs:
                 job = ac.latest_job(self.cloud.list_projects(), printer.id)
             except ac.CloudError:
                 job = None
-            if job and job["status"] in ac.JOB_ACTIVE:
-                job["state"] = "en pausa" if job["paused"] else ac.JOB_ACTIVE[job["status"]]
+            if job and ac.job_state(job):
+                job["state"] = ac.job_state(job)
                 status["job"] = job
         self._printer_cache = (time.time(), status)
         return status
@@ -2187,8 +2260,9 @@ let editing=false;const MATS=['PLA','PLA+','PLA Silk','PLA Matte','PLA High Spee
 function toggleEdit(){editing=!editing;$('bedit').textContent=editing?'✔ Terminar de editar':'✏️ Editar ranuras';
  $('slotedit').innerHTML=editing?'<div class=st style="margin-top:6px">Toca una ranura para cambiar su material y color.</div>':''}
 function editSlot(s){if(stock&&(stock.spools||[]).length){const linked=(stock.links||{})[s.slot];
+  const w=(stock.waiting||[]).filter(x=>x.slot==s.slot);
   $('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot} — bobina de Spoolman:</b><select id=espool><option value="0">(ninguna)</option>${stock.spools.filter(v=>v.left>0||v.id==linked).map(v=>`<option value="${v.id}" ${v.id==linked?'selected':''}>${esc(v.material)} · ${esc(v.name)} · ${esc(v.color)} · ${v.left} g${v.location?' · '+esc(v.location):''}</option>`).join('')}</select>
-  <button onclick="linkSpool(${s.slot})">Guardar</button></div><div class=st>Solo salen los colores que tienes. El material y el color de la ranura se ponen solos; lo que gaste cada impresión se resta en Spoolman.</div>`;return}
+  <button onclick="linkSpool(${s.slot})">Guardar</button></div>${w.length?`<label class=st style="display:block;margin:6px 0"><input type=checkbox id=ewait checked> ⏳ Restarle también los ${grams(w)} g que gastó esta ranura sin bobina enlazada (${esc(w.map(x=>x.name).join(', '))}). Quítalo si eran de otra bobina: se olvidan.</label>`:''}<div class=st>Solo salen los colores que tienes. El material y el color de la ranura se ponen solos; lo que gaste cada impresión se resta en Spoolman.</div>`;return}
  $('slotedit').innerHTML=`<div class=form><b>Ranura ${s.slot}:</b><select id=emat>${MATS.map(m=>`<option ${m==s.type?'selected':''}>${m}</option>`).join('')}</select>
  <input type=color id=ecol value="${s.loaded?esc(s.color).toLowerCase():'#ffffff'}"><button onclick="saveSlot(${s.slot})">Guardar</button></div>`+
  `<div class=form><b>Gramos en la bobina:</b><input id=egr type=number min=0 max=10000 step=10 style="width:90px" placeholder="1000" value="${s.left!=null?s.left:''}"><button class=sec onclick="saveSpool(${s.slot})">Guardar gramos</button></div>`+
@@ -2211,7 +2285,7 @@ const ST={1:'⏳ imprimiendo',2:'✅ terminada',3:'⏹️ cancelada',4:'⏳ desc
 let histPage=1,histItems=[];
 async function loadHist(p){p=p||1;try{const r=await fetch('/api/history?page='+p);const res=await jget(r);if(!r.ok)throw new Error(res.error);
  if(p==1&&histPage>1)return;histPage=p;histItems=p==1?res.items:histItems.concat(res.items);$('histmore').style.display=res.more?'':'none';const h=histItems;
- $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:'<span class=noimg>🖨️</span>'}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'estado '+x.status}`+
+ $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:'<span class=noimg>🖨️</span>'}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'⏳ preparando'}`+
  `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}${x.grams?' · '+String(x.grams).replace('.',',')+' g':''}${x.cost?' · '+esc(x.cost):''}</div></div>`).join(''):'Sin impresiones'}
  catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
@@ -2235,9 +2309,10 @@ async function failAns(op){const r=await fetch('/api/failwatch',{method:'POST',h
 let stock=null,stockOpen=false;
 async function loadStock(fresh){try{const r=await fetch('/api/stock'+(fresh?'?fresh=1':''));const d=await jget(r);stock=d.none?null:d}catch(e){stock=null}drawStock()}
 function dotc(c){return `<span class=dot style="display:inline-block;width:16px;height:16px;margin:0 4px -3px 0;background:${esc(c)}"></span>`}
+const grams=l=>Math.round(l.reduce((t,x)=>t+x.grams,0));
 function drawStock(){if(!stock){$('stock').innerHTML='';return}
- const low=stock.shopping||[];
- $('stock').innerHTML=`<div class=btns><button class=sec onclick="stockOpen=!stockOpen;drawStock()">📦 Stock${low.length?` · 🛒 ${low.length} por comprar`:''}</button></div>`+(stockOpen?
+ const low=stock.shopping||[],wait=stock.waiting||[],ws=[...new Set(wait.map(x=>x.slot))];
+ $('stock').innerHTML=ws.map(n=>`<div class=st style="margin:4px 0">⏳ Ranura ${n}: ${grams(wait.filter(x=>x.slot==n))} g sin restar en Spoolman, no tenía bobina enlazada. Elígela en ✏️ Editar ranuras.</div>`).join('')+`<div class=btns><button class=sec onclick="stockOpen=!stockOpen;drawStock()">📦 Stock${low.length?` · 🛒 ${low.length} por comprar`:''}</button></div>`+(stockOpen?
   `<div class=st>${stock.offline?'⚠️ Spoolman no responde ('+esc(stock.error||'')+'); copia del '+new Date((stock.t||0)*1000).toLocaleString('es-ES'):'De Spoolman'} · aviso por debajo de ${stock.low||250} g · <a href="#" onclick="loadStock(1);return false">actualizar</a></div>`+
   (stock.groups||[]).map(g=>`<div class=st style="margin:3px 0">${dotc(g.color)}<b>${esc(g.material)}</b> ${esc(g.name)} · <span class="${g.low?'err':''}">${g.grams} g</span> (${g.spools.length} bobina${g.spools.length>1?'s':''})</div>`).join('')+
   (low.length?`<div style="margin-top:6px"><b>🛒 Lista de la compra</b>`+low.map(g=>`<div class=st>${dotc(g.color)}${esc(g.material)} ${esc(g.name)} (${esc(g.color)}) — quedan ${g.grams} g</div>`).join('')+'</div>':''):'')}
@@ -2245,7 +2320,8 @@ function stockNear(material,color){if(!stock||!stock.spools)return [];const m=St
  const rgb=h=>{h=String(h||'').replace('#','');return [0,2,4].map(i=>parseInt(h.substr(i,2),16)||0)},a=rgb(color);
  return stock.spools.filter(v=>v.left>0&&String(v.material).toUpperCase().split(' ')[0].replace('PLA+','PLA')==m)
   .map(v=>[v,rgb(v.color).reduce((t,x,i)=>t+(x-a[i])**2,0)]).sort((x,y)=>x[1]-y[1]).slice(0,3).map(x=>x[0])}
-async function linkSpool(n){const r=await fetch('/api/spoolman/link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:n,spool:$('espool').value})});
+async function linkSpool(n){const b={slot:n,spool:$('espool').value};if($('ewait'))b.waiting=$('ewait').checked;
+ const r=await fetch('/api/spoolman/link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
  if(!r.ok){alert((await jget(r)).error);return}$('slotedit').innerHTML='<div class="st okc" style="margin-top:6px">Bobina guardada ✔ (la ranura cambia en unos segundos)</div>';setTimeout(loadPrinter,4000)}
 async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se puede reanudar.'))return;
  const r=await fetch('/api/printer/'+a,{method:'POST'});if(!r.ok)alert((await jget(r)).error);setTimeout(loadPrinter,1500)}
@@ -2707,7 +2783,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                     return self._json(200, jobs.spools.state())
                 if self.path.split("?")[0] == "/api/stock":
                     fresh = "fresh=1" in self.path
-                    return self._json(200, jobs.stock(max_age=0 if fresh else 120) or {"none": True})
+                    stock = jobs.stock(max_age=0 if fresh else 120)
+                    return self._json(200, {**stock, "links": jobs.spools.links(), "waiting": jobs.spools.waiting()}
+                                      if stock else {"none": True})
                 if self.path == "/api/camera/albums":
                     return self._json(200, {"albums": jobs.albums()})
                 if self.path.startswith("/api/camera/albums/") and self.path.endswith(".jpg"):
@@ -2738,7 +2816,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                 elif self.path == "/api/cloud/token":  # the app keeps it to print from the cloud with the PC off
                     self._json(200, {"token": cfg.get("anycubic_token", ""), "printer": cfg.get("printer", "")})
                 elif self.path == "/api/ha/access":  # the app keeps it only if "Spoolman sin el PC" is on
-                    self._json(200, {"url": cfg.get("ha_url", ""), "token": cfg.get("ha_token", ""),
+                    via_ha = jobs.ha.via_ha and not jobs.ha.spoolman_url  # else the phone has no use for HA's token
+                    self._json(200, {"url": cfg.get("ha_url", "") if via_ha else "",
+                                     "token": cfg.get("ha_token", "") if via_ha else "",
                                      "addon": cfg.get("spoolman_addon") or homeassist.SPOOLMAN_ADDON,
                                      "spoolman": homeassist.for_phone(jobs.ha.spoolman_url,
                                                                       self.headers.get("Host", ""))})
@@ -2858,7 +2938,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                     return self._json(200, jobs.add_nfc_spool(json.loads(self._read_body(10000) or b"{}")))
                 if self.path == "/api/spoolman/link":
                     body = json.loads(self._read_body(2000) or b"{}")
-                    return self._json(200, jobs.link_spool(int(body["slot"]), body.get("spool")))
+                    return self._json(200, jobs.link_spool(int(body["slot"]), body.get("spool"), body.get("t"),
+                                                           body.get("waiting"), bool(body.get("weighed"))))
                 if self.path == "/api/review":
                     body = json.loads(self._read_body(10000) or b"{}")
                     return self._json(200, jobs.set_review_settings(body))
@@ -3080,22 +3161,34 @@ def check_report(cfg: dict) -> list:
 
 
 def ha_report(cfg: dict) -> list:
-    """Lines checking Home Assistant (token) and Spoolman (its own address, or HA's ingress) with the options."""
+    return (sensors_report(cfg) if homeassist.from_config(cfg).configured else []) + spoolman_report(cfg)
+
+
+def sensors_report(cfg: dict) -> list:
+    """Lines checking Home Assistant (optional: only the sensor.kobra4_* sensors) with the options."""
+    ha = homeassist.from_config(cfg)
+    if not ha.configured:
+        return ["Home Assistant: sin configurar (opcional, solo para los sensores)"]
+    if not cfg.get("ha_sensors", True):
+        return ["Home Assistant: sensores apagados"]
+    try:
+        ha.set_state("sensor.kobra4_prueba", "ok", {"friendly_name": "Kobra 4 prueba de conexión"})
+        return ["Home Assistant: token correcto ✔"]
+    except homeassist.HAOffline as e:
+        return [f"Home Assistant no responde ahora; los sensores volverán solos cuando conecte ({e})"]
+    except homeassist.HAError as e:
+        return [f"Home Assistant: {e}"]
+
+
+def spoolman_report(cfg: dict) -> list:
+    """Lines checking Spoolman (its own address, or with "spoolman_in_ha" HA's ingress) with the options."""
     ha = homeassist.from_config(cfg)
     if not ha.spoolman_ready:
         ha.spoolman_url = homeassist.find_local()
-    out = []
-    if ha.configured:  # optional: only the sensor.kobra4_* sensors
-        try:
-            ha.set_state("sensor.kobra4_prueba", "ok", {"friendly_name": "Kobra 4 prueba de conexión"})
-            out.append("Home Assistant: token correcto ✔")
-        except homeassist.HAError as e:
-            out.append(f"Home Assistant: {e}")
     if not ha.spoolman_ready:
-        return out + ["Spoolman: no lo encuentro en este PC (instálalo con Spoolman-Setup.exe, mira la wiki «Bobinas"
-                      " y Spoolman»); sin él, Kobra 4 Server sigue contando los gramos"]
-    if ha.spoolman_url:
-        out.append(f"Spoolman en {ha.spoolman_url}")
+        return ["Spoolman: no lo encuentro en este PC (instálalo con Spoolman-Setup.exe, mira la wiki «Bobinas"
+                " y Spoolman»); sin él, Kobra 4 Server sigue contando los gramos"]
+    out = [f"Spoolman en {ha.spoolman_url or 'Home Assistant'}"]
     try:
         health = ha.spoolman("GET", "/health")
         spools_now = ha.spoolman("GET", "/spool?allow_archived=false") or []

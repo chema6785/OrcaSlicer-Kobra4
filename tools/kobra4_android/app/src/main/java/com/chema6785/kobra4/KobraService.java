@@ -166,6 +166,7 @@ public class KobraService extends Service {
                 text.append(" · capa ").append(job.optInt("layer")).append("/").append(job.optInt("total_layers"));
             }
             if (job.optBoolean("paused")) text.insert(0, "En pausa · ");
+            else if ("preparando".equals(job.optString("state"))) text.insert(0, "Preparando · ");
             show("🖨️ " + job.optString("name", name), text.toString(), Math.max(progress, 0));
             return true;
         }

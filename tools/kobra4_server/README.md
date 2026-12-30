@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 35 · creado por **chema6785**.*
+*Versión 36 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -84,7 +84,15 @@ usa en vez de los gramos escritos a mano (ver *Spoolman en el PC*):
 - En *✏️ Editar ranuras*, cada ranura se asocia a **una bobina de Spoolman**: solo salen las bobinas que tienes, y el
   material y el color de la ranura del ACE se ponen solos.
 - Al terminar cada impresión, los **gramos reales** (del historial de la nube, repartidos por ranura) se restan de esa
-  bobina en Spoolman. Si Spoolman no responde, se guardan y se mandan después.
+  bobina en Spoolman. Si Spoolman no responde, se guardan y se mandan después. Si la bobina ya no existe en
+  Spoolman (la borraste o cambiaste de Spoolman), te avisa con los gramos, y la ranura se enlaza sola a la que toque.
+  De una impresión cancelada solo se resta lo gastado.
+- **Cómo se enlaza una ranura:** sola, al cargar la bobina en el ACE, si en Spoolman solo hay una libre de ese material
+  y color (las que están a 0 g no cuentan); leyendo su etiqueta con la app (NFC), lo mejor si tienes dos iguales; o a
+  mano en *✏️ Editar ranuras*.
+- Si imprimes con una **ranura sin bobina enlazada**, los gramos quedan **en espera** (⏳) y te llega un aviso: se restan
+  en cuanto la ranura se enlace a una bobina de ese material y color. Si la eliges a mano, una casilla pregunta si
+  quieres restarlos de ella; sin marcar, se olvidan.
 - **📦 Stock**: lo que te queda por material y color, y la **🛒 lista de la compra** con los colores por debajo del
   límite (250 g por defecto). Cuando un color baja del límite te llega un aviso (una vez).
 - **Filamento justo** cuenta también las bobinas de la estantería del mismo material y color: si con ellas llega,
@@ -267,7 +275,8 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
   **Sin el PC:** en ⚙️ Ajustes de la app, marca *Spoolman sin el PC* (viene apagado). La próxima vez que la app
   encuentre el PC copia la dirección de Spoolman, y desde entonces la pantalla "sin PC" da de alta
   las bobinas leídas directamente en Spoolman y muestra el stock al momento en vez de la última copia. Si eliges una
-  ranura, el enlace se le pasa al PC la próxima vez que la app lo encuentre (si en 3 días no lo encuentra, se olvida). Con el PC encendido todo sigue pasando por el PC. Al desmarcar la
+  ranura, el enlace se le pasa al PC la próxima vez que la app lo encuentre, con la hora a la que la pusiste, para que
+  también cuente lo impreso mientras tanto (si en 3 días no lo encuentra, se olvida). Con el PC encendido todo sigue pasando por el PC. Al desmarcar la
   opción la app olvida la dirección.
 
 La página no se amplía con los dedos ni con la letra grande del sistema: se ve siempre ajustada al ancho del móvil,
@@ -392,18 +401,89 @@ Desde la v31 se instala en el mismo PC que Kobra 4 Server, sin Docker ni Home As
 
 Tus bobinas se guardan en `%LOCALAPPDATA%\Spoolman` (con una copia de seguridad cada noche en `data\backups`) y se
 conservan si desinstalas Spoolman. Si ya tienes Spoolman en otro equipo de casa (un NAS, una Raspberry Pi, Docker),
-escribe su dirección en **Spoolman, Home Assistant y Thingiverse…** del programa y pulsa **Probar conexión**.
+escribe su dirección en **Spoolman, Home Assistant y Thingiverse…** del programa y pulsa **Probar Spoolman**.
 
 Con *Spoolman sin el PC* la app usa la dirección de este PC en tu red (o la de Tailscale): como Spoolman vive en el
 PC, sirve con Kobra 4 Server cerrado pero no con el PC apagado.
 
-### Sensores en Home Assistant (opcional)
+### Humedad del ACE y bobinas que se enlazan solas (desde la v29)
 
-En **Spoolman, Home Assistant y Thingiverse…** pega la dirección de tu Home Assistant (la de Nabu Casa,
-`https://….ui.nabu.casa`) y un token de larga duración (tu perfil de HA → Seguridad → Crear token), deja marcada
-*Publicar el estado de la impresora en Home Assistant*, pulsa **Probar conexión** (debe decir "token correcto ✔") y
-**Guardar**, y reinicia el servidor. Kobra 4 Server publica los sensores `sensor.kobra4_*` (estado, progreso, tiempo
-restante…). Spoolman no lo necesita.
+- **💧 Humedad:** cada material tiene un límite (PLA 45 %, PETG 35 %, ABS/ASA 40 %, TPU 30 %, PA 25 %, PC 30 %,
+  PVA 25 %). Si un ACE lo pasa para algo que tiene cargado, la tarjeta del ACE lo dice en rojo con la temperatura y
+  las horas ya puestas en ♨️ Secar, y al pulsar Imprimir la pregunta de la cama lo recuerda. Igual en la pantalla
+  "sin PC" de la app y en el Orca del PC.
+- **🔗 Enlace solo:** con Spoolman conectado, cada minuto el servidor mira las ranuras. Cuando cargas una bobina, si
+  en Spoolman hay **una sola** de ese material y color que no está en otra ranura, la enlaza a la ranura y te avisa;
+  si hay varias, te avisa para que elijas tú (las que están a 0 g no cuentan si hay otra). Al sacar una bobina, la
+  ranura se desenlaza, y si su bobina ya no existe en Spoolman, se busca otra. (La nube solo dice material
+  y color, no el número de la etiqueta.) Para apagarlo: `"spoolman_autolink": false` en `config.json`.
+
+## Home Assistant: sensores de la impresora (opcional)
+
+Si usas Home Assistant, Kobra 4 Server puede publicar en él el estado de la impresora para verlo en tus paneles y
+usarlo en automatizaciones. Es independiente de Spoolman: si Home Assistant se cae, las bobinas siguen igual.
+
+1. En Home Assistant, en tu perfil → **Seguridad** → **Tokens de acceso de larga duración** → *Crear token* (de un
+   usuario administrador). Cópialo.
+2. En el programa, **Spoolman, Home Assistant y Thingiverse…**, apartado *Home Assistant*: pega su dirección (la de
+   Nabu Casa, `https://….ui.nabu.casa`, o la de casa, `http://192.168.1.10:8123`) y el token, deja marcada *Publicar los
+   sensores* y pulsa **Probar Home Assistant** (debe decir "token correcto ✔"). El token se queda solo en `config.json` de este PC.
+3. Reinicia el servidor.
+
+Si el SSL de Python falla con Nabu Casa (pasa a rachas en algunos PC), el programa cambia solo al **SSL de Windows**
+durante 6 horas; en el registro sale "🔒 … uso el de Windows".
+
+Quien tenga Spoolman como complemento de Home Assistant (antes de la v31) puede seguir usándolo con
+`"spoolman_in_ha": true` en `config.json`.
+
+**Sensores:** cada minuto (solo si algo cambió, y cada 5 min para que vuelvan tras reiniciar HA) se publican
+`sensor.kobra4_estado` (libre, preparando, precalentando, imprimiendo, en pausa, desconectada…; atributos `archivo` y `en_pausa`),
+`sensor.kobra4_progreso` (%), `sensor.kobra4_tiempo_restante` (min), `sensor.kobra4_boquilla` y `sensor.kobra4_cama`
+(°C), `sensor.kobra4_archivo`, `sensor.kobra4_ultimo_aviso` y `sensor.kobra4_ace` (ranuras cargadas; el atributo
+`ranuras` lleva material, color y gramos de cada una). Se apagan en la misma ventana.
+
+Ejemplos de automatizaciones (en *Ajustes → Automatizaciones → YAML*):
+
+```yaml
+- alias: Kobra 4 terminada
+  triggers:
+    - trigger: state
+      entity_id: sensor.kobra4_estado
+      from: imprimiendo
+      to: libre
+  actions:
+    - action: notify.notify
+      data:
+        message: "La Kobra 4 ha terminado {{ trigger.from_state.attributes.archivo }}"
+
+- alias: Kobra 4 posible fallo
+  triggers:
+    - trigger: state
+      entity_id: sensor.kobra4_ultimo_aviso
+  conditions:
+    - condition: template
+      value_template: "{{ '🍝' in trigger.to_state.state }}"
+  actions:
+    - action: light.turn_on
+      target:
+        entity_id: light.taller
+      data:
+        color_name: red
+
+- alias: Kobra 4 quedan 10 minutos
+  triggers:
+    - trigger: numeric_state
+      entity_id: sensor.kobra4_tiempo_restante
+      below: 10
+  conditions:
+    - condition: state
+      entity_id: sensor.kobra4_estado
+      state: imprimiendo
+  actions:
+    - action: notify.notify
+      data:
+        message: "A la Kobra 4 le quedan menos de 10 minutos"
+```
 
 ## OrcaSlicer del PC: bobinas y gasto (desde la v29)
 
@@ -502,8 +582,9 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 ## Seguridad
 
 - La contraseña protege la página; elígela tú si la vas a usar fuera de casa.
-- `config.json` guarda tu token de Anycubic (y, si la pones, la clave de Thingiverse): no lo
-  compartas ni lo subas a GitHub (ya está en `.gitignore`).
+- `config.json` guarda tu token de Anycubic (y, si los pones, el de Home Assistant y la clave de Thingiverse): no lo
+  compartas ni lo subas a GitHub (ya está en `.gitignore`). El token de Home Assistant da acceso a toda tu casa:
+  si dejas de usarlo, bórralo en tu perfil de HA.
 - El fork del PC entra con la clave de `orca_bridge.json`, que cambia cada vez que se abre el servidor y solo vale
   desde el mismo PC (y solo para las bobinas, no para el resto de la página).
 - Los botones *Pausar* / *Ignorar* del aviso de fallo llevan una clave de un solo aviso, que solo sirve para eso.
@@ -535,7 +616,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `preview.py`: dibuja la imagen del modelo a partir del G-code y la mete como miniatura.
 - `library.py`: las impresiones guardadas para reimprimir, los precios del filamento y el gasto de cada mes.
 - `homeassist.py`: Spoolman (stock, lista de la compra, gasto por bobina) en su dirección o en este PC
-  (`find_local`), y Home Assistant por Nabu Casa (`ha_url`, `ha_token`) para los sensores `sensor.kobra4_*`.
+  (`find_local`) y, aparte, los sensores de la impresora en Home Assistant (`ha_url`, `ha_token`).
 - `../spoolman_installer/`: `Spoolman-Setup.exe` (Inno Setup) con Python embebido, la release de Spoolman y
   `spoolman_launcher.pyw`; lo compila `kobra4_spoolman_installer.yml`.
 - `winhttp.py`: HTTPS y WebSocket con el SSL de Windows (WinHTTP por ctypes), de respaldo cuando falla el de Python.

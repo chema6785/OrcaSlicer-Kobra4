@@ -47,7 +47,7 @@ function drawPrinter(){const p=status;if(!p)return;
  const t=(v,n)=>v>=0?`${n} ${v} °C`:'';
  let h=`<b>${esc(p.name)}</b> · ${p.online?(p.busy?'<span class=err>ocupada</span>':'<span class=okc>libre</span>'):'<span class=err>desconectada</span>'}`+
   `<div class=st>${[t(p.nozzle,'Boquilla'),t(p.bed,'Cama')].filter(Boolean).join(' · ')}</div>`;
- if(p.job){const j=p.job;h+=`<div style="margin-top:8px"><b>${esc(j.name)}</b>${j.paused?' · en pausa':''}`+
+ if(p.job){const j=p.job;h+=`<div style="margin-top:8px"><b>${esc(j.name)}</b>${j.paused?' · en pausa':j.state=='preparando'?' · preparando':''}`+
   (j.progress>=0?`<div class=bar><div style="width:${j.progress}%"></div></div><span class=st>${j.progress} %`+(j.remain_minutes>=0?` · quedan ${Math.floor(j.remain_minutes/60)} h ${j.remain_minutes%60} min`:'')+'</span>':'')+
   `<div class=row style="margin-top:8px">${j.paused?'<button onclick="ctl(\'resume\')">▶️ Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">⏸️ Pausa</button>'}`+
   `<button class=sec onclick="ctl('stop')">⏹️ Detener</button></div></div>`}

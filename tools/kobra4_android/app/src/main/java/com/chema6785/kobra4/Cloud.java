@@ -410,6 +410,12 @@ final class Cloud {
         }
     }
 
+    /** print_status 2 and 3 are a finished and a cancelled job (anycubic_cloud.JOB_DONE); any other is one under way. */
+    private static boolean running(int status) { return status != 2 && status != 3; }
+
+    /** A status that is not documented: the printer levels and calibrates before preheating (anycubic_cloud.job_state). */
+    private static boolean preparing(int status) { return running(status) && status != 1 && (status < 4 || status > 6); }
+
     /** The printer's last jobs, newest first: [{"name", "state", "ok", "t", "progress"}]. */
     static JSONArray history(Context c) throws CloudException {
         try {
@@ -420,11 +426,11 @@ final class Cloud {
                 JSONObject pr = list.optJSONObject(i);
                 if (pr == null || !id.equals(pr.optString("printer_id"))) continue;
                 int st = num(pr.opt("print_status"), 0);
-                boolean running = st == 1 || st == 4 || st == 5 || st == 6;
+                boolean running = running(st);
                 int t = num(pr.opt("end_time"), 0);
                 if (t <= 0) t = num(pr.opt("create_time"), 0);
                 out.put(new JSONObject().put("name", pr.optString("gcode_name").replaceAll("(?i)\\.gcode$", ""))
-                        .put("state", running ? "en marcha" : st == 2 ? "terminada" : "cancelada o fallida")
+                        .put("state", running ? (preparing(st) ? "preparando" : "en marcha") : st == 2 ? "terminada" : "cancelada o fallida")
                         .put("ok", st == 2).put("running", running).put("t", t).put("progress", num(pr.opt("progress"), -1))
                         .put("image", pr.optString("img", "").startsWith("https://") ? pr.optString("img") : ""));
             }
@@ -461,9 +467,10 @@ final class Cloud {
                     JSONObject pr = list.optJSONObject(i);
                     if (pr == null || !id.equals(pr.optString("printer_id"))) continue;
                     int st = num(pr.opt("print_status"), 0);
-                    if (st == 1 || st == 4 || st == 5 || st == 6) {
+                    if (running(st)) {
                         out.put("job", new JSONObject().put("id", pr.optString("id")).put("name", pr.optString("gcode_name"))
                                 .put("progress", num(pr.opt("progress"), -1)).put("paused", num(pr.opt("pause"), 0) != 0)
+                                .put("state", preparing(st) ? "preparando" : "en marcha")
                                 .put("remain_minutes", num(pr.opt("remain_time"), -1)));
                     }
                     break;

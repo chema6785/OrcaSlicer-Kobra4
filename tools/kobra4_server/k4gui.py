@@ -320,37 +320,69 @@ class App:
         ttk.Button(win, text="Guardar", command=ok).pack(pady=8)
 
     def ha_options(self):
-        """Spoolman's address (empty: the one on this PC, found by itself), the low-stock notice, Home Assistant
-        (Nabu Casa address and token, optional: only for the sensor.kobra4_* sensors) and the Thingiverse key.
-        The user pastes the secrets here; they stay in config.json on this PC."""
+        """Three separate sections: Spoolman (its address; empty: the one on this PC, found by itself), Home Assistant
+        (address and token, only for the printer's sensors) and the Thingiverse key. The user pastes the secrets here;
+        they stay in config.json on this PC."""
         win = tk.Toplevel(self.root)
         win.title("Spoolman, Home Assistant y Thingiverse")
-        fields = [("spoolman_url", "Dirección de Spoolman (vacío: el de este PC, lo encuentra solo):", False),
-                  ("low_stock_grams", "Avisar cuando un color baje de (g):", False),
-                  ("ha_url", "Home Assistant, opcional (la de Nabu Casa, https://….ui.nabu.casa):", False),
-                  ("ha_token", "Token de larga duración de HA (tu perfil → Seguridad → Crear token):", True),
-                  ("thingiverse_token", "Clave de app de Thingiverse (opcional, thingiverse.com/developers):", True)]
-        defaults = {"low_stock_grams": "250"}
         variables = {}
-        for key, label, secret in fields:
-            ttk.Label(win, text=label).pack(anchor="w", padx=10, pady=(6, 0))
-            var = tk.StringVar(value=str(self.cfg.get(key) or defaults.get(key, "")))
-            ttk.Entry(win, textvariable=var, width=60, show="•" if secret else "").pack(padx=10, fill="x")
-            variables[key] = var
+
+        def section(title, help_text, fields):
+            box = ttk.LabelFrame(win, text=title)
+            box.pack(fill="x", padx=10, pady=(8, 2))
+            for key, label, secret, default in fields:
+                ttk.Label(box, text=label).pack(anchor="w", padx=8, pady=(4, 0))
+                var = tk.StringVar(value=str(self.cfg.get(key) or default))
+                ttk.Entry(box, textvariable=var, width=64, show="•" if secret else "").pack(padx=8, fill="x")
+                variables[key] = var
+            result = ttk.Label(box, text=help_text, foreground="#444", wraplength=480, justify="left")
+            return box, result
+
+        def test_button(box, result, text, report):
+            def test():
+                store()
+                result.configure(text="Probando…")
+
+                def work():
+                    try:
+                        lines = report(dict(self.cfg))
+                    except Exception as e:
+                        lines = [f"Error: {e}"]
+                    self.root.after(0, lambda: result.winfo_exists() and result.configure(text="\n".join(lines)))
+                threading.Thread(target=work, daemon=True).start()
+            ttk.Button(box, text=text, command=test).pack(anchor="w", padx=8, pady=6)
+
+        box, result = section(
+            "Spoolman: tus bobinas",
+            "Se instala en este PC con Spoolman-Setup.exe (en las Releases de GitHub) y Kobra 4 Server lo encuentra"
+            " solo. Sin Spoolman, sigue contando los gramos que escribas.",
+            [("spoolman_url", "Dirección de Spoolman (vacío: el de este PC):", False, ""),
+             ("low_stock_grams", "Avisar cuando un color baje de (g):", False, "250")])
+        result.pack(anchor="w", padx=8, pady=(4, 0))
+        test_button(box, result, "Probar Spoolman", k4server.spoolman_report)
+
+        box, result = section(
+            "Home Assistant: sensores de la impresora (opcional)",
+            "Solo para ver la impresora en tu casa domótica y usarla en automatizaciones. Las bobinas no dependen de él.",
+            [("ha_url", "Dirección de Home Assistant (la de Nabu Casa, o la de casa con su puerto):", False, ""),
+             ("ha_token", "Token de larga duración (en HA: tu perfil → Seguridad → Crear token):", True, "")])
         sensors = tk.BooleanVar(value=self.cfg.get("ha_sensors", True))
-        ttk.Checkbutton(win, text="Publicar el estado de la impresora en Home Assistant (sensor.kobra4_*)",
-                        variable=sensors).pack(anchor="w", padx=10, pady=6)
-        result = ttk.Label(win, text="Instala Spoolman en este PC con Spoolman-Setup.exe (en las Releases de GitHub;"
-                                     " mira la wiki, «Bobinas y Spoolman»): Kobra 4 Server lo encuentra solo. Sin"
-                                     " Spoolman, sigue contando los gramos como antes.",
-                           foreground="#444", wraplength=480, justify="left")
-        result.pack(anchor="w", padx=10)
+        ttk.Checkbutton(box, text="Publicar los sensores (sensor.kobra4_*)", variable=sensors).pack(
+            anchor="w", padx=8, pady=(4, 0))
+        result.pack(anchor="w", padx=8, pady=(4, 0))
+        test_button(box, result, "Probar Home Assistant", k4server.sensors_report)
+
+        section("Thingiverse (opcional)", "", [
+            ("thingiverse_token", "Clave de app (thingiverse.com/developers):", True, "")])[0].pack_configure(ipady=4)
 
         def store():
             for key, var in variables.items():
                 value = var.get().strip()
                 if key == "spoolman_url":
                     value = k4server.homeassist.direct_url(value)
+                    var.set(value)
+                if key == "ha_url":
+                    value = k4server.homeassist.ha_address(value)
                     var.set(value)
                 if key == "low_stock_grams":
                     try:
@@ -361,27 +393,12 @@ class App:
             self.cfg["ha_sensors"] = sensors.get()
             save_settings(self.cfg)
 
-        def test():
-            store()
-            result.configure(text="Probando…")
-
-            def work():
-                try:
-                    lines = k4server.ha_report(self.cfg)
-                except Exception as e:
-                    lines = [f"Error: {e}"]
-                self.root.after(0, lambda: result.configure(text="\n".join(lines)))
-            threading.Thread(target=work, daemon=True).start()
-
         def ok():
             store()
             win.destroy()
             if getattr(self, "jobs", None):
                 self.write_log("Reinicia el servidor (Detener → Iniciar) para usar los cambios de Spoolman y Home Assistant.")
-        row = ttk.Frame(win)
-        row.pack(pady=8)
-        ttk.Button(row, text="Probar conexión", command=test).pack(side="left", padx=4)
-        ttk.Button(row, text="Guardar", command=ok).pack(side="left", padx=4)
+        ttk.Button(win, text="Guardar", command=ok).pack(pady=8)
 
     def pick_orca(self):
         path = filedialog.askopenfilename(title="Busca orca-slicer.exe", filetypes=[("OrcaSlicer", "orca-slicer.exe"),

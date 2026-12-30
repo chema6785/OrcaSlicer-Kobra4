@@ -15,9 +15,13 @@ import os
 import threading
 import time
 
+import homeassist
 import library
+from anycubic_cloud import JOB_DONE
 
 KEEP_SEEN = 300
+KEEP_WAITING = 50
+KEEP_PAST = 4  # spools remembered per slot after the one it has now
 MAP_AGE = 3 * 86400  # s a remembered mapping is valid for (a job is matched by its G-code name)
 
 
@@ -67,6 +71,10 @@ def name_of(gcode_name: str) -> str:
     return name[:-6] if name.lower().endswith(".gcode") else name
 
 
+class SpoolGone(Exception):
+    """The spool is no longer in Spoolman: its grams can never go in."""
+
+
 class Spools:
     def __init__(self, path: str):
         self.path = path
@@ -82,10 +90,12 @@ class Spools:
                 data.setdefault("maps", {})
                 data.setdefault("spoolman", {})
                 data.setdefault("pending", [])
+                data.setdefault("past", {})
+                data.setdefault("waiting", [])
                 return data
         except (OSError, ValueError):
             pass
-        return {"slots": {}, "seen": [], "maps": {}, "spoolman": {}, "pending": []}
+        return {"slots": {}, "seen": [], "maps": {}, "spoolman": {}, "pending": [], "past": {}, "waiting": []}
 
     def _save(self, data: dict):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
@@ -112,22 +122,84 @@ class Spools:
             self._save(data)
         return self.remaining()
 
-    def link(self, slot: int, spool_id) -> dict:
-        """The Spoolman spool loaded in `slot` (1-16) from now on; 0 or empty unlinks it."""
+    def link(self, slot: int, spool_id, since=None) -> dict:
+        """The Spoolman spool loaded in `slot` (1-16) from now on; 0 or empty unlinks it. `since`: when it was loaded,
+        for a link that gets here later (made in the app with the PC off); one older than the link the slot has now
+        does not replace it: it only counts for the prints that ended in between."""
         if not 1 <= int(slot) <= 16:
             raise ValueError("Ranura no válida")
-        spool_id = int(spool_id or 0)
+        key, spool_id, now = str(int(slot)), int(spool_id or 0), int(time.time())
+        since = max(now - MAP_AGE, min(now, int(since or now)))
         with self.lock:
             data = self._load()
-            if spool_id:
-                for k, v in list(data["spoolman"].items()):  # a spool is only in one slot
-                    if v.get("id") == spool_id:
-                        data["spoolman"].pop(k)
-                data["spoolman"][str(int(slot))] = {"id": spool_id, "set": int(time.time())}
+            old = data["spoolman"].get(key)
+            # What came after `since`: another spool in this slot, or this spool in another slot
+            later = [v["set"] for k, v in data["spoolman"].items() if v.get("set", 0) > since and
+                     (k == key) != (v["id"] == spool_id)]
+            if old and old["id"] == spool_id:  # saved again: it has been there all along
+                old["set"] = min(old.get("set", 0), since)
+            elif later:
+                if spool_id:
+                    self._remember_spool(data, key, spool_id, since, min(later))
             else:
-                data["spoolman"].pop(str(int(slot)), None)
+                for k, v in list(data["spoolman"].items()):
+                    if k == key or v.get("id") == spool_id:  # a spool is only in one slot
+                        data["spoolman"].pop(k)
+                        self._remember_spool(data, k, v["id"], v.get("set", 0), since)
+                if spool_id:
+                    data["spoolman"][key] = {"id": spool_id, "set": since}
             self._save(data)
         return self.links()
+
+    @staticmethod
+    def _remember_spool(data: dict, key: str, spool_id: int, since: int, until: int):
+        """The spool slot `key` had from `since` to `until`: a print that ended then may be counted later."""
+        if since < until:
+            data["past"][key] = (data["past"].get(key, []) + [{"id": spool_id, "set": since, "until": until}])[-KEEP_PAST:]
+
+    @staticmethod
+    def _spool_at(data: dict, slot, when: int):
+        """The id of the spool `slot` had at `when`, or None."""
+        now = data["spoolman"].get(str(slot))
+        if now and when >= now.get("set", 0):
+            return now["id"]
+        past = [p for p in data["past"].get(str(slot), []) if p["set"] <= when < p["until"]]
+        return max(past, key=lambda p: p["set"])["id"] if past else None  # the last one put in: links may arrive late
+
+    def waiting(self) -> list:
+        """The grams used by a slot that had no spool linked: [{"slot", "grams", "name", "t", "type", "color"...}]."""
+        return [w for w in self._load()["waiting"] if w["slot"]]
+
+    def news(self) -> list:
+        """The waiting grams not told to the user yet. The ones of an unknown slot (0) are told and forgotten: there is
+        nothing to link."""
+        with self.lock:
+            data = self._load()
+            new = [dict(w) for w in data["waiting"] if not w.get("told")]
+            if new:
+                data["waiting"] = [{**w, "told": True} for w in data["waiting"] if w["slot"]]
+                self._save(data)
+        return new
+
+    def settle(self, slot: int, spool_id=0, view: dict = None, weighed=None) -> list:
+        """The grams waiting in `slot` go to spool `spool_id` (0: nowhere, forget them). With `view` (homeassist.
+        spool_view), only those of its material and colour: the slot may have held another one. `weighed`: when the
+        user typed what the spool has left; the grams used before are already off it. Returns the ones that went."""
+        went = []
+        with self.lock:
+            data = self._load()
+            keep = []
+            for w in data["waiting"]:
+                if w["slot"] != int(slot) or view and not (w.get("color") and homeassist.same_kind(
+                        [view], w.get("type"), w["color"])):
+                    keep.append(w)
+                elif spool_id and not (weighed and w["t"] < weighed):
+                    went.append(w)
+                    data["pending"].append({"spool": int(spool_id), "grams": w["grams"], "job": w["job"]})
+            if len(keep) < len(data["waiting"]):
+                data["waiting"] = keep
+                self._save(data)
+        return went
 
     def links(self) -> dict:
         """{slot (text): Spoolman spool id}."""
@@ -146,25 +218,29 @@ class Spools:
             data["ace"] = states
             self._save(data)
 
-    def flush(self, use) -> int:
-        """Sends the queued grams: use(spool id, grams) for each (raising when Spoolman is unreachable). How many
-        were sent; the others stay queued."""
-        items = self.pending()
-        done = []
-        for item in items:
+    def flush(self, use) -> tuple:
+        """Sends the queued grams: use(spool id, grams) for each, raising HAOffline when Spoolman is unreachable and
+        SpoolGone for a spool that no longer exists. (how many were sent, the items dropped because their spool is
+        gone); the others stay queued."""
+        done, gone = [], []
+        for item in self.pending():
             try:
                 use(int(item["spool"]), float(item["grams"]))
+                done.append(item)
+            except SpoolGone:
+                gone.append(item)
+            except homeassist.HAOffline:
+                break  # nothing gets through now; try again later
             except Exception:
-                break  # keep the order; try again later
-            done.append(item)
-        if done:
+                continue  # only this one failed: it must not hold up the other spools
+        if done or gone:
             with self.lock:
                 data = self._load()
-                for item in done:
+                for item in done + gone:
                     if item in data["pending"]:
                         data["pending"].remove(item)
                 self._save(data)
-        return len(done)
+        return len(done), gone
 
     def remaining(self) -> dict:
         """{slot (1-based, as text): grams left (never below 0)}."""
@@ -198,24 +274,41 @@ class Spools:
                                           "map": {str(int(k)): int(v) for k, v in item["map"].items()}}
             self._save(data)
 
-    def account(self, projects, ace_slots=None) -> bool:
+    def account(self, projects, ace_slots=None, spoolman: bool = False) -> bool:
         """Takes the grams of the finished or stopped jobs in `projects` (the cloud history, newest first) off the
         spools. `ace_slots`: a callable giving the printer's slots ([{"slot", "loaded", "type", "color"}]), only asked
-        when a job has no remembered mapping. True when something changed."""
+        when a job has no remembered mapping or its slot no spool. `spoolman`: it is in use, so from the first time on
+        the grams of a slot without a spool wait for one (`waiting`). True when something changed."""
         changed = False
+        slots_now = None
+
+        def ace_now():
+            nonlocal slots_now
+            if slots_now is None:
+                try:
+                    slots_now = (ace_slots() if ace_slots else None) or []
+                except Exception:
+                    slots_now = []
+            return slots_now
+
         with self.lock:
             data = self._load()
-            if not data["slots"] and not data["spoolman"]:
+            sets = [v.get("set", 0) for v in data["spoolman"].values()]
+            if spoolman and "watch" not in data:  # the prints before Spoolman are not waiting for anything
+                data["watch"] = min(sets or [int(time.time())])
+                changed = True
+            watch = data.get("watch")
+            sets += [v.get("set", 0) for v in data["slots"].values()] + ([watch] if watch is not None else [])
+            if not sets:
                 return False
-            since = min(v.get("set", 0) for v in list(data["slots"].values()) + list(data["spoolman"].values()))
+            since = min(sets)
             seen = set(data["seen"])
-            slots_now = None
             for project in projects if isinstance(projects, list) else []:
                 if not isinstance(project, dict) or project.get("id") is None:
                     continue
                 pid = str(project["id"])
                 status = int(library._float(project.get("print_status")))
-                if pid in seen or status in (0, 1, 4, 5, 6):  # already counted, or still running
+                if pid in seen or status not in JOB_DONE:  # already counted, or still running
                     continue
                 seen.add(pid)
                 data["seen"].append(pid)
@@ -234,21 +327,23 @@ class Spools:
                     if g <= 0:
                         continue
                     slot = remembered.get(str(i))
+                    material = types[i] if i < len(types) else ""
                     if slot is None:
-                        if slots_now is None:
-                            try:
-                                slots_now = ace_slots() if ace_slots else []
-                            except Exception:
-                                slots_now = []
-                        slot = self._guess(types[i] if i < len(types) else "", colours[i] if i < len(colours) else None,
-                                           slots_now)
+                        slot = self._guess(material, colours[i] if i < len(colours) else None, ace_now())
                     entry = data["slots"].get(str(slot)) if slot else None
-                    if entry and when >= entry.get("set", 0):
+                    typed = bool(entry) and when >= entry.get("set", 0)
+                    if typed:
                         entry["used"] = round(entry.get("used", 0.0) + g, 2)
-                    linked = data["spoolman"].get(str(slot)) if slot else None
-                    if linked and when >= linked.get("set", 0):
-                        data["pending"].append({"spool": linked["id"], "grams": round(g, 2), "job": pid})
+                    spool_id = self._spool_at(data, slot, when) if slot else None
+                    if spool_id:
+                        data["pending"].append({"spool": spool_id, "grams": round(g, 2), "job": pid})
+                    elif watch is not None and when >= watch and not typed:
+                        ace = next((s for s in ace_now() if s["slot"] == slot and s.get("loaded")), {})
+                        data["waiting"].append({"slot": int(slot or 0), "grams": round(g, 2), "job": pid, "t": when,
+                                                "name": name_of(project.get("gcode_name")),
+                                                "type": ace.get("type") or material, "color": ace.get("color") or ""})
             data["seen"] = data["seen"][-KEEP_SEEN:]
+            data["waiting"] = data["waiting"][-KEEP_WAITING:]
             if changed:
                 self._save(data)
         return changed

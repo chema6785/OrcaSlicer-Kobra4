@@ -254,6 +254,8 @@ def project_summary(project: dict) -> dict:
 
 
 JOB_ACTIVE = {1: "imprimiendo", 4: "descargando", 5: "comprobando", 6: "precalentando"}
+JOB_DONE = (2, 3)  # finished, cancelled. Any other status is a job under way: there is at least one more, not
+#                    documented, for some minutes before preheating (the printer levels and calibrates)
 JOB_ORDERS = {"pause": 2, "resume": 3, "stop": 4}
 
 
@@ -277,6 +279,13 @@ def latest_job(projects, printer_id: str):
             job["total_layers"] = _int(settings.get("total_layers"), -1)
         return job
     return None
+
+
+def job_state(job: dict) -> str:
+    """The state of a latest_job in words, or "" when it is over."""
+    if job["status"] in JOB_DONE:
+        return ""
+    return "en pausa" if job["paused"] else JOB_ACTIVE.get(job["status"], "preparando")
 
 
 def temperatures(printer_info):

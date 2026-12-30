@@ -463,7 +463,10 @@ public class MainActivity extends Activity {
         public String spoolmanAdd(String tag, String left, int slot) {
             return answer(() -> {
                 org.json.JSONObject r = Spoolman.addTag(MainActivity.this, new org.json.JSONObject(tag), left);
-                if (slot > 0) Spoolman.queueLink(MainActivity.this, slot, r.getJSONObject("spool").getInt("id"));
+                if (slot > 0) {  // weighed: a new spool with the grams typed by hand, what it used before is off already
+                    Spoolman.queueLink(MainActivity.this, slot, r.getJSONObject("spool").getInt("id"),
+                            r.optBoolean("created") && !left.trim().isEmpty());
+                }
                 return r.put("slot", slot);
             });
         }

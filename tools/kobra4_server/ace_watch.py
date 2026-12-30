@@ -52,11 +52,14 @@ def slot_states(status: dict) -> dict:
 
 def auto_links(status: dict, seen: dict, links: dict, spools: list) -> list:
     """[(slot text, spool id or 0 or None, notice or "")] link changes for the slots that changed since `seen` (all of
-    them when nothing was seen yet): an emptied slot is unlinked; a loaded one keeps its spool if it still fits, else
+    them when nothing was seen yet) or whose spool is no longer in `spools` (deleted, archived, or of another Spoolman):
+    an emptied slot is unlinked; a loaded one keeps its spool if it still fits, else
     is linked to the only Spoolman spool of its material and colour that is not in another slot, else unlinked. None:
     only a notice (several spools fit)."""
     now = slot_states(status)
-    changed = [s for s in status.get("slots") or [] if not seen or seen.get(str(s["slot"])) != now[str(s["slot"])]]
+    known = {v["id"] for v in spools}
+    changed = [s for s in status.get("slots") or [] if not seen or seen.get(str(s["slot"])) != now[str(s["slot"])] or
+               links.get(str(s["slot"]), 0) not in known | {0}]
     # A loaded slot still without a spool is tried again (its spool may have been added to Spoolman since), quietly
     retry = [s for s in status.get("slots") or [] if s not in changed and s.get("loaded") and str(s["slot"]) not in links]
 
@@ -75,6 +78,7 @@ def auto_links(status: dict, seen: dict, links: dict, spools: list) -> list:
         if not s.get("loaded") or key in taken:
             continue
         fits = fitting(s, {v for k, v in taken.items() if k != key})
+        fits = [v for v in fits if v["left"] > 0] or fits  # a used-up spool still in Spoolman is not the one just loaded
         if len(fits) == 1:
             taken[key] = fits[0]["id"]
             out = [o for o in out if o[0] != key] + [

@@ -64,7 +64,7 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `Spoolman.java` hace lo mismo (`direct`, pref `spoolman_url`). Instalación para el usuario (desde la v31, decisión de chema6785 del 2026-12-12: Home Assistant se quita de la ventana, la guía y la wiki para que nadie se líe; el código de HA sigue para los `config.json` que ya lo tienen; desde la v35, a petición suya, la ventana vuelve a pedir `ha_url`, `ha_token` y la casilla `ha_sensors`, solo para los sensores): `Spoolman-Setup.exe` de `../spoolman_installer/` (Inno Setup por usuario, sin administrador: Python embebido 3.12 con `Lib\site-packages` y `..\app` en el `._pth`, `Spoolman.exe` = su `pythonw.exe` copiado para poder cerrarlo por nombre, `spoolman_launcher.pyw` cambia `alembic` por `python -m alembic` porque Spoolman lo lanza como programa; datos en `%LOCALAPPDATA%\Spoolman`; tarea opcional de cortafuegos del puerto 7912; lo compila `kobra4_spoolman_installer.yml`). `find_local` (health en `localhost:7912`) hace que el servidor lo use sin configurar nada, al arrancar y en `spoolman_tick`; los tests lo anulan (el PC de chema6785 tiene uno de verdad). `stock_summary` agrupa por material+color.
   En `spools.py`: `link` ranura→bobina de Spoolman, `pending` (gramos por mandar con `PUT /spool/{id}/use`) y `flush`.
   `Jobs.spoolman_tick` cada minuto (gasto + aviso 🛒 una vez por color); copia en `guardados/stock.json`
-  (`/api/stock`; la app sin PC la guarda en `files/stock.json`). `--check` y "Probar conexión" usan `ha_report`.
+  (`/api/stock`; la app sin PC la guarda en `files/stock.json`). `--check` usa `ha_report`; los botones de la ventana, `spoolman_report` y `sensors_report`.
 - `failwatch.py` — vigilancia de fallos: la página de la cámara manda, en la segunda línea del cuerpo de
   `/api/camera/frame`, una copia gris 64×36 (Python no decodifica JPEG). Recorta la cama (la cámara la ve de lado,
   arriba a la izquierda, moviéndose en horizontal), alinea con la foto de hace 3 y busca el bloque más cambiado / con
@@ -135,7 +135,38 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v35 (2026-12-29)
+## Estado actual: v36 (2026-12-29)
+
+La v36 es la v35 más el descuento de Spoolman arreglado (una impresión negra de 123 g no se restó). Eran dos fallos:
+- `Spools.account` daba por terminado cualquier `print_status` que no conocía. Entre mandar y precalentar, la Kobra 4
+  pasa ~4 min con uno sin documentar (nivelación o calibración; número sin apuntar) y el trabajo quedaba en `seen` con
+  0 g. Ahora solo cuentan `JOB_DONE` (2 terminada, 3 cancelada; las 111 del historial son una de las dos) y cualquier
+  otro sale como «preparando» (`ac.job_state`; `running`/`preparing` en `Cloud.java`), sin fotos hasta `JOB_ACTIVE`.
+- Al cambiar de Spoolman (del de HA al del PC) quedaron enlaces y gramos de bobinas que ya no existen: el primer 404
+  paraba toda la cola. Ahora `flush` se salta la bobina que falla, quita la que no está (`SpoolGone`, comprobado con la
+  lista de Spoolman) y avisa; `auto_links` vuelve a enlazar la ranura cuya bobina ya no está (con la lista recién leída).
+
+Y el enlace ranura ↔ bobina (`bobinas.json`):
+- `waiting`: gramos de una ranura sin bobina (desde `watch`, la primera vez que hubo Spoolman). `news` los avisa una vez;
+  `settle` los pasa a `pending` al enlazar: solo si coinciden material y color, o todos si se marca en la página
+  (`waiting` en `/api/spoolman/link`). `weighed`: bobina nueva con los gramos escritos a mano, lo anterior ya no se resta.
+- `past`: qué bobina tuvo cada ranura y hasta cuándo; `_spool_at` elige la de la hora en que acabó la impresión. `link`
+  acepta `since` (la app sin PC manda `t`; la cola NFC también) y volver a guardar la misma no cambia su hora.
+- `auto_links` no elige una bobina a 0 g si hay otra que encaja.
+- Sin resolver: con el PC apagado, si cambias la bobina de una ranura e imprimes, y el PC cuenta esa impresión (al minuto
+  de arrancar) antes de que la app le pase el enlace, se resta de la bobina anterior.
+- Sin probar aún con la impresora ni con la app compilada (el Java solo se ha revisado con `javac`, sin SDK).
+
+Rescatado de unos cambios del 2026-12-15 que se quedaron sin subir en el PC (carpeta `Kobra4-Server`, rama
+`ccr-cc2e6432-068w3t`): la ventana de ajustes en tres apartados con su botón de prueba (`ha_options`,
+`spoolman_report`, `sensors_report`; `ha_address` pone el `https://` o `http://`) y el aviso de fin de impresión antes que
+los gramos, Spoolman y HA (`Jobs._watch_job`; si la cámara falla, sale con la imagen del modelo). También:
+- `HomeAssistant.via_ha`: HA solo recibe los sensores; Spoolman va por su dirección o `find_local`, y por HA únicamente
+  con `"spoolman_in_ha": true` en `config.json`. `/api/ha/access` ya no da al móvil el token de HA si no hace falta.
+- `_ipv4`: `localhost` se llama como `127.0.0.1` (en Windows perdía ~2 s por consulta probando antes `::1`).
+- README: humedad del ACE, enlace solo y ejemplos de automatizaciones de HA. De esa carpeta ya está todo pasado.
+
+### Antes: v35 (2026-12-29)
 
 La v35 es la v34 más los campos de Home Assistant (dirección, token y casilla de sensores) otra vez en la ventana
 «Spoolman, Home Assistant y Thingiverse…», y «Probar conexión» comprueba HA aunque no haya Spoolman.

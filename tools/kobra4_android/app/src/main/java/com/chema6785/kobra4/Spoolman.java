@@ -62,12 +62,12 @@ final class Spoolman {
 
     /** Slot -> Spoolman spool links made with the PC off, for the PC to keep (POST /api/spoolman/link) when the app
      * reaches it: the PC is who knows which spool is in each slot. */
-    static synchronized void queueLink(Context c, int slot, int spoolId) throws Exception {
+    static synchronized void queueLink(Context c, int slot, int spoolId, boolean weighed) throws Exception {
         JSONArray out = new JSONArray();
         JSONArray old = new JSONArray(Server.prefs(c).getString("spool_links", "[]"));
         for (int i = 0; i < old.length(); i++)
             if (old.getJSONObject(i).optInt("slot") != slot) out.put(old.getJSONObject(i));
-        out.put(new JSONObject().put("slot", slot).put("spool", spoolId).put("t", System.currentTimeMillis()));
+        out.put(new JSONObject().put("slot", slot).put("spool", spoolId).put("t", System.currentTimeMillis()).put("weighed", weighed));
         Server.prefs(c).edit().putString("spool_links", out.toString()).apply();
     }
 
@@ -78,9 +78,11 @@ final class Spoolman {
                 JSONObject l = links.getJSONObject(i);
                 if (System.currentTimeMillis() - l.optLong("t") > LINK_AGE_MS) continue;
                 try {
-                    Server.post(c, base, "/api/spoolman/link", new JSONObject().put("slot", l.getInt("slot")).put("spool", l.getInt("spool")).toString());
+                    // "t": when it was put in, so that the PC also counts what was printed since then
+                    Server.post(c, base, "/api/spoolman/link", new JSONObject().put("slot", l.getInt("slot")).put("spool", l.getInt("spool"))
+                            .put("t", l.optLong("t") / 1000).put("weighed", l.optBoolean("weighed")).toString());
                 } catch (java.io.IOException e) {
-                    if (!(e.getMessage() + "").contains("Spoolman")) keep.put(l);  // PC unreachable: later; a spool Spoolman lacks: drop
+                    if (!(e.getMessage() + "").contains("no está en Spoolman")) keep.put(l);  // PC or Spoolman unreachable: later
                 }
             }
             Server.prefs(c).edit().putString("spool_links", keep.toString()).apply();

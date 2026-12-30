@@ -1013,6 +1013,29 @@ class Overhangs(unittest.TestCase):
             self.assertEqual(overhangs.check(path, {})[0]["level"], "ok")
 
 
+class JobStateTest(unittest.TestCase):
+    def test_an_unknown_status_is_a_print_being_prepared(self):
+        import k4server
+        job = {"id": 9, "printer_id": 42, "gcode_name": "a.gcode", "print_status": 7}
+        states = {status: ac.job_state(ac.latest_job([dict(job, print_status=status)], "42")) for status in (1, 2, 3, 6, 7)}
+        self.assertEqual(states, {1: "imprimiendo", 2: "", 3: "", 6: "precalentando", 7: "preparando"})
+        printer = unittest.mock.MagicMock(id="42", online=True, busy=True)
+        printer.name = "K4"
+        with tempfile.TemporaryDirectory() as d:
+            jobs = k4server.Jobs(k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe")},
+                                                           os.path.join(d, "trabajo")))
+            try:
+                jobs.cloud = unittest.mock.MagicMock()
+                jobs.cloud.printer_info.return_value = {}
+                jobs.cloud.list_projects.return_value = [job]
+                with unittest.mock.patch.object(k4server, "resolve_printer", lambda cloud, cfg: printer):
+                    self.assertEqual(jobs.printer_status(max_age=0)["job"]["state"], "preparando")
+                    jobs.cloud.list_projects.return_value = [dict(job, print_status=2)]
+                    self.assertIsNone(jobs.printer_status(max_age=0)["job"])
+            finally:
+                jobs.close()
+
+
 class SpoolsTest(unittest.TestCase):
     def project(self, pid, grams, name="pieza.gcode", status=2, types="PLA;PETG", colours=None):
         return {"id": pid, "print_status": status, "end_time": int(time.time()) + 5, "gcode_name": name,
@@ -1033,13 +1056,17 @@ class SpoolsTest(unittest.TestCase):
             self.assertEqual(left["1"], 990)
             self.assertFalse(s.account([self.project(7, [30, 10])]))  # counted once
             self.assertFalse(s.account([self.project(8, [30], status=1)]))  # still printing
+            # an unknown status (levelling and calibrating, before preheating) is not the end of the job
+            self.assertFalse(s.account([self.project(8, [30], status=7)]))
+            self.assertTrue(s.account([self.project(8, [30])]))
+            self.assertEqual(s.remaining()["2"], 190)
             # a print from elsewhere: same material, closest colour
             slots = [{"slot": 1, "loaded": True, "type": "PLA", "color": "#FF0000"},
                      {"slot": 2, "loaded": True, "type": "PLA", "color": "#0000FF"}]
             s.account([self.project(9, [20], name="otra.gcode", types="PLA", colours=[[0, 0, 250]])], lambda: slots)
-            self.assertEqual(s.remaining()["2"], 200)
+            self.assertEqual(s.remaining()["2"], 170)
             self.assertEqual(s.shortage([500, 1], [{"paint_index": 0, "ams_index": 1}]),
-                             (["la ranura 2 necesita ~500 g y le quedan ~200 g"], []))
+                             (["la ranura 2 necesita ~500 g y le quedan ~170 g"], []))
             self.assertEqual(s.shortage([5], [{"paint_index": 0, "ams_index": 0}]), ([], []))
             # a spare of the same colour on the shelf: a note, not a problem; too small: still a problem
             spare = lambda slot: [("la bobina Negra de la estantería", 400)]
@@ -1052,6 +1079,68 @@ class SpoolsTest(unittest.TestCase):
             self.assertNotIn("2", s.remaining())
             with self.assertRaises(ValueError):
                 s.set(1, "mucho")
+
+    def ended(self, pid, when, grams=100):
+        return dict(self.project(pid, [grams], types="PLA"), end_time=int(when))
+
+    def linked(self, d, now):
+        """Spools whose prints use slot 4, with Spoolman in use for a day and nothing linked."""
+        import spools
+        s = spools.Spools(os.path.join(d, "bobinas.json"))
+        with unittest.mock.patch("time.time", lambda: now - 86400):
+            s.account([], spoolman=True)
+        s.remember("pieza.gcode", [{"paint_index": 0, "ams_index": 3}])
+        return s
+
+    def test_grams_of_a_slot_without_spool_wait_for_one(self):
+        now = time.time()
+        black = [{"slot": 4, "loaded": True, "type": "PLA", "color": "#212721"}]
+        view = {"id": 4, "material": "PLA", "color": "#212721", "left": 1000}
+        with tempfile.TemporaryDirectory() as d:
+            s = self.linked(d, now)
+            self.assertTrue(s.account([self.ended(1, now - 60), self.ended(2, now - 2 * 86400)], lambda: black, True))
+            waiting = s.waiting()  # job 2 ended before Spoolman was in use: it waits for nothing
+            self.assertEqual([(w["slot"], w["grams"], w["name"], w["color"]) for w in waiting], [(4, 100.0, "pieza", "#212721")])
+            self.assertEqual(len(s.news()), 1)
+            self.assertEqual(s.news(), [])  # told once
+            self.assertFalse(s.account([self.ended(1, now - 60)], lambda: black, True))
+            self.assertEqual(s.settle(4, 9, dict(view, id=9, color="#FF0000")), [])  # another colour was loaded since
+            self.assertEqual(s.settle(3, 4, view), [])
+            self.assertEqual(len(s.settle(4, 4, view)), 1)
+            self.assertEqual([(p["spool"], p["grams"]) for p in s.pending()], [(4, 100.0)])
+            self.assertEqual(s.waiting(), [])
+            # weighed after the print: what the user typed already leaves those grams out
+            s.account([self.ended(3, now - 60)], lambda: black, True)
+            self.assertEqual(s.settle(4, 4, view, weighed=now), [])
+            self.assertEqual((s.waiting(), len(s.pending())), ([], 1))
+            # an unknown slot is told, but there is nothing to link
+            s.account([dict(self.ended(5, now - 60), gcode_name="otra.gcode")], lambda: [], True)
+            self.assertEqual((s.waiting(), [w["slot"] for w in s.news()], s.news()), ([], [0], []))
+        with tempfile.TemporaryDirectory() as d:  # without Spoolman nothing waits
+            import spools
+            s = spools.Spools(os.path.join(d, "bobinas.json"))
+            s.set(1, 1000)
+            s.remember("pieza.gcode", [{"paint_index": 0, "ams_index": 3}])
+            s.account([dict(self.ended(1, now), end_time=int(now) + 5)], lambda: black)
+            self.assertEqual((s.waiting(), s.pending()), ([], []))
+
+    def test_each_print_goes_to_the_spool_its_slot_had_then(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as d:
+            s = self.linked(d, now)
+            s.link(4, 11, now - 5000)
+            s.link(4, 11)  # saved again after the print: it was there all along
+            s.link(4, 12, now - 3000)  # read by the app with the PC off, known here only now
+            s.link(4, 10, now - 9000)  # an older one that gets here last does not replace it
+            self.assertEqual(s.links(), {"4": 12})
+            s.account([self.ended(1, now - 100, 1), self.ended(2, now - 4000, 2), self.ended(3, now - 7000, 3),
+                       self.ended(4, now - 10000, 4)], lambda: [], True)
+            self.assertEqual({p["job"]: p["spool"] for p in s.pending()}, {"1": 12, "2": 11, "3": 10})
+            self.assertEqual([w["job"] for w in s.waiting()], ["4"])  # nothing was linked yet
+            # a spool that moved on: a late link to where it was does not bring it back
+            s.link(2, 12)
+            s.link(4, 12, now - 50)
+            self.assertEqual(s.links(), {"2": 12})
 
 
 class V27Server(unittest.TestCase):
@@ -1201,6 +1290,8 @@ class FakeHA:
                 if path.endswith("/use") and self.command == "PUT":
                     sid = int(path.split("/")[2])
                     grams = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["use_weight"]
+                    if all(sp["id"] != sid for sp in fake.spools):
+                        return self._json(404, {"message": f"No spool with ID {sid} found."})
                     fake.uses.append((sid, grams))
                     for sp in fake.spools:
                         if sp["id"] == sid:
@@ -1333,9 +1424,85 @@ class HomeAssistantTest(unittest.TestCase):
         with unittest.mock.patch.object(homeassist, "RETRY_WAIT", (0, 0)), self.assertRaises(homeassist.HAOffline):
             stopped.spoolman("GET", "/health")
 
+    def test_finished_notice_comes_before_the_sensors_and_survives_a_camera_error(self):
+        import types
+        import k4server
+        order = []
+        jobs = types.SimpleNamespace(
+            closed=types.SimpleNamespace(wait=unittest.mock.Mock(side_effect=[False] * 4 + [True])),
+            cfg={}, cloud=types.SimpleNamespace(list_projects=lambda: []), fail_alert=None, photo_time=0,
+            ha=types.SimpleNamespace(spoolman_ready=False), _photo_later=lambda job: order.append("photo"),
+            spools=types.SimpleNamespace(account=lambda *a: order.append("grams")),
+            spoolman_tick=lambda: None, publish_sensors=lambda: order.append("sensors"),
+            camera_snapshot=unittest.mock.Mock(side_effect=OSError("camera")), picture_of=lambda name: "model.png",
+            queue_items=lambda: [])
+        jobs._watch_job = lambda job, last: k4server.Jobs._watch_job(jobs, job, last)
+        job = {"id": 7, "name": "pieza"}
+        with unittest.mock.patch.object(k4server, "resolve_printer", lambda *a: types.SimpleNamespace(id=1)), \
+                unittest.mock.patch.object(ac, "latest_job", side_effect=[{**job, "status": s} for s in (7, 1, 2, 2)]), \
+                unittest.mock.patch.object(k4server, "log_exception", lambda *a: None), \
+                unittest.mock.patch.object(k4server, "notify", lambda cfg, text, picture, camera: order.append(
+                    (text, picture))):
+            k4server.Jobs._monitor(jobs)
+        rest = ["grams", "sensors"]  # preparing (no photo), printing, finished (told once), still finished
+        self.assertEqual(order, rest + ["photo"] + rest + [("🎉 Impresión terminada: pieza.", "model.png")] + rest + rest)
+
+    def test_each_section_of_the_settings_window_has_its_own_check(self):
+        import homeassist
+        import k4server
+        fake = FakeHA([spool(5, "PLA", "000000", 300)])
+        cfg = {"ha_url": fake.url, "ha_token": fake.TOKEN}
+        try:
+            self.assertEqual(k4server.sensors_report(cfg), ["Home Assistant: token correcto ✔"])
+            self.assertIn("apagados", k4server.sensors_report({**cfg, "ha_sensors": False})[0])
+            self.assertIn("sin configurar", k4server.sensors_report({})[0])
+            self.assertIn("no lo encuentro", k4server.spoolman_report({})[0])
+            # Home Assistant is only for the sensors: never its old inventory, even before Spoolman starts
+            ha = homeassist.from_config(cfg)
+            self.assertEqual((ha.configured, ha.spoolman_ready), (True, False))
+            with self.assertRaisesRegex(homeassist.HAError, "no está configurado"):
+                ha.spoolman("GET", "/health")
+            self.assertIn("no lo encuentro", k4server.spoolman_report(cfg)[0])
+            self.assertEqual(k4server.spoolman_report({**cfg, "spoolman_in_ha": True})[0], "Spoolman en Home Assistant")
+            self.assertIn("(¿token?)", k4server.sensors_report({**cfg, "ha_token": "otro"})[0])
+        finally:
+            fake.close()
+        with unittest.mock.patch.object(homeassist, "RETRY_WAIT", (0, 0)):
+            self.assertIn("no responde ahora", k4server.sensors_report(cfg)[0])
+        self.assertEqual(homeassist.ha_address("x.ui.nabu.casa/"), "https://x.ui.nabu.casa")
+        self.assertEqual(homeassist.ha_address("homeassistant.local:8123"), "http://homeassistant.local:8123")
+        self.assertEqual(homeassist.ha_address("192.168.1.10:8123"), "http://192.168.1.10:8123")
+        self.assertEqual(homeassist.ha_address("http://casa:8123/"), "http://casa:8123")
+
+    def test_the_phone_gets_the_ha_token_only_to_reach_spoolman(self):
+        import threading
+        import urllib.request
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            for extra, url, token in (({}, "", ""), ({"spoolman_url": "http://localhost:7912"}, "", ""),
+                                      ({"spoolman_in_ha": True}, "https://x.ui.nabu.casa", "secreto"),
+                                      ({"spoolman_in_ha": True, "spoolman_url": "http://localhost:7912"}, "", "")):
+                cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
+                                                 "ha_url": "https://x.ui.nabu.casa", "ha_token": "secreto", **extra},
+                                                os.path.join(d, "trabajo"))
+                jobs = k4server.Jobs(cfg)
+                srv = k4server._Server(("127.0.0.1", 0), k4server.make_handler(cfg, jobs))
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/ha/access") as r:
+                        o = json.loads(r.read())
+                    self.assertEqual((o["url"], o["token"]), (url, token), extra)
+                    self.assertEqual(bool(o["spoolman"]), "spoolman_url" in extra)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    jobs.close()
+
     def test_spoolman_address_is_cleaned_and_given_to_the_phone(self):
         import homeassist
         self.assertEqual(homeassist.direct_url(""), "")
+        self.assertEqual(homeassist._ipv4("http://localhost:7912"), "http://127.0.0.1:7912")  # 2 s faster on Windows
+        self.assertEqual(homeassist._ipv4("http://localhost.casa:7912"), "http://localhost.casa:7912")
         self.assertEqual(homeassist.direct_url("localhost"), "http://localhost:7912")
         self.assertEqual(homeassist.direct_url("192.168.1.20:8000/"), "http://192.168.1.20:8000")
         self.assertEqual(homeassist.direct_url("https://spool.example.org"), "https://spool.example.org")
@@ -1446,7 +1613,8 @@ class SpoolmanServer(V27Server):
         fake = FakeHA([spool(5, "PLA", "000000", 300), spool(6, "PLA", "000000", 500), spool(7, "PETG", "FF0000", 900)])
         with tempfile.TemporaryDirectory() as d:
             cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
-                                             "ha_url": fake.url, "ha_token": fake.TOKEN, "low_stock_grams": 250},
+                                             "ha_url": fake.url, "ha_token": fake.TOKEN, "low_stock_grams": 250,
+                                             "spoolman_in_ha": True},
                                             os.path.join(d, "trabajo"))
             jobs = k4server.Jobs(cfg)
             jobs.set_slot = lambda slot, material, colour: None  # no printer here
@@ -1491,6 +1659,107 @@ class SpoolmanServer(V27Server):
                 jobs.close()
                 fake.close()
 
+    def test_a_deleted_spool_does_not_hold_up_the_others(self):
+        import homeassist
+        import k4server
+        fake = FakeHA([spool(4, "PLA", "212721", 1000), spool(3, "PLA", "89A84F", 1000)])
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
+                                             "ha_url": fake.url, "ha_token": fake.TOKEN, "spoolman_in_ha": True},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            slots = [{"slot": 3, "loaded": True, "type": "PLA", "color": "#89A84F"},
+                     {"slot": 4, "loaded": True, "type": "PLA", "color": "#212721"}]
+            jobs.printer_status = lambda max_age=0: {"online": True, "slots": slots}
+            queue = [{"spool": 14, "grams": 29.4, "job": "1"}, {"spool": 3, "grams": 11.1, "job": "2"}]
+            try:
+                with jobs.spools.lock:
+                    data = jobs.spools._load()
+                    data.update(pending=list(queue), ace={"3": "PLA #89A84F", "4": "PLA #212721"},
+                                spoolman={"3": {"id": 3, "set": 1}, "4": {"id": 15, "set": 1}})
+                    jobs.spools._save(data)
+                start = k4server.events_since(-1)["last"]
+                jobs.spoolman_tick()
+                self.assertEqual(fake.uses, [(3, 11.1)])
+                self.assertEqual(jobs.spools.pending(), [])
+                texts = [e["text"] for e in k4server.events_since(start)["events"]]
+                self.assertTrue(any("29 g de la bobina 14" in x for x in texts), texts)
+                # slot 4 was linked to a spool of the Spoolman there was before: now to the black one there is
+                self.assertEqual(jobs.spools.links(), {"3": 3, "4": 4})
+                # a spool added after the stock was read is missing from the copy, not from Spoolman: keep its link
+                fake.spools.append(spool(8, "PLA", "212721", 1000))
+                jobs.spools.link(4, 8)
+                jobs.spoolman_tick()
+                self.assertEqual(jobs.spools.links(), {"3": 3, "4": 8})
+                # any other error keeps the grams waiting, without stopping the spools behind it
+                with jobs.spools.lock:
+                    data = jobs.spools._load()
+                    data["pending"] = list(queue)
+                    jobs.spools._save(data)
+                sent = []
+
+                def use(spool_id, grams):
+                    if spool_id == 14:
+                        raise homeassist.HAError("Spoolman respondió 500", 500)
+                    sent.append(spool_id)
+                self.assertEqual(jobs.spools.flush(use), (1, []))
+                self.assertEqual((sent, jobs.spools.pending()), ([3], queue[:1]))
+            finally:
+                jobs.close()
+                fake.close()
+
+    def test_linking_a_slot_takes_the_grams_that_waited(self):
+        import k4server
+        fake = FakeHA([spool(4, "PLA", "212721", 1000), spool(3, "PLA", "89A84F", 1000)])
+        with tempfile.TemporaryDirectory() as d:
+            cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
+                                             "ha_url": fake.url, "ha_token": fake.TOKEN, "spoolman_in_ha": True},
+                                            os.path.join(d, "trabajo"))
+            jobs = k4server.Jobs(cfg)
+            jobs.set_slot = lambda slot, material, colour: None
+            jobs.printer_status = lambda max_age=0: {"online": False, "slots": []}
+            slots = [{"slot": 4, "loaded": True, "type": "PLA", "color": "#212721"}]
+
+            def printed(pid, name="pieza"):
+                jobs.spools.remember(name + ".gcode", [{"paint_index": 0, "ams_index": 3}])
+                project = {"id": pid, "print_status": 2, "end_time": int(time.time()), "gcode_name": name + ".gcode",
+                           "slice_result": json.dumps({"filament used [g]": [50]}),
+                           "slice_param": json.dumps({"filament_type": "PLA"})}
+                jobs.spools.account([project], lambda: slots, True)
+            try:
+                jobs.spools.account([], spoolman=True)
+                printed(1)
+                start = k4server.events_since(-1)["last"]
+                jobs.spoolman_tick()
+                jobs.spoolman_tick()
+                texts = [e["text"] for e in k4server.events_since(start)["events"] if "Sin restar" in e["text"]]
+                self.assertEqual(len(texts), 1)  # told once
+                self.assertIn("50 g de la ranura 4 (pieza)", texts[0])
+                jobs.link_spool(4, 3)  # the green one on its own: those grams were black
+                self.assertEqual(len(jobs.spools.waiting()), 1)
+                jobs.link_spool(4, 4)
+                jobs.spoolman_tick()
+                self.assertEqual((fake.uses, jobs.spools.waiting()), ([(4, 50.0)], []))
+                # chosen by hand in the page: also those of another colour, or none
+                jobs.link_spool(4, 0)
+                printed(2)
+                jobs.link_spool(4, 3, waiting=True)
+                jobs.spoolman_tick()
+                self.assertEqual(fake.uses[1:], [(3, 50.0)])
+                jobs.link_spool(4, 0)
+                printed(3)
+                jobs.link_spool(4, 4, waiting=False)
+                self.assertEqual((jobs.spools.waiting(), jobs.spools.pending()), ([], []))
+                # a spool added by the app a moment ago is not in the copy of the stock
+                jobs.stock(max_age=0)
+                fake.spools.append(spool(8, "PLA", "212721", 1000))
+                self.assertEqual(jobs.link_spool(4, 8)["links"], {"4": 8})
+                with self.assertRaisesRegex(ValueError, "no está en Spoolman"):
+                    jobs.link_spool(4, 99)
+            finally:
+                jobs.close()
+                fake.close()
+
     def test_nfc_spool_waits_when_home_assistant_is_out_of_reach(self):
         import homeassist
         import k4server
@@ -1499,7 +1768,8 @@ class SpoolmanServer(V27Server):
         tag = {"uid": "04AABBCC", "material": "PLA", "color": "#D4B996", "weight": 1000, "slot": 3}
         with tempfile.TemporaryDirectory() as d:
             cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(d, "o.exe"),
-                                             "ha_url": fake.url, "ha_token": fake.TOKEN}, os.path.join(d, "trabajo"))
+                                             "ha_url": fake.url, "ha_token": fake.TOKEN, "spoolman_in_ha": True},
+                                            os.path.join(d, "trabajo"))
             jobs = k4server.Jobs(cfg)
             jobs.set_slot = lambda slot, material, colour: None
             added = []
@@ -2104,6 +2374,14 @@ class AceWatchTest(unittest.TestCase):
         # a different colour in a linked slot unlinks it
         other = self.status(slots=(("PLA", "#0000FF"), None, None, None))
         self.assertEqual(ace_watch.auto_links(other, seen, {"1": 7}, spools), [("1", 0, "")])
+        # a used-up spool still in Spoolman does not get in the way of the new one, nor is it unlinked while it is loaded
+        new = [dict(spools[0], left=0), dict(spools[0], id=17, left=1000)]
+        self.assertEqual([o[:2] for o in ace_watch.auto_links(st, ace_watch.slot_states(emptied), {}, new)], [("1", 17)])
+        self.assertEqual(ace_watch.auto_links(st, seen, {"1": 7}, new), [])
+        self.assertEqual([o[:2] for o in ace_watch.auto_links(st, {}, {}, new[:1])], [("1", 7)])
+        # its spool is no longer in Spoolman: the unchanged slot moves to the one that fits, or stays unlinked
+        self.assertEqual([o[:2] for o in ace_watch.auto_links(st, seen, {"1": 15}, spools)], [("1", 7)])
+        self.assertEqual(ace_watch.auto_links(st, seen, {"1": 15}, spools[1:]), [("1", 0, "")])
         # the slot was seen before its spool was in Spoolman: once it is, the unchanged slot gets linked
         self.assertEqual(ace_watch.auto_links(st, seen, {}, []), [])
         out = ace_watch.auto_links(st, seen, {}, spools)
