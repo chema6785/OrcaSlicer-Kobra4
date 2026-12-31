@@ -37,7 +37,7 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- "Share" from Drive, Downloads, the browser…: the file goes to the PC and the page opens with it -->
+        <!-- "Share" from Drive, Downloads, the browser…, or a tap on a downloaded model: the file goes to the PC and the page opens with it -->
         <activity
             android:name=".ShareActivity"
             android:exported="true"
@@ -47,6 +47,25 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
+            </intent-filter>
+            <!-- Tapping a downloaded model: browsers and file managers name these types in many ways, and octet-stream is
+                 what most give for a 3MF (ShareActivity checks the extension) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="model/*" />
+                <data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />
+                <data android:mimeType="application/vnd.ms-3mfdocument" />
+                <data android:mimeType="application/3mf" />
+                <data android:mimeType="application/x-3mf" />
+                <data android:mimeType="application/sla" />
+                <data android:mimeType="application/vnd.ms-pki.stl" />
+                <data android:mimeType="application/x-tgif" />
+                <data android:mimeType="application/step" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
 

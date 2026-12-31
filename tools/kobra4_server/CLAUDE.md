@@ -65,6 +65,10 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   En `spools.py`: `link` ranura→bobina de Spoolman, `pending` (gramos por mandar con `PUT /spool/{id}/use`) y `flush`.
   `Jobs.spoolman_tick` cada minuto (gasto + aviso 🛒 una vez por color); copia en `guardados/stock.json`
   (`/api/stock`; la app sin PC la guarda en `files/stock.json`). `--check` usa `ha_report`; los botones de la ventana, `spoolman_report` y `sensors_report`.
+- `local_camera.py` — segunda cámara opcional (Xiaomi Dafang con Dafang-Hacks, `local_camera` en `config.json`: `ip`, `user`,
+  `secret` = contraseña con DPAPI, `cert` = huella SHA-256, `notify`). Se compara la huella ANTES de mandar la contraseña; el
+  contexto TLS sin verificar solo vive en `_open` y solo para IPv4 privadas. `COMMANDS` es una lista cerrada. La contraseña
+  no puede salir en errores, registros ni API (hay tests). Página `LOCAL_CAMERA_PAGE` (`/localcam`), rutas `/api/localcam/*`.
 - `failwatch.py` — vigilancia de fallos: la página de la cámara manda, en la segunda línea del cuerpo de
   `/api/camera/frame`, una copia gris 64×36 (Python no decodifica JPEG). Recorta la cama (la cámara la ve de lado,
   arriba a la izquierda, moviéndose en horizontal), alinea con la foto de hace 3 y busca el bloque más cambiado / con
@@ -135,7 +139,26 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v38 (2026-12-31), en `main`
+## Estado actual: v39 (2026-12-31), en `main`
+
+La v39 es la v38 más «Así se imprimió» a pantalla completa con zoom (`albOpen`, `albZoom` en `PAGE`). El zoom es el mismo de la
+cámara: `ZOOM_JS` (`makeZoom`), que se mete en `PAGE` y `CAMERA_PAGE` con `__ZOOM_JS__`; si lo tocas, prueba las dos páginas. Y MakerWorld: botón al
+navegador (`mwCheck`; la app usa `CATEGORY_APP_BROWSER` para que no lo coja Bambu Handy) y `ShareActivity` abre también
+modelos descargados (`ACTION_VIEW`, mira la extensión). Usar la sesión o las cookies del usuario: descartado (2026-12-31).
+Por probar en el móvil: que el navegador ofrezca Kobra 4 al tocar un 3MF.
+Y los perfiles «Spoolman · …» de bobinas Anycubic ya no llevan temperaturas (`orca_presets.keeps_profile_temps`): valen las del
+perfil de la Kobra 4 (PLA 220), no la mitad del rango de la etiqueta (210). No hay que reinstalar el plugin, pero sí pulsar otra
+vez «Crear perfiles de mis bobinas».
+Y el aviso de primera capa lleva un recorte alrededor de la boquilla (`near()` en `CAMERA_PAGE` → `camara_cerca.jpg`; la cámara sube
+con el cabezal: la boquilla sale siempre en x 0,53, y 0,2 de la foto) y tocar un aviso con foto la abre a pantalla completa
+(`page` del evento → `/?foto=<impresión>/<hora>&cerca=1`, `openPhoto`; la app lo usa desde la v39).
+Y la vigilancia ya no mira la habitación a la izquierda de la cama (`ROOM_TOP`, `ROOM_BOTTOM`, `watched_from` en `failwatch.py`):
+con una pieza alta la cámara sube y enseña la mesa y a quien pasa (aviso falso del 2026-12-31, 14:45, bloque (12, 0)). Con las
+fotos guardadas de 5 impresiones: 0 avisos; con marañas simuladas sobre ellas ve las mismas que antes (99 de 104; antes 98).
+Y la cámara local (`local_camera.py`): TLS 1.2 comprobado con la Dafang real, sin contraseña (401); la foto y las flechas
+solo con una cámara simulada, hasta que chema6785 escriba la contraseña en la ventana.
+
+### Antes: v38 (2026-12-31), en `main`
 
 La v38 es la v37 más un arreglo en `spools.mapping_of`: la nube añade «(1)» al nombre si ya tenía uno igual (visto con
 `SKADIS BASKET 70X70X90(1)`), y el reparto de ranuras que manda Orca se guarda sin él; se perdía y la ranura salía del color.

@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 38 · creado por **chema6785**.*
+*Versión 39 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -111,6 +111,8 @@ usa en vez de los gramos escritos a mano (ver *Spoolman en el PC*):
 
 **🎞️ Así se imprimió:** las fotos de la cámara (cada 5 min) de las 5 últimas impresiones. Se abre
 en la última foto; con **▶️ Play** pasan como un vídeo y con **⏹️ Stop** se queda en la que estés viendo.
+Toca la foto o **🔍 Ver de cerca** para verla a pantalla completa con zoom (dos dedos, doble toque o los botones, hasta 8×):
+el zoom se mantiene al pasar las fotos con ‹ › o Play. **← Volver** o el botón atrás del móvil la cierran.
 
 **💶 Filamento y gasto:** pon el precio por kilo de cada material (PLA, PETG, ABS…) y verás lo que cuesta cada pieza
 al laminarla, en *Trabajos* y en *Mis impresiones*. Arriba sale lo que llevas gastado este mes, y debajo los meses
@@ -134,7 +136,8 @@ nube. Para guardar un modelo en Mi nube y reimprimirlo cuando quieras, usa "Solo
   **Printables** o **Thingiverse**. El PC baja sus archivos (con varios, salen todos marcados para elegir, como con
   un ZIP). Thingiverse necesita tu clave de app gratuita (thingiverse.com/developers → crear app → *App Token*) en
   *Spoolman, Home Assistant y Thingiverse…* del programa. **MakerWorld** no deja descargar desde otros programas:
-  bájalo en el móvil y usa **Compartir → Kobra 4**. Si Printables o Thingiverse rechazan al PC (a veces bloquean
+  sale el botón **🌐 Abrir en el navegador para descargarlo**; baja ahí el 3MF o el STL, **toca el archivo** y elige
+  **Kobra 4** (o Compartir → Kobra 4). Si Printables o Thingiverse rechazan al PC (a veces bloquean
   programas), el aviso te dice que hagas lo mismo.
 - **Visor 3D:** al elegir un STL, OBJ o 3MF (o un ZIP con ellos, o un archivo compartido desde Android) se ve el modelo
   en 3D sobre la cama de la Kobra 4, antes de laminar. Gira con un dedo, acerca con dos, o usa los botones *Frente*,
@@ -243,6 +246,22 @@ memoria), y al arrancar cierra los que quedaran de antes. Al terminar saca otra:
 el aviso de "terminada" lleva la **foto de la pieza de verdad** en vez de la imagen del modelo. Si no hay navegador o la
 cámara no contesta, todo sigue igual, sin foto.
 
+## Cámara local (opcional, desde la v39)
+
+Una segunda cámara de tu red, además de la de la impresora: una **Xiaomi Dafang con Dafang-Hacks**. En el programa,
+**Cámara local…**: escribe su IP (mejor fija), el usuario y la contraseña, y pulsa **Probar y guardar**. Solo se guarda si
+la cámara responde con una foto. Al recargar la página del móvil aparece **📹 Cámara local**:
+
+- La imagen se renueva 1 s después de llegar la anterior, y solo mientras la tienes abierta.
+- Flechas para moverla, **🌙 Sí / No** para la visión nocturna y zoom con dos dedos o los botones.
+- **Mandar una foto suya al terminar cada impresión** (apagado al principio): llega en un aviso aparte, en la app y en
+  ntfy. Con ntfy, la foto pasa por los servidores de ntfy.sh; con la app va directa desde tu PC.
+
+El móvil nunca habla con la cámara: lo hace el PC, que tiene que estar encendido y en su misma red. La contraseña se
+guarda cifrada con tu usuario de Windows (si copias la configuración a otro PC, escríbela otra vez) y no sale en los
+registros ni en la página. El certificado de la cámara es autofirmado: el programa recuerda el de la primera vez y, si
+cambia, no le manda la contraseña hasta que lo aceptes. Si la cámara no responde, lo dice y todo lo demás sigue igual.
+
 ## La app de Android (opcional)
 
 Es una segunda forma de usarlo, además del navegador: la misma página dentro de una app, con cinco cosas más.
@@ -251,6 +270,8 @@ Para laminar sigue haciendo falta el PC con Kobra 4 Server, igual que con el nav
 - **Encuentra el PC sola** en el wifi de casa, sin escanear el QR.
 - **"Compartir" desde cualquier app** (Drive, Descargas, el navegador…), también en casa sin Tailscale: el archivo va
   al PC y la página se abre con él para elegir las opciones. Compartir un enlace lo pone en "enlace directo".
+- **Tocar un modelo descargado** (3MF, STL, OBJ, STEP o ZIP): el móvil ofrece **Kobra 4** para abrirlo, sin Compartir. Si
+  tu navegador no lo ofrece, usa Compartir.
 - **Avisos propios** (laminado, imprimiendo, terminada, errores), con la imagen del modelo y el botón **📷 Ver
   cámara**, sin instalar ntfy.
 - **El progreso siempre a la vista:** una notificación fija con el porcentaje, el tiempo que queda y la capa, y un
@@ -364,7 +385,7 @@ cama, la boquilla no es la del archivo…
 
 **🧱 Primera capa (desde la v37):** cuando la impresora empieza la segunda capa te llega una **foto de la primera**,
 para ver si ha pegado bien sin levantarte. En la app, el aviso trae los botones **⏸️ Pausar** y **⏹️ Detener** (este
-pregunta antes); en ntfy, tócalo para abrir la página. Tarda hasta un minuto, y la foto lo que tarde la cámara (unos
+pregunta antes). Desde la v39 la foto viene **acercada a la boquilla**, y al tocar el aviso se abre a pantalla completa con zoom. Tarda hasta un minuto, y la foto lo que tarde la cámara (unos
 10 s). Se quita en *Opciones* → *Avisar con una foto al terminar la primera capa*.
 
 Funciona también fuera de casa, sin Tailscale.
@@ -394,7 +415,8 @@ preguntar (nunca detiene: decides tú al ver la foto).
 
 **Experimental.** Probada solo con la foto real de tu cámara transformada (cama movida, cabezal, luz) y fallos
 dibujados encima: en esa simulación avisó en ~1 de cada 3 fallos y dio una falsa alarma en ~1 de cada 10 tramos de 12
-fotos normales. No había fotos de fallos reales para ajustarla. Por eso por defecto solo avisa y no pausa.
+fotos normales. No había fotos de fallos reales para ajustarla. Desde la v39 no mira la
+habitación que se ve junto a la cama con piezas altas (daba falsas alarmas). Por eso por defecto solo avisa y no pausa.
 
 Es una comparación de imágenes sencilla, sin inteligencia artificial: mira solo la zona de la cama (arriba a la
 izquierda de la imagen de la Kobra 4), ignora los primeros minutos y no avisa por una sola foto rara. Puede fallar:
@@ -541,6 +563,7 @@ tus bandas VFA, capas sin tiempo para enfriar, primera capa, temperatura, hilos 
   hereda el de la Kobra 4 de su material y lleva el color, las temperaturas, el precio por kg (o el de la página si
   Spoolman no lo tiene) y la calibración guardada. Salen en la lista de filamentos de Orca (paquete local «Bobinas
   de Spoolman»). Pulsa otra vez cuando des de alta bobinas nuevas: se rehacen todos.
+  Las bobinas **Anycubic** usan las temperaturas de su perfil de la Kobra 4 (desde la v39); las de otras marcas, las de Spoolman.
 - **Guardar calibración:** con un perfil «Spoolman · …» elegido y calibrado (ratio de flujo, pressure advance,
   velocidad volumétrica máxima), el botón lo guarda en Spoolman, en el filamento (campo «Ajustes de Orca»), aparte
   para cada perfil de impresora. La próxima vez que crees los perfiles ya vienen con esos valores.
@@ -635,6 +658,7 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
 - `../spoolman_installer/`: `Spoolman-Setup.exe` (Inno Setup) con Python embebido, la release de Spoolman y
   `spoolman_launcher.pyw`; lo compila `kobra4_spoolman_installer.yml`.
 - `winhttp.py`: HTTPS y WebSocket con el SSL de Windows (WinHTTP por ctypes), de respaldo cuando falla el de Python.
+- `local_camera.py`: la cámara local (Dafang-Hacks): certificado fijado, contraseña cifrada y lista cerrada de órdenes.
 - `failwatch.py`: la vigilancia de fallos con las fotos de la cámara (sin librerías: la página de la cámara manda una
   copia pequeña en gris).
 - `nfc_spools.py`: alta en Spoolman de una bobina leída por NFC en la app (`AceTag.java` lee la etiqueta).

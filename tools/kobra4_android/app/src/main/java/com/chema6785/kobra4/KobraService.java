@@ -237,7 +237,7 @@ public class KobraService extends Service {
                 .setContentText(text)
                 .setAutoCancel(true)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
-                .setContentIntent(openPage("/", (int) id));
+                .setContentIntent(openPage(e.optString("page", "/"), (int) id));  // the photo's: full screen, with zoom
         if (e.optBoolean("picture")) {
             try {
                 byte[] png = Server.get(this, base, "/api/events/" + id + ".png");

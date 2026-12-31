@@ -16,6 +16,17 @@ import homeassist
 EXTRA_KEY = "orca"
 CAL_KEYS = ("filament_flow_ratio", "pressure_advance", "enable_pressure_advance", "filament_max_volumetric_speed")
 
+# Materials with an Anycubic preset for the Kobra 4 (resources/profiles/Anycubic/filament)
+ANYCUBIC_BASES = {"ABS", "ASA", "PETG", "PETG-CF", "PLA", "PLA-CF", "PVA", "TPU"}
+
+
+def keeps_profile_temps(vendor: str, material: str) -> bool:
+    """An Anycubic spool uses the temperatures of its Kobra 4 preset: the ones in Spoolman are the middle of the range
+    in the RFID tag (nfc_spools: PLA 190-230 -> 210), not the printer's (220)."""
+    words = str(material or "PLA").upper().split()
+    return str(vendor or "").strip().lower().startswith("anycubic") and bool(words) \
+        and words[0].rstrip("+") in ANYCUBIC_BASES
+
 
 def _number(value):
     try:
@@ -68,11 +79,12 @@ def filament_entries(spools: list, prices: dict = None, printer: str = "") -> li
             material = str(filament.get("material") or "PLA")
             cost = round(price / weight * 1000, 2) if price and weight else \
                 (prices or {}).get(material.upper()) or (prices or {}).get(homeassist.material_key(material))
+            own = keeps_profile_temps(vendor, material)  # None: the preset keeps the ones it inherits
             entry = out[filament["id"]] = {
                 "filament_id": int(filament["id"]), "vendor": vendor, "name": str(filament.get("name") or ""),
                 "material": material, "color": view["color"], "spools": [], "grams": 0,
-                "nozzle": _number(filament.get("settings_extruder_temp")),
-                "bed": _number(filament.get("settings_bed_temp")), "cost_kg": cost,
+                "nozzle": None if own else _number(filament.get("settings_extruder_temp")),
+                "bed": None if own else _number(filament.get("settings_bed_temp")), "cost_kg": cost,
                 "density": _number(filament.get("density")), "diameter": _number(filament.get("diameter")),
                 "calibration": calibration_for(read_calibration(filament), printer)}
         entry["spools"].append(view["id"])

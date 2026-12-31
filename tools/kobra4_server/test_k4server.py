@@ -314,6 +314,7 @@ class AndroidApp(unittest.TestCase):
         self.assertEqual([e["text"] for e in got["events"]], ["🎉 Terminada", "sin imagen"])
         self.assertEqual([(e["picture"], e["camera"]) for e in got["events"]], [(True, True), (False, False)])
         self.assertNotIn("_picture", got["events"][0])
+        self.assertEqual(got["events"][1]["page"], "/")
         self.assertEqual(k4server.events_since(got["last"])["events"], [])
 
     def test_discovery_answers_on_the_network(self):
@@ -965,6 +966,14 @@ class CameraPhoto(unittest.TestCase):
         for part in ("zoomBy(1.5)", "zoomTo(1)", "'pointermove'", "touch-action:none"):
             self.assertIn(part, page)
 
+    def test_album_opens_full_screen_with_the_same_zoom(self):
+        import k4server
+        for part in ('id="albbig"', "albOpen()", "albZoom.by(1.5)", "addEventListener('popstate',albClose)"):
+            self.assertIn(part, k4server.PAGE)
+        for page in (k4server.PAGE, k4server.CAMERA_PAGE):
+            self.assertEqual(page.count("function makeZoom("), 1)
+            self.assertNotIn("__ZOOM_JS__", page)
+
     def test_one_time_token_and_frame(self):
         import base64
         import k4server
@@ -1460,7 +1469,7 @@ class HomeAssistantTest(unittest.TestCase):
         with unittest.mock.patch.object(k4server, "resolve_printer", lambda *a: types.SimpleNamespace(id=1)), \
                 unittest.mock.patch.object(ac, "latest_job", side_effect=[{**job, "status": s} for s in (7, 1, 2, 2)]), \
                 unittest.mock.patch.object(k4server, "log_exception", lambda *a: None), \
-                unittest.mock.patch.object(k4server, "notify", lambda cfg, text, picture, camera: order.append(
+                unittest.mock.patch.object(k4server, "notify", lambda cfg, text, picture, camera, page="": order.append(
                     (text, picture))):
             k4server.Jobs._monitor(jobs)
         rest = ["grams", "sensors"]  # preparing (no photo), printing, finished (told once), still finished
@@ -1862,7 +1871,8 @@ class V37Server(V27Server):
             self.assertIn(want, ac.cancel_reason(job))
             self.assertEqual(bool(want), bool(ac.cancel_reason(job)))
             self.assertEqual(ac.project_summary(job).get("reason", ""), ac.latest_job([job], "9")["reason"])
-        jobs = types.SimpleNamespace(cfg={}, camera_snapshot=lambda album: "", picture_of=lambda name: "", queue_items=lambda: [])
+        jobs = types.SimpleNamespace(cfg={}, camera_snapshot=lambda album: "", picture_of=lambda name: "", queue_items=lambda: [],
+                                     local_camera=types.SimpleNamespace(ready=False))
         texts = []
         with unittest.mock.patch.object(k4server, "notify", lambda cfg, text, *a, **k: texts.append(text)):
             for reason in ("a mano", "la cama no está limpia", ""):
@@ -1916,8 +1926,42 @@ class V37Server(V27Server):
             finally:
                 jobs.close()
 
-    def test_old_working_copies_go_and_the_rest_stays(self):
+    def test_first_layer_notice_has_the_close_up_and_opens_the_photo(self):
+        import base64
         with tempfile.TemporaryDirectory() as d:
+            k4server, jobs = self.make(d)
+            try:
+                os.makedirs(jobs.cfg["work_dir"], exist_ok=True)
+
+                def frame(near):
+                    url = b"data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8 foto")
+                    jobs.save_frame(url + b"\n\n" + (b"data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8 cerca") if near else b""))
+
+                def snapshot(album):
+                    frame(True)
+                    jobs._album_add(album, jobs.photo_path())
+                    return jobs.photo_path()
+
+                jobs.camera_snapshot = snapshot
+                start = k4server.events_since(-1)["last"]
+                jobs.first_layer_notice({"id": "77", "name": "gato"})
+                event = k4server.EVENTS[-1]
+                self.assertGreater(event["id"], start)
+                self.assertEqual(event["_picture"], jobs.near_path())
+                stamp = jobs.albums()[0]["photos"][-1]
+                self.assertEqual(event["page"], f"/?foto=77/{stamp}&cerca=1")
+                self.assertEqual(jobs.photo_page("78"), "")  # another print's photo
+                req = k4server.ntfy_request({"ntfy_topic": "t", "public_url": "https://pc.ts.net"}, "x", "", True, None, event["page"])
+                self.assertIn("click=https%3A%2F%2Fpc.ts.net%2F%3Ffoto%3D77", req.full_url)
+                frame(False)  # an old page without the close-up: the older one goes
+                self.assertFalse(os.path.exists(jobs.near_path()))
+            finally:
+                jobs.close()
+
+    def test_old_working_copies_go_and_the_rest_stays(self):
+        import k4server
+        # the server's own cleaning thread would sometimes get there first
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(k4server.Jobs, "_housekeeping", lambda self: None):
             k4server, jobs = self.make(d)
             try:
                 work = jobs.cfg["work_dir"]
@@ -2155,11 +2199,27 @@ class OrcaPresets(unittest.TestCase):
         entries = orca_presets.filament_entries(self.spools(), {"TPU": 30.0}, "Kobra 4")
         self.assertEqual([(e["filament_id"], e["spools"], e["grams"]) for e in entries], [(15, [1, 2], 1200), (3, [3], 500)])
         black, tpu = entries
-        self.assertEqual((black["nozzle"], black["bed"], black["cost_kg"], black["color"]), (210, 60, 18.0, "#212721"))
+        self.assertEqual((black["nozzle"], black["bed"], black["cost_kg"], black["color"]), (None, None, 18.0, "#212721"))
         self.assertEqual(black["calibration"], {"filament_flow_ratio": "0.98", "pressure_advance": "0.04"})
         self.assertEqual(tpu["cost_kg"], 30.0)  # no price in Spoolman: the page's price per material
         self.assertEqual(orca_presets.filament_entries(self.spools(), {}, "Otra")[0]["calibration"],
                          {"filament_flow_ratio": "0.98"})  # another printer only gets "*"
+
+    def test_anycubic_spools_keep_the_temperatures_of_their_profile(self):
+        import orca_presets
+        keeps = orca_presets.keeps_profile_temps
+        for vendor, material, want in (("Anycubic", "PLA", True), ("anycubic", "PLA+", True), ("Anycubic", "PLA Silk", True),
+                                       ("Anycubic", "PC", False), ("Sunlu", "PLA", False), ("", "PLA", False)):
+            self.assertEqual(keeps(vendor, material), want, (vendor, material))
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "resources", "profiles", "Anycubic",
+                              "filament")
+        if os.path.isdir(folder):
+            for base in orca_presets.ANYCUBIC_BASES:
+                self.assertTrue(os.path.isfile(os.path.join(folder, f"Anycubic {base} @Anycubic Kobra 4 0.4 nozzle.json")), base)
+        spools = self.spools()
+        spools[0]["filament"]["vendor"]["name"] = "Sunlu"  # another brand: the ones in Spoolman
+        entry = orca_presets.filament_entries(spools, {}, "Kobra 4")[0]
+        self.assertEqual((entry["nozzle"], entry["bed"]), (210, 60))
 
     def test_calibration_is_saved_per_printer(self):
         import orca_presets
@@ -2216,8 +2276,11 @@ class OrcaPresets(unittest.TestCase):
         data = plugin.preset_json(entry, "Anycubic PLA @Anycubic Kobra 4 0.4 nozzle")
         self.assertEqual(data["name"], "Spoolman · Anycubic PLA Black")
         self.assertEqual(data["version"], "2.6.0.0")  # Orca drops a user preset without one
-        self.assertEqual((data["nozzle_temperature"], data["textured_plate_temp"], data["filament_cost"]),
-                         (["210"], ["60"], ["18"]))
+        self.assertNotIn("nozzle_temperature", data)  # an Anycubic spool: its profile's temperatures
+        self.assertNotIn("textured_plate_temp", data)
+        self.assertEqual(data["filament_cost"], ["18"])
+        data2 = plugin.preset_json(dict(entry, nozzle=210, bed=60), "Generic PLA+ @Anycubic Kobra 4 0.4 nozzle")
+        self.assertEqual((data2["nozzle_temperature"], data2["textured_plate_temp"]), (["210"], ["60"]))
         self.assertEqual(data["pressure_advance"], ["0.04"])
         self.assertEqual(plugin.filament_id_of(data["filament_notes"][0]), 15)
         self.assertIsNone(plugin.filament_id_of('"Mi nota"'))
@@ -2376,6 +2439,25 @@ class FailWatchTest(unittest.TestCase):
         w.ignore()
         self.assertGreater(w.relax, 1)
 
+    def test_the_room_beside_the_bed_is_not_watched(self):
+        import random
+        import failwatch
+        rng = random.Random(4)
+        w = failwatch.Watcher()
+        w.reset("j1")
+        top = int(failwatch.REGION[1] * failwatch.GRID_H)
+        rows = int(failwatch.REGION[3] * failwatch.GRID_H) - top
+        first = failwatch.watched_from(rows, int(failwatch.REGION[2] * failwatch.GRID_W))
+        self.assertGreater(first[0], first[-1])  # slanted, like the bed's edge
+        for i in range(14):
+            grid = self.scene(rng, dx=rng.randint(-2, 2))
+            if i >= 8:  # a tall piece: the camera has climbed and shows the table and someone beside the bed
+                for y in range(rows):
+                    for x in range(first[y]):
+                        grid[top + y][x] = 255 if (x // 3 + i // 4) % 2 else 0
+            r = w.add(grid)
+            self.assertEqual(r["reasons"], [], (i, r))
+
     def test_bright_bed_edge_at_the_border_is_not_spaghetti(self):
         import random
         import failwatch
@@ -2412,7 +2494,7 @@ class FailWatchTest(unittest.TestCase):
             sent = []
             try:
                 rng = random.Random(1)
-                with unittest.mock.patch.object(k4server, "notify", lambda c, t, p="", camera=False, actions=None:
+                with unittest.mock.patch.object(k4server, "notify", lambda c, t, p="", camera=False, actions=None, page="":
                                                 sent.append((t, actions))):
                     for i in range(8):
                         jobs._last_gray = FailWatchTest.scene(self, rng, dx=rng.randint(-6, 6))
@@ -2454,6 +2536,27 @@ class ModelLinks(unittest.TestCase):
             ml.resolve("https://makerworld.com/es/models/12345", (".stl",))
         with self.assertRaisesRegex(ml.LinkError, "clave de app"):
             ml.resolve("https://www.thingiverse.com/thing:1", (".stl",))
+
+    def test_makerworld_opens_the_browser_and_files_open_with_the_app(self):
+        import re
+        import k4server
+        self.assertIn("mwCheck()", k4server.PAGE)
+        self.assertIn('id="mwa"', k4server.PAGE)
+        app = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kobra4_android", "app", "src", "main")
+        if not os.path.isdir(app):
+            self.skipTest("sin la app de Android")
+        import xml.etree.ElementTree as ET
+        ns = "{http://schemas.android.com/apk/res/android}"
+        filters = [f for a in ET.parse(os.path.join(app, "AndroidManifest.xml")).iter("activity")
+                   if a.get(ns + "name") == ".ShareActivity" for f in a.iter("intent-filter")]
+        view = [f for f in filters if f.find("action").get(ns + "name") == "android.intent.action.VIEW"]
+        self.assertEqual((len(filters), len(view)), (2, 1))
+        types = {d.get(ns + "mimeType") for d in view[0].iter("data")}
+        self.assertTrue({"model/*", "application/octet-stream", "application/vnd.ms-pki.stl"} <= types)
+        self.assertNotIn("*/*", types)  # not offered for photos or PDFs
+        with open(os.path.join(app, "java", "com", "chema6785", "kobra4", "ShareActivity.java"), encoding="utf-8") as f:
+            exts = re.search(r"\(([a-z0-9|]+)\)\$", f.read()).group(1).split("|")
+        self.assertEqual({"." + e for e in exts}, set(k4server.UPLOAD_EXTENSIONS))
 
     def test_printables_api(self):
         import model_links as ml
@@ -2629,6 +2732,240 @@ class AceWatchTest(unittest.TestCase):
         self.assertEqual(cost(jobs, [85.0], [{"paint_index": 0, "ams_index": 0}], slots), "1,70 €")
         self.assertIsNone(cost(jobs, [85.0, 10.0], [{"paint_index": 0, "ams_index": 0}, {"paint_index": 1, "ams_index": 1}], slots))
         self.assertIsNone(cost(jobs, [85.0], [], slots))
+
+
+# Throwaway certificates for the fake Dafang below (used nowhere else): self-signed, like the real camera's
+FAKE_CAMERA = """-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgDzt7cRFkbBN8CBdc
+h6mf5vq5VEHtFjOYX6W68ef3PdehRANCAAQmNxBUL75ujENpUuzLTTPxqr23vjfp
+eNamRCZ7FM94INvrB5cTErtVfFKQmqZ6r7CEcWQ+eXSjHPGvpieVbjpR
+-----END PRIVATE KEY-----
+-----BEGIN CERTIFICATE-----
+MIIBhDCCASmgAwIBAgIUcKp3neRoinqd6t6/s+7iflU5Gu8wCgYIKoZIzj0EAwIw
+FjEUMBIGA1UEAwwLZGFmYW5nLXRlc3QwIBcNMjYxMjMxMTQwNzU3WhgPMjEyNjEy
+MDcxNDA3NTdaMBYxFDASBgNVBAMMC2RhZmFuZy10ZXN0MFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEJjcQVC++boxDaVLsy00z8aq9t7436XjWpkQmexTPeCDb6weX
+ExK7VXxSkJqmeq+whHFkPnl0oxzxr6YnlW46UaNTMFEwHQYDVR0OBBYEFAZT7U0Z
+angc+yje/g3cV0isq1y1MB8GA1UdIwQYMBaAFAZT7U0Zangc+yje/g3cV0isq1y1
+MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhAOS55x8rVSXK6eKl
+Ql8y0RwnLg8dU2wMcvkcCKo5LkDkAiEAhQ0y4KD27KFh6LSiMWyFtLbnhR4HVWdz
+HqOSEOtI3PU=
+-----END CERTIFICATE-----
+"""
+OTHER_CAMERA = """-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgbXehXgV3UUmcv3lL
+3/NHv2blBIZp6iRZqVRA/wN71EehRANCAASfHrnb71+g/2qtC9Fk6HShG4rrA2Kj
+LkJybZ6KykIomf5HZfZdQ2A3LLIXJ9ii3ZryX+qe2KjEMDrkl961s++m
+-----END PRIVATE KEY-----
+-----BEGIN CERTIFICATE-----
+MIIBhTCCASugAwIBAgIUEprbkdns1bjSilCOWF79H5Kc9+swCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMZGFmYW5nLW90aGVyMCAXDTI2MTIzMTE0MDc1N1oYDzIxMjYx
+MjA3MTQwNzU3WjAXMRUwEwYDVQQDDAxkYWZhbmctb3RoZXIwWTATBgcqhkjOPQIB
+BggqhkjOPQMBBwNCAASfHrnb71+g/2qtC9Fk6HShG4rrA2KjLkJybZ6KykIomf5H
+ZfZdQ2A3LLIXJ9ii3ZryX+qe2KjEMDrkl961s++mo1MwUTAdBgNVHQ4EFgQUIk0H
+EJRkFy9rF34kpxnvMqO51ZIwHwYDVR0jBBgwFoAUIk0HEJRkFy9rF34kpxnvMqO5
+1ZIwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiBd8Pux+QDUgjkR
+JcW4Gz760VwAmMM0tCnh6CwOi0HbXgIhAPtnQvNCNnGqUX6ngpEd4UmPchSjbcei
+REE0Vgqdn+i9
+-----END CERTIFICATE-----
+"""
+
+
+class LocalCameraTest(unittest.TestCase):
+    """local_camera.py against a fake Dafang: HTTPS, self-signed, basic authentication."""
+    PASSWORD = "clave-ñ-secreta-93"
+    PHOTO = b"\xff\xd8\xff\xe0 foto de prueba"
+
+    def setUp(self):
+        import base64
+        import http.server
+        import ssl
+        import local_camera
+        self.lc = local_camera
+        self.dir = tempfile.TemporaryDirectory()
+        self.seen, self.mode = [], "ok"
+        test = self
+        login = "Basic " + base64.b64encode(f"root:{self.PASSWORD}".encode()).decode()
+
+        class Dafang(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                test.seen.append((self.path, self.headers.get("Authorization")))
+                body, status = test.PHOTO, 200
+                if self.headers.get("Authorization") != login:
+                    status, body = 401, b"no"
+                elif test.mode == "html":
+                    body = b"<html>"
+                elif test.mode == "redirect":
+                    status = 302
+                elif test.mode == "slow":
+                    time.sleep(1.2)
+                elif test.mode == "cut":
+                    return self.connection.close()
+                try:
+                    self.send_response(status)
+                    if status == 302:
+                        self.send_header("Location", "http://192.168.0.1/")
+                    self.end_headers()  # no Content-Length, like a CGI
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+        def serve(pem):
+            path = os.path.join(self.dir.name, "c.pem")
+            with open(path, "w") as f:
+                f.write(pem)
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Dafang)
+            server.handle_error = lambda *a: None
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(path)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+            return server.server_address[1]
+
+        self.serve = serve
+        patches = [unittest.mock.patch.object(local_camera, "PORT", serve(FAKE_CAMERA))]
+        if sys.platform != "win32":  # DPAPI is Windows'
+            patches += [unittest.mock.patch.object(local_camera, "_dpapi", lambda name, data: data[::-1])]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.dir.cleanup)
+
+    def set_up(self, old=None, password=None, **k):
+        return self.lc.set_up(old or {}, "127.0.0.1", "root", self.PASSWORD if password is None else password, **k)
+
+    def error(self, call, *a, kind=None):
+        with self.assertRaises(kind or self.lc.CameraError) as got:
+            call(*a)
+        self.assertNotIn(self.PASSWORD, str(got.exception) + repr(got.exception))
+        return str(got.exception)
+
+    def test_set_up_saves_the_password_encrypted(self):
+        settings = self.set_up()
+        self.assertNotIn(self.PASSWORD, json.dumps(settings, ensure_ascii=False))
+        self.assertEqual(self.lc.unprotect(settings["secret"]), self.PASSWORD)
+        self.assertFalse(settings["notify"])  # off by default
+        self.assertEqual(self.lc.photo_with(settings), self.PHOTO)
+        self.assertEqual(self.set_up(settings, "")["secret"], settings["secret"])  # empty: the saved one
+        self.error(self.set_up, None, "")
+        self.assertIn("contraseña", self.error(self.lc.set_up, dict(settings, ip="192.168.0.9"), "127.0.0.1", "root", ""))
+        self.assertIn("usuario o la contraseña", self.error(self.set_up, None, "otra"))
+        self.assertIn("programa", self.error(self.lc.unprotect, "no es base64"))
+
+    def test_only_private_addresses(self):
+        for bad in ("", "8.8.8.8", "camara.example.com", "192.168.0.55/x", "0.0.0.0", "https://192.168.0.55", "::1"):
+            self.error(self.lc.clean_ip, bad)
+        self.assertEqual(self.lc.clean_ip(" 192.168.0.55 "), "192.168.0.55")
+
+    def test_another_certificate_never_gets_the_password(self):
+        settings = self.set_up()
+        self.seen.clear()
+        with unittest.mock.patch.object(self.lc, "PORT", self.serve(OTHER_CAMERA)):
+            self.error(self.lc.photo_with, settings, kind=self.lc.CertificateChanged)
+            self.error(self.set_up, settings, "", kind=self.lc.CertificateChanged)
+            self.assertEqual(self.seen, [])
+            accepted = self.set_up(settings, "", accept_certificate=True)
+            self.assertNotEqual(accepted["cert"], settings["cert"])
+        self.error(self.lc.photo_with, dict(settings, cert=""))
+
+    def test_the_rest_of_the_program_still_checks_certificates(self):
+        import urllib.request
+        self.set_up()
+        with self.assertRaisesRegex(Exception, "CERTIFICATE_VERIFY_FAILED"):
+            urllib.request.urlopen(f"https://127.0.0.1:{self.lc.PORT}/", timeout=5)
+
+    def test_commands_are_a_closed_list(self):
+        camera = self.lc.LocalCamera({"local_camera": self.set_up()})
+        self.seen.clear()
+        for bad in ("reboot", "motor_left", "left&cmd=reboot", "", None, ["left"], {}):
+            self.error(camera.command, bad)
+        self.assertEqual(self.seen, [])
+        for name in self.lc.COMMANDS:
+            camera.command(name)
+        self.assertEqual([p for p, _ in self.seen], ["/cgi-bin/action.cgi?cmd=" + c for c in (
+            "motor_left", "motor_right", "motor_up", "motor_down", "night_mode_on", "night_mode_off")])
+
+    def test_errors_are_clear(self):
+        settings = self.set_up()
+        for mode, text in (("html", "no ha mandado una foto"), ("redirect", "302"), ("cut", "cortado")):
+            self.mode = mode
+            self.seen.clear()
+            self.assertIn(text, self.error(self.lc.photo_with, settings))
+            self.assertEqual(len(self.seen), 1)  # no redirect followed, nothing repeated
+        self.mode = "slow"
+        with unittest.mock.patch.object(self.lc, "TIMEOUT", 0.4):
+            self.assertIn("tarda demasiado", self.error(self.lc.photo_with, settings))
+        with unittest.mock.patch.object(self.lc, "PORT", 1), unittest.mock.patch.object(self.lc, "TIMEOUT", 0.4):
+            self.error(self.lc.photo_with, settings)
+
+    def test_server_page_and_notice(self):
+        import urllib.error
+        import urllib.request
+        import k4server
+        cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(self.dir.name, "o.exe"),
+                                         "web": {"password": "pagina"}}, os.path.join(self.dir.name, "trabajo"))
+        jobs = k4server.Jobs(cfg)
+        self.addCleanup(jobs.close)
+        server = k4server._Server(("127.0.0.1", 0), k4server.make_handler(cfg, jobs))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        cookie = {"Cookie": f"{k4server.COOKIE}={k4server.auth_cookie_value('pagina')}"}
+
+        def ask(path, body=None, headers=cookie):
+            req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}{path}", data=body, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()
+
+        logs = []
+        k4server.LOG_HOOKS.append(logs.append)
+        self.addCleanup(k4server.LOG_HOOKS.remove, logs.append)
+        self.assertNotIn(b"/localcam'", ask("/")[1])  # not configured: no button
+        self.assertIn("no está configurada", ask("/api/localcam/photo.jpg")[1].decode())
+        cfg["local_camera"] = settings = self.set_up()  # the window changes it with the server running
+        page = ask("/")[1]
+        self.assertIn(b"/localcam'", page)
+        self.assertEqual(ask("/api/localcam/photo.jpg"), (200, self.PHOTO))
+        self.assertEqual(ask("/api/localcam/cmd", b'{"cmd": "left"}')[0], 200)
+        self.assertEqual(ask("/api/localcam/cmd", b'{"cmd": "reboot"}')[0], 400)
+        self.assertEqual(ask("/api/localcam/cmd", b'["left"]')[0], 400)
+        for path, body in (("/api/localcam/photo.jpg", None), ("/api/localcam/cmd", b'{"cmd": "left"}')):
+            self.assertEqual(ask(path, body, {})[0], 401)  # the page's password
+        for text in (page, ask("/localcam")[1], ask("/api/printer")[1]):
+            for secret in (self.PASSWORD, settings["secret"], settings["cert"]):
+                self.assertNotIn(secret.encode(), text)
+
+        job = {"id": "5", "name": "gato", "status": 2, "layer": 9, "progress": 100}
+        jobs.camera_snapshot, jobs.picture_of = lambda album=None: "", lambda name: ""
+        told, done = [], threading.Event()
+
+        def notify(c, text, picture="", **k):
+            told.append((text, picture, k.get("page")))
+            if "Cámara local" in text:
+                done.set()
+
+        with unittest.mock.patch.object(k4server, "notify", notify):
+            jobs._watch_job(job, ("5", 1))
+            self.assertFalse(done.wait(0.3))  # the box is off
+            self.assertEqual(len(told), 1)
+            cfg["local_camera"] = dict(settings, notify=True)
+            jobs._watch_job(job, ("5", 1))
+            self.assertTrue(done.wait(10))
+            self.assertEqual(told[-1][2], "/localcam")
+            with open(told[-1][1], "rb") as f:
+                self.assertEqual(f.read(), self.PHOTO)
+            self.mode, count = "cut", len(told)
+            jobs.local_camera._time = 0.0
+            jobs.local_camera_notice("gato")  # the camera fails: no second notice, only a line in the log
+            self.assertEqual(len(told), count)
+        self.assertTrue(any("sin la foto de la cámara local" in line for line in logs), logs)
+        self.assertFalse(any(self.PASSWORD in line for line in logs))
 
 
 if __name__ == "__main__":

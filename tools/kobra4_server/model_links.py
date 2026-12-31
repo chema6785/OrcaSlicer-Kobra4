@@ -4,7 +4,8 @@
   gives a temporary download link for each (`getDownloadLink`).
 - Thingiverse: its API (api.thingiverse.com/things/<id>/files) needs an app token: the user's own, from
   thingiverse.com/developers ("thingiverse_token" in the options).
-- MakerWorld: no public download; the phone downloads it and shares it with the app.
+- MakerWorld: no public download; the page shows a button to open it in the browser, and the downloaded file is opened
+  with (or shared to) the app.
 
 Both sites sit behind Cloudflare, which sometimes refuses programs (403). Nothing tries to get around that: the
 answer is then the same as for MakerWorld, download on the phone and use "Compartir"."""
@@ -18,7 +19,7 @@ import urllib.request
 USER_AGENT = "Kobra4Server (+https://github.com/chema6785/OrcaSlicer-Kobra4)"
 PRINTABLES_API = "https://api.printables.com/graphql/"
 THINGIVERSE_API = "https://api.thingiverse.com"
-PHONE_HINT = "Descárgalo en el móvil desde la página del modelo y usa «Compartir» → Kobra 4."
+PHONE_HINT = "Descárgalo en el móvil desde la página del modelo y toca el archivo descargado, o usa «Compartir» → Kobra 4."
 
 
 class LinkError(ValueError):

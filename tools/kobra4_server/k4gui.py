@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import anycubic_cloud as ac  # noqa: E402
 import autodetect as ad  # noqa: E402
 import k4server  # noqa: E402
+import local_camera  # noqa: E402
 
 try:  # optional: QR code and tray icon (bundled in the .exe)
     import qrcode
@@ -182,7 +183,8 @@ class App:
         ttk.Checkbutton(opts, text="Avisar con una foto al terminar la primera capa", variable=self.layer_var,
                         command=self.save).grid(row=8, column=0, columnspan=3, sticky="w", padx=6)
         ttk.Button(opts, text="Spoolman, Home Assistant y Thingiverse…", command=self.ha_options).grid(
-            row=9, column=0, columnspan=3, sticky="w", padx=6, pady=4)
+            row=9, column=0, columnspan=2, sticky="w", padx=6, pady=4)
+        ttk.Button(opts, text="Cámara local…", command=self.local_camera_options).grid(row=9, column=2, padx=3)
         opts.columnconfigure(1, weight=1)
 
         ttk.Label(self.root, text=f"Kobra 4 Server v{k4server.VERSION} · creado por {k4server.CREATOR}",
@@ -404,6 +406,90 @@ class App:
             if getattr(self, "jobs", None):
                 self.write_log("Reinicia el servidor (Detener → Iniciar) para usar los cambios de Spoolman y Home Assistant.")
         ttk.Button(win, text="Guardar", command=ok).pack(pady=8)
+
+    def local_camera_options(self):
+        """The optional second camera (local_camera.py). The password is typed here, saved encrypted and never shown
+        again; nothing is saved until the camera has answered with a photo."""
+        saved = dict(self.cfg.get("local_camera") or {})
+        win = tk.Toplevel(self.root)
+        win.title("Cámara local")
+        ttk.Label(win, text="Una Xiaomi Dafang con Dafang-Hacks en tu red. Se ve desde el móvil a través de este PC.",
+                  wraplength=430, justify="left").pack(anchor="w", padx=10, pady=(10, 4))
+        fields = {}
+        for key, label, value in (("ip", "IP de la cámara:", saved.get("ip", "")), ("user", "Usuario:", saved.get("user", "")),
+                                  ("password", "Contraseña" + (" (vacía: la guardada):" if saved.get("secret") else ":"), "")):
+            ttk.Label(win, text=label).pack(anchor="w", padx=10, pady=(4, 0))
+            fields[key] = tk.StringVar(value=value)
+            ttk.Entry(win, textvariable=fields[key], width=40, show="•" if key == "password" else "").pack(padx=10, fill="x")
+        notice = tk.BooleanVar(value=bool(saved.get("notify")))
+        ttk.Checkbutton(win, text="Mandar una foto suya al terminar cada impresión (app y ntfy)", variable=notice).pack(
+            anchor="w", padx=10, pady=(8, 0))
+        ttk.Label(win, text="Con ntfy, la foto pasa por los servidores de ntfy.sh. Con la app va directa desde este PC.",
+                  foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
+        result = ttk.Label(win, text="", foreground="#444", wraplength=430, justify="left")
+        result.pack(anchor="w", padx=10, pady=6)
+        row = ttk.Frame(win)
+        row.pack(pady=(0, 10))
+
+        def keep(settings: dict):
+            self.cfg["local_camera"] = settings
+            if getattr(self, "jobs", None):  # the running server uses it at once
+                self.jobs.cfg["local_camera"] = dict(settings)
+            save_settings(self.cfg)
+
+        def finish(settings, text):
+            if settings is not None:
+                keep(dict(settings, notify=notice.get()))
+                saved.clear()
+                saved.update(self.cfg["local_camera"])
+            if win.winfo_exists():
+                button.configure(state="normal")
+                if settings is not None:
+                    fields["password"].set("")
+                result.configure(text=text)
+
+        def ask_certificate(values):
+            if win.winfo_exists() and messagebox.askyesno(
+                    "Cámara local", "El certificado de la cámara no es el de la última vez. Es normal si la has "
+                    "reinstalado; si no, podría ser otro aparato con su IP.\n\n¿Lo aceptas?", parent=win):
+                run(values, True)
+            else:
+                finish(None, "Sin cambios: no he mandado la contraseña.")
+
+        def run(values, accept=False):
+            def work():
+                try:
+                    settings = local_camera.set_up(dict(saved), *values, accept_certificate=accept)
+                    done = lambda: finish(settings, "Funciona ✔ Guardada. Recarga la página del móvil para ver el botón.")
+                except local_camera.CertificateChanged:
+                    done = lambda: ask_certificate(values)
+                except local_camera.CameraError as e:
+                    text = f"No guardada. {e}"
+                    done = lambda: finish(None, text)
+                except Exception as e:  # noqa: BLE001 - only its kind: never what was typed
+                    text = f"No guardada. Error inesperado ({type(e).__name__})."
+                    done = lambda: finish(None, text)
+                self.root.after(0, done)
+            threading.Thread(target=work, daemon=True).start()
+
+        def save():
+            values = (fields["ip"].get().strip(), fields["user"].get().strip(), fields["password"].get())
+            if saved.get("cert") and values == (saved.get("ip"), saved.get("user"), ""):  # only the box changed
+                return finish(dict(saved), "Guardado.")
+            button.configure(state="disabled")
+            result.configure(text="Probando…")
+            run(values)
+
+        def remove():
+            keep({})
+            win.destroy()
+
+        button = ttk.Button(row, text="Probar y guardar", command=save)
+        button.pack(side="left", padx=4)
+        if saved:
+            ttk.Button(row, text="Quitar la cámara", command=remove).pack(side="left", padx=4)
+        ttk.Button(row, text="Cerrar", command=win.destroy).pack(side="left", padx=4)
+        return win, fields, notice, result, button
 
     def pick_orca(self):
         path = filedialog.askopenfilename(title="Busca orca-slicer.exe", filetypes=[("OrcaSlicer", "orca-slicer.exe"),

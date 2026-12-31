@@ -30,6 +30,7 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
 
@@ -109,6 +110,15 @@ public class MainActivity extends Activity {
                     if (target.startsWith(base)) return false;
                     view.loadUrl(target);
                     return true;
+                }
+                String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
+                if (host.matches("(.*\\.)?makerworld\\.com(\\.cn)?")) {
+                    try {  // the browser itself: Bambu Handy takes these links and does not give the file
+                        startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
+                                .setData(url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        return true;
+                    } catch (Exception ignored) {  // no browser marked as such: like any other link
+                    }
                 }
                 try {  // links to other sites open in the browser
                     startActivity(new Intent(Intent.ACTION_VIEW, url));

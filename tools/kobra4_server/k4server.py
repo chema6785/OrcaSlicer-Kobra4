@@ -45,6 +45,7 @@ import model_links  # noqa: E402
 import overhangs  # noqa: E402
 import spools  # noqa: E402
 import library  # noqa: E402
+import local_camera  # noqa: E402
 import nfc_spools  # noqa: E402
 import orca_bridge  # noqa: E402
 import orca_presets  # noqa: E402
@@ -52,7 +53,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "38"
+VERSION = "39"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -264,6 +265,7 @@ class Jobs:
         self.ha.on_native = lambda e: log(f"🔒 Home Assistant: el SSL de Python falló ({e}); uso el de Windows")
         self.ha_sensors = homeassist.Publisher(self.ha)
         self.watcher = failwatch.Watcher(cfg.get("fail_sensitivity", 1.0))
+        self.local_camera = local_camera.LocalCamera(cfg)
         self.fail_alert = None  # {"token", "job", "name", "t", "reasons"} while a failure suspicion is open
         self._layer_wait = self._layer_told = None  # the job whose first layer is going down / was already told
         self._orca_gcodes: list = []  # the G-codes Orca sliced lately, newest first (its plugin asks to review them)
@@ -293,19 +295,28 @@ class Jobs:
         return bool(wanted) and ip in ("127.0.0.1", "::1") and hmac.compare_digest(token.encode(), wanted.encode())
 
     def save_frame(self, data_url: bytes) -> dict:
-        data_url, _, gray = data_url.partition(b"\n")  # the camera page adds a grey copy for the failure watch
+        # the camera page adds a grey copy for the failure watch and a close-up around the nozzle
+        data_url, gray, near = (data_url.split(b"\n") + [b"", b""])[:3]
         self._last_gray = failwatch.parse_gray(gray) if gray.strip() else []
-        head, _, b64 = data_url.partition(b",")
-        try:
-            jpeg = base64.b64decode(b64, validate=True)
-        except ValueError:
-            raise ValueError("Foto no válida")
-        if not head.startswith(b"data:image/jpeg") or not jpeg.startswith(b"\xff\xd8"):
-            raise ValueError("Foto no válida")
+
+        def jpeg_of(url: bytes) -> bytes:
+            head, _, b64 = url.partition(b",")
+            try:
+                jpeg = base64.b64decode(b64, validate=True)
+            except ValueError:
+                raise ValueError("Foto no válida")
+            if not head.startswith(b"data:image/jpeg") or not jpeg.startswith(b"\xff\xd8"):
+                raise ValueError("Foto no válida")
+            return jpeg
+
         path = self.photo_path()
-        with open(path + ".tmp", "wb") as f:
-            f.write(jpeg)
-        os.replace(path + ".tmp", path)
+        for file, data in ((path, jpeg_of(data_url)), (self.near_path(), jpeg_of(near) if near.strip() else b"")):
+            if data:
+                with open(file + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(file + ".tmp", file)
+            elif os.path.isfile(file):  # never the close-up of an older photo
+                os.remove(file)
         self.photo_time = int(time.time())
         got = getattr(self, "_snap_got", None)
         if got:
@@ -314,6 +325,17 @@ class Jobs:
 
     def photo_path(self) -> str:
         return os.path.join(self.cfg["work_dir"], "camara.jpg")
+
+    def near_path(self) -> str:
+        """The last photo's close-up around the nozzle (small prints are a few pixels in the whole picture)."""
+        return os.path.join(self.cfg["work_dir"], "camara_cerca.jpg")
+
+    def photo_page(self, job_id, near: bool = False) -> str:
+        """The page that opens the last photo of this print full screen, with zoom ("" without one)."""
+        album, _, stamp = getattr(self, "_last_album", "").partition("/")
+        if not stamp or album != self._album_id(job_id) or time.time() - int(stamp) > 300:
+            return ""
+        return f"/?foto={album}/{stamp}" + ("&cerca=1" if near else "")
 
     def photo(self, max_age: int = 0) -> int:
         """When the last photo was taken (0: none, or older than max_age seconds; PHOTO_FRESH by default)."""
@@ -374,14 +396,19 @@ class Jobs:
     def _albums_dir(self) -> str:
         return os.path.join(self.cfg["work_dir"], "fotos")
 
+    @staticmethod
+    def _album_id(job_id) -> str:
+        return re.sub(r"[^0-9A-Za-z_-]", "", str(job_id)) or "trabajo"
+
     def _album_add(self, album, photo: str):
         """Keeps the photo with the others of the same print (the last ALBUMS prints)."""
         try:
             job_id, name = album
             root = self._albums_dir()
-            folder = os.path.join(root, re.sub(r"[^0-9A-Za-z_-]", "", str(job_id)) or "trabajo")
+            folder, stamp = os.path.join(root, self._album_id(job_id)), int(time.time())
             os.makedirs(folder, exist_ok=True)
-            shutil.copyfile(photo, os.path.join(folder, f"{int(time.time())}.jpg"))
+            shutil.copyfile(photo, os.path.join(folder, f"{stamp}.jpg"))
+            self._last_album = f"{self._album_id(job_id)}/{stamp}"
             with open(os.path.join(folder, "nombre.txt"), "w", encoding="utf-8") as f:
                 f.write(str(name or ""))
             folders = sorted((os.path.join(root, d) for d in os.listdir(root)), key=os.path.getmtime, reverse=True)
@@ -544,7 +571,8 @@ class Jobs:
                     self.control("pause")
                     self.fail_alert["paused"] = True
                     notify(self.cfg, f"⏸️ Pausada sola: posible fallo ({why}) en {name}. Mira la foto; reanúdala desde "
-                                     "el móvil si está bien.", self.photo_path(), camera=True)
+                                     "el móvil si está bien.", self.photo_path(), camera=True,
+                           page=self.photo_page(job_id))
                     return result
                 except Exception as e:
                     log_exception("pausa automática", e)
@@ -554,7 +582,7 @@ class Jobs:
                 link = f"{base}/api/failwatch?t={self.fail_alert['token']}&op="
                 actions = [("⏸️ Pausar", link + "pause"), ("Ignorar", link + "ignore")]
             notify(self.cfg, f"🍝 ¿Fallo en la impresión? Parece una {why} en {name}. Mira la foto: pausa o ignora.",
-                   self.photo_path(), camera=True, actions=actions)
+                   self.photo_path(), camera=True, actions=actions, page=self.photo_page(job_id))
             return result
         except Exception as e:
             log_exception("vigilancia de fallos", e)
@@ -1117,18 +1145,37 @@ class Jobs:
             except Exception as e:
                 picture = ""
                 log_exception("foto final", e)
+            page = self.photo_page(job["id"]) if picture else ""
             picture = picture or self.picture_of(job["name"])
             nxt = self.queue_items()[:1]
             after = (f" Siguiente en la cola: {nxt[0]['name']}. Cuando la cama esté libre, imprímela desde el "
                      "móvil (Mis impresiones → Cola).") if nxt else ""
             if job["status"] == 2:
-                notify(self.cfg, f"🎉 Impresión terminada: {job['name']}.{after}", picture, camera=True)
+                notify(self.cfg, f"🎉 Impresión terminada: {job['name']}.{after}", picture, camera=True, page=page)
             else:
                 reason = job.get("reason") or ""
                 how = "cancelada a mano" if reason == ac.BY_HAND else "cancelada" if reason else "cancelada o fallida"
                 why = f" Motivo: {reason}." if reason and reason != ac.BY_HAND else ""
-                notify(self.cfg, f"⏹️ Impresión {how}: {job['name']}.{why}{after}", picture, camera=True)
+                notify(self.cfg, f"⏹️ Impresión {how}: {job['name']}.{why}{after}", picture, camera=True,
+                       page=page)
+            if self.local_camera.ready and self.local_camera.settings.get("notify"):  # after the notice, never before
+                threading.Thread(target=self.local_camera_notice, args=(job["name"],), daemon=True).start()
         return seen
+
+    def local_camera_notice(self, name: str):
+        """The local camera's photo when a print ends, in a notification of its own (ntfy takes one picture each)."""
+        try:
+            picture = os.path.join(self.cfg["work_dir"], "camara_local.jpg")
+            os.makedirs(self.cfg["work_dir"], exist_ok=True)
+            data = self.local_camera.photo()
+            with open(picture + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(picture + ".tmp", picture)
+        except local_camera.CameraError as e:
+            return log(f"📹 Aviso sin la foto de la cámara local: {e}")
+        except Exception as e:
+            return log_exception("foto de la cámara local", e)
+        notify(self.cfg, f"📹 Cámara local al terminar: {name}.", picture, page="/localcam")
 
     def _first_layer_done(self, job: dict) -> bool:
         """True once per print, when the printer starts the second layer. Never for a print whose first layer was not
@@ -1148,9 +1195,13 @@ class Jobs:
         picture = self.camera_snapshot(album)
         if not picture and not self.closed.wait(20):  # another photo was being taken, or the camera did not answer
             picture = self.camera_snapshot(album) or (self.photo_path() if self.photo(60) else "")
-        what = "Mira la foto: si no ha pegado bien, páusala o detenla." if picture else \
+        page = self.photo_page(job["id"], near=True) if picture else ""
+        if picture and os.path.isfile(self.near_path()):
+            picture = self.near_path()
+        what = "Mira la foto (tócala para ampliarla): si no ha pegado bien, páusala o detenla." if picture else \
             "No he podido sacar la foto: mírala en la cámara."
-        notify(self.cfg, f"🧱 Primera capa terminada: {job['name']}. {what}", picture, camera=True, controls=True)
+        notify(self.cfg, f"🧱 Primera capa terminada: {job['name']}. {what}", picture, camera=True, controls=True,
+               page=page)
 
     # ---- Working copies ----
 
@@ -2109,7 +2160,7 @@ def log_exception(where: str, error: Exception):
             pass
 
 
-def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None):
+def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None, page: str = ""):
     """The ntfy request for a notification: the text, the model's picture attached when there is one, and buttons that
     open the phone page and, over HTTPS (Tailscale), the camera. ntfy takes every option as a query parameter, which
     keeps the accents and emojis of the text intact (headers only take ASCII)."""
@@ -2122,6 +2173,8 @@ def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False, 
         if camera and base.startswith("https://"):
             actions.insert(0, "view, 📷 Ver cámara, " + base + "/camera")
             params["click"] = base + "/camera"
+        if page:  # the photo, full screen and with zoom
+            params["click"] = base + page
         params["actions"] = "; ".join(actions)
     if extra:  # buttons that call the server (ntfy allows 3 buttons)
         params["actions"] = "; ".join([f"http, {label}, {link}, method=POST, clear=true" for label, link in extra] +
@@ -2141,10 +2194,10 @@ EVENTS: list = []  # the notifications, for the Android app to show them itself:
 EVENTS_LOCK = threading.Lock()
 
 
-def add_event(text: str, picture: str = "", camera: bool = False, controls: bool = False) -> dict:
+def add_event(text: str, picture: str = "", camera: bool = False, controls: bool = False, page: str = "") -> dict:
     with EVENTS_LOCK:
         event = {"id": (EVENTS[-1]["id"] + 1) if EVENTS else 1, "t": int(time.time()), "text": text,
-                 "camera": bool(camera), "controls": bool(controls),
+                 "camera": bool(camera), "controls": bool(controls), "page": page or "/",
                  "_picture": picture if picture and os.path.isfile(picture) else ""}
         EVENTS.append(event)
         del EVENTS[:-50]
@@ -2160,18 +2213,19 @@ def events_since(since: int) -> dict:
     return {"last": last, "events": items}
 
 
-def notify(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None, controls: bool = False):
-    """controls: the app's notification also carries the buttons to pause and stop the print."""
+def notify(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None, controls: bool = False,
+           page: str = ""):
+    """controls: the app's notification also carries the buttons to pause and stop the print. page: what a tap opens."""
     log(text)
-    add_event(text, picture, camera, controls)
+    add_event(text, picture, camera, controls, page)
     if not cfg.get("ntfy_topic"):
         return
     try:
-        urllib.request.urlopen(ntfy_request(cfg, text, picture, camera, actions), timeout=20).read()
+        urllib.request.urlopen(ntfy_request(cfg, text, picture, camera, actions, page), timeout=20).read()
     except Exception as e:
         if picture:  # e.g. a server without attachments: the text alone still gets there
             try:
-                urllib.request.urlopen(ntfy_request(cfg, text, "", camera, actions), timeout=10).read()
+                urllib.request.urlopen(ntfy_request(cfg, text, "", camera, actions, page), timeout=10).read()
                 return
             except Exception:
                 pass
@@ -2212,6 +2266,31 @@ def watch_folder(cfg: dict, jobs: Jobs, stop: threading.Event = None):
 
 # ---- Web page ----
 
+# Shared by the camera page and "Así se imprimió": zoom of the picture inside `box` (as big as the window).
+ZOOM_JS = r"""
+// Zoom: two fingers, double tap, the buttons or the mouse wheel; one finger moves the enlarged picture.
+// ratio() is the picture's width / height; label shows the zoom. Returns {to(z,x,y), by(f,x,y), place()}
+function makeZoom(box,ratio,label){const ZMAX=8,fingers=new Map();let Z=1,X=0,Y=0,moved=0,lastTap=null;
+function place(){const W=innerWidth,H=innerHeight,r=ratio()||16/9;
+ const w=Math.min(W,H*r),h=w/r;  // the picture without its black bars: its edges never come inside the screen
+ const lim=(p,size,full)=>{const bar=(full-size)/2*Z,s=size*Z;return s<=full?(full-s)/2-bar:Math.min(-bar,Math.max(full-s-bar,p))};
+ X=lim(X,w,W);Y=lim(Y,h,H);box.style.transform=`translate(${X}px,${Y}px) scale(${Z})`;
+ label.textContent=(Math.round(Z*10)/10+'').replace('.',',')+'×'}
+function to(z,x=innerWidth/2,y=innerHeight/2){z=Math.min(ZMAX,Math.max(1,z));X=x-(x-X)*z/Z;Y=y-(y-Y)*z/Z;Z=z;place()}
+function by(f,x,y){to(Z*f,x,y)}
+function grip(){const p=[...fingers.values()],n=p.length,x=p.reduce((s,q)=>s+q.x,0)/n,y=p.reduce((s,q)=>s+q.y,0)/n;
+ return {x,y,d:n>1?Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y):0}}
+box.addEventListener('pointerdown',e=>{if(!fingers.size)moved=0;try{box.setPointerCapture(e.pointerId)}catch(x){}fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(fingers.size>1)moved=99});
+box.addEventListener('pointermove',e=>{if(!fingers.has(e.pointerId))return;const a=grip();fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});const b=grip();
+ moved+=Math.hypot(b.x-a.x,b.y-a.y);X+=b.x-a.x;Y+=b.y-a.y;if(a.d>10&&b.d>10)to(Z*b.d/a.d,b.x,b.y);else place()});
+box.addEventListener('pointerup',e=>{if(!fingers.delete(e.pointerId)||fingers.size)return;const t={x:e.clientX,y:e.clientY,t:Date.now()};
+ if(moved>12){lastTap=null;return}
+ if(lastTap&&t.t-lastTap.t<350&&Math.hypot(t.x-lastTap.x,t.y-lastTap.y)<40){lastTap=null;to(Z>1.05?1:3,t.x,t.y)}else lastTap=t});
+box.addEventListener('pointercancel',e=>{fingers.delete(e.pointerId);lastTap=null});
+box.addEventListener('wheel',e=>by(e.deltaY<0?1.2:1/1.2,e.clientX,e.clientY),{passive:true});addEventListener('resize',place);
+return {to,by,place}}
+"""
+
 PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Kobra 4</title>
 <link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg"><meta name="theme-color" content="#2563eb">
@@ -2248,11 +2327,18 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 #v3d{display:none;margin-top:10px}#cv{width:100%;height:300px;display:block;background:#1f2937;border-radius:10px;touch-action:none}
 .vbar{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.vbar button{padding:6px 10px;font-size:.85em}
 .pin{color:#c2410c;font-weight:600}.price{width:80px!important;padding:6px!important}
+#albw{position:relative;max-width:420px;margin-top:8px}#albw img{width:100%;border-radius:10px;display:block;cursor:zoom-in}
+#albw button{position:absolute;right:8px;bottom:8px;padding:8px 12px;background:#fffd;color:#111}
+#albbig{position:fixed;inset:0;z-index:60;background:#000;display:none;overflow:hidden}#albbig.on{display:block}
+#albbox{position:absolute;inset:0;transform-origin:0 0;touch-action:none}#albbox img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
+#albbig button{background:#fffd;color:#111;border-radius:22px;min-width:44px;height:44px;padding:0 10px}
+#albtop,#albbar{position:absolute;left:12px;right:12px;display:flex;align-items:center;gap:8px;pointer-events:none}#albtop button,#albbar button{pointer-events:auto}
+#albtop{top:calc(12px + env(safe-area-inset-top));color:#fff;font-size:.9em;text-shadow:0 0 4px #000}#albbar{bottom:calc(16px + env(safe-area-inset-bottom));gap:6px}
 </style></head><body>
 <h1>🖨️ Kobra 4</h1>
 <div class="card"><div id="pst" class="st">Consultando impresora…</div><div id="pjob"></div>
 <div id="pfail"></div><div class="slots" id="slots"></div><div id="slotedit"></div><div id="ace"></div><div id="stock"></div>
-<div class="btns"><button class="sec" onclick="location.href='/camera'">📷 Cámara</button>
+<div class="btns"><button class="sec" onclick="location.href='/camera'">📷 Cámara</button>__LOCALCAM__
 <button class="sec" id="bedit" onclick="toggleEdit()">✏️ Editar ranuras</button></div></div>
 <div class="card" id="shared" style="display:none"></div>
 <div class="card">
@@ -2260,7 +2346,9 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div id="v3d"><canvas id="cv"></canvas><div class="vbar"><button class="sec" onclick="K4View.view('iso')">🧊 3D</button>
 <button class="sec" onclick="K4View.view('front')">Frente</button><button class="sec" onclick="K4View.view('side')">Lado</button>
 <button class="sec" onclick="K4View.view('top')">Arriba</button></div><div id="vinfo" class="st" style="margin-top:4px"></div></div>
-<label>…o enlace directo al archivo</label><input type="url" id="url" placeholder="https://…/modelo.stl">
+<label>…o enlace directo al archivo</label><input type="url" id="url" placeholder="https://…/modelo.stl" oninput="mwCheck()">
+<div id="mw" style="display:none;margin-top:8px;padding:10px;border-radius:10px;background:#fef3c7;color:#111"><div>MakerWorld solo deja descargar desde su web. Baja ahí el 3MF o el STL y, al terminar, <b>toca el archivo y elige Kobra 4</b> (o Compartir → Kobra 4). Desde un ordenador, elígelo arriba en «Modelo».</div>
+<a id="mwa" target="_blank" rel="noopener" style="display:block;margin-top:8px;padding:12px;border-radius:10px;background:#15803d;color:#fff;font-weight:600;text-align:center;text-decoration:none">🌐 Abrir en el navegador para descargarlo</a></div>
 <label>Atajo</label><select id="recipe"><option value="">Personalizado</option>__OPTIONS__</select>
 <div class="form"><button class="sec" onclick="saveRecipe()">💾 Guardar como atajo</button>
 <button class="sec" id="bdel" style="display:none" onclick="delRecipe()">🗑️ Borrar atajo</button></div>
@@ -2296,8 +2384,12 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <div id="saved" class="st">—</div></details></div>
 <div class="card" id="albumc" style="display:none"><b>🎞️ Así se imprimió</b><div class="st">Las fotos de la cámara (cada 5 min) de las últimas impresiones.</div>
 <select id="albsel" onchange="showAlbum()" style="margin-top:6px"></select>
-<img id="albimg" alt="" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block"><div id="albn" class="st"></div>
+<div id="albw"><img id="albimg" alt="" onclick="albOpen()"><button onclick="albOpen()">🔍 Ver de cerca</button></div><div id="albn" class="st"></div>
 <div class="btns" id="albbtns" style="margin-top:8px;max-width:420px"><button id="albplay" onclick="albPlay()">▶️ Play</button><button class="sec" id="albstop" onclick="albStop()" disabled>⏹️ Stop</button></div></div>
+<div id="albbig"><div id="albbox"><img id="albbigimg" alt=""></div>
+<div id="albtop"><button onclick="history.back()">← Volver</button><span id="albbign"></span></div>
+<div id="albbar"><button class="albs" onclick="albStep(-1)" aria-label="Foto anterior">‹</button><button class="albs" id="albpp" onclick="albTimer?albStop():albPlay()" aria-label="Play o Stop">▶️</button><button class="albs" onclick="albStep(1)" aria-label="Foto siguiente">›</button><span style="flex:1"></span>
+<button onclick="albZoom.by(1/1.5)" aria-label="Alejar">−</button><button id="albzn" onclick="albZoom.to(1)" aria-label="Quitar el zoom">1×</button><button onclick="albZoom.by(1.5)" aria-label="Acercar">+</button></div></div>
 <div class="card"><details id="spendd"><summary><b>💶 Filamento y gasto</b> <span id="spendnow" class="st"></span></summary>
 <div id="spend" class="st" style="margin-top:6px">—</div>
 <div class="st" style="margin-top:10px">Precio de cada material, en € por kilo (lo que te costó la bobina de 1 kg):</div>
@@ -2447,6 +2539,11 @@ async function ctl(a){if(a=='stop'&&!confirm('¿Detener la impresión? No se pue
 const qs=new URLSearchParams(location.search);let pending=qs.get('pending')||'';
 if(pending){$('shared').style.display='';$('shared').innerHTML='📎 Archivo compartido: <b>'+esc(qs.get('name')||'')+'</b><br><span class=st>Elige las opciones y pulsa un botón.</span>'}
 if(qs.get('url'))$('url').value=qs.get('url');
+// MakerWorld refuses programs: instead of an error, a button to its page (the app opens it in the phone's browser)
+function mwCheck(){let u=null;try{u=new URL($('url').value.trim())}catch(e){}
+ const mw=!!u&&/^https?:$/.test(u.protocol)&&/(^|\.)makerworld\.com(\.cn)?$/i.test(u.hostname);
+ $('mw').style.display=mw?'':'none';if(mw)$('mwa').href=u.href;return mw}
+mwCheck();
 if(location.hash=='#bobinas'){stockOpen=true;$('spendd').open=true;setTimeout(()=>$('slots').scrollIntoView(),800)}
 function slotColour(){const s=slotsData.find(x=>x.slot==slot);return s&&s.loaded?s.color:'#f2754e'}
 function show3d(){const f=$('file').files[0];if(f)K4View.showFile(f,$('scale').value,slotColour());
@@ -2454,7 +2551,7 @@ function show3d(){const f=$('file').files[0];if(f)K4View.showFile(f,$('scale').v
 $('file').addEventListener('change',show3d);$('scale').addEventListener('input',()=>K4View.setScale($('scale').value));
 if(pending)setTimeout(show3d,300);
 let zipToken='',lastAction='';
-async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'':$('url').value.trim();
+async function send(action,pick){const f=pick?null:$('file').files[0],url=pick?'':$('url').value.trim();if(!f&&!pick&&mwCheck()){$('mw').scrollIntoView({block:'center'});return}
  if(!pick&&!f&&!url&&!pending){$('msg').textContent='Elige un archivo o pega un enlace';return}
  const o=Object.assign({recipe:$('recipe').value},curOpts());
  if(!pick&&action=='print'&&!bedOk('¿Imprimir ya? Comprueba que la cama está libre.'))return;
@@ -2595,10 +2692,24 @@ async function loadAlbums(){try{albums=(await jget(await fetch('/api/camera/albu
 let albPos=0;const albCur=()=>albums.find(z=>z.id==$('albsel').value);
 function showAlbum(){albStop();const a=albCur();if(!a)return;$('albbtns').style.display=a.photos.length>1?'':'none';albDraw(a.photos.length-1)}
 function albDraw(i){const a=albCur(),ts=a.photos[albPos=i];$('albimg').src='/api/camera/albums/'+encodeURIComponent(a.id)+'/'+ts+'.jpg';
- $('albn').textContent=`${i+1}/${a.photos.length} · ${new Date(ts*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}`}
-function albPlay(){const a=albCur(),last=a.photos.length-1;albStop();$('albplay').disabled=true;$('albstop').disabled=false;
+ if(albBig())$('albbigimg').src=$('albimg').src;
+ $('albn').textContent=$('albbign').textContent=`${i+1}/${a.photos.length} · ${new Date(ts*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}`}
+function albPlay(){const a=albCur(),last=a.photos.length-1;albStop();$('albplay').disabled=true;$('albstop').disabled=false;$('albpp').textContent='⏹️';
  albDraw(albPos>=last?0:albPos+1);albTimer=setInterval(()=>{if(albPos<last)albDraw(albPos+1);if(albPos>=last)albStop()},1200)}
-function albStop(){clearInterval(albTimer);$('albplay').disabled=false;$('albstop').disabled=true}
+function albStop(){clearInterval(albTimer);albTimer=null;$('albplay').disabled=false;$('albstop').disabled=true;$('albpp').textContent='▶️'}
+// Full screen, with the camera's zoom: it stays while the photos go by. The phone's back button closes it.
+__ZOOM_JS__
+const albBig=()=>$('albbig').classList.contains('on');
+const albZoom=makeZoom($('albbox'),()=>{const i=$('albbigimg');return i.naturalWidth?i.naturalWidth/i.naturalHeight:0},$('albzn'));
+function albOpen(){const a=albCur();if(!a||albBig())return;document.querySelectorAll('.albs').forEach(b=>b.style.display=a.photos.length>1?'':'none');
+ $('albbigimg').src=$('albimg').src;$('albbig').classList.add('on');document.body.style.overflow='hidden';albZoom.to(1);history.pushState({alb:1},'')}
+function albClose(){if(!albBig())return;albStop();$('albbig').classList.remove('on');document.body.style.overflow=''}
+function albStep(d){const n=albCur().photos.length;albStop();albDraw((albPos+d+n)%n)}
+addEventListener('popstate',albClose);
+// ?foto=<print>/<time>: a notification was tapped. &cerca=1: already enlarged around the nozzle
+async function openPhoto(){const [id,ts]=(qs.get('foto')||'').split('/');const a=albums.find(x=>x.id==id);if(!a)return;
+ $('albsel').value=id;const i=a.photos.indexOf(+ts);albStop();albDraw(i<0?a.photos.length-1:i);history.replaceState(null,'','/');albOpen();
+ if(qs.get('cerca')){const w=Math.min(innerWidth,innerHeight*16/9),h=w*9/16;albZoom.to(4,(innerWidth-w)/2+w*.53,(innerHeight-h)/2+h*.25)}}
 async function savedPost(id,a){const r=await fetch('/api/saved/'+encodeURIComponent(id)+'/'+a,{method:'POST'});const t=await jget(r);if(!r.ok)throw new Error(t.error);return t}
 async function reprint(id){try{await savedPost(id,'reprint');await loadJobs();$('jobs').scrollIntoView({behavior:'smooth'})}catch(e){alert(e.message||e)}}
 async function pinSaved(id,on){try{await savedPost(id,on?'pin':'unpin');loadSaved()}catch(e){alert(e.message||e)}}
@@ -2673,8 +2784,8 @@ async function cloudDel(id){const f=cloudFiles.find(x=>x.id==id);if(!confirm('¿
 if(qs.get('ajustes')!==null)setTimeout(()=>{$('alld').open=true},600);
 if(window.Kobra4App)$('appset').style.display='';
 if('serviceWorker' in navigator&&isSecureContext)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();loadAlbums();loadBands();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
-</script></body></html>"""
+loadCat().then(()=>{const a=qs.get('atajo');if(a&&USER[a]){$('recipe').value=a;$('recipe').onchange()}});loadPrinter();loadJobs();loadHist();loadSaved();loadSpend();loadAlbums().then(openPhoto);loadBands();setInterval(loadSaved,20000);setInterval(loadSpend,300000);setInterval(loadJobs,4000);setInterval(loadPrinter,15000);setInterval(loadHist,60000);
+</script></body></html>""".replace("__ZOOM_JS__", ZOOM_JS)
 
 MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "display": "standalone",
             "background_color": "#f4f4f6", "theme_color": "#2563eb",
@@ -2686,6 +2797,46 @@ MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "displ
                                             ".stl", ".3mf", ".obj", ".step", ".stp", "model/stl", "model/3mf",
                                             "application/sla", "application/vnd.ms-pki.stl",
                                             "application/octet-stream"]}]}}}
+LOCAL_CAMERA_BUTTON = '''<button class="sec" onclick="location.href='/localcam'">📹 Cámara local</button>'''
+LOCAL_CAMERA_PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Cámara local · Kobra 4</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif}
+#box{position:absolute;inset:0;transform-origin:0 0;touch-action:none}#box img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
+button{background:#fffd;color:#111;border:0;border-radius:22px;min-width:44px;height:44px;padding:0 12px;font-size:1.1em;font-weight:600}button:disabled{opacity:.45}
+.b{position:absolute;z-index:5;display:flex;gap:8px}
+#top{top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;justify-content:space-between}#top span{display:flex;gap:8px}
+#zoom{right:12px;bottom:calc(16px + env(safe-area-inset-bottom))}
+#move{left:12px;bottom:calc(16px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,44px);gap:4px}
+#msg{position:absolute;z-index:4;left:16px;right:16px;top:calc(70px + env(safe-area-inset-top));text-align:center;color:#fff;line-height:1.45;text-shadow:0 0 5px #000}
+#msg.err{background:#7f1d1de6;border-radius:10px;padding:10px}</style></head><body>
+<div id="box"><img id="pic" alt=""></div><div id="msg">Conectando con la cámara local…</div>
+<div id="top" class="b"><button onclick="location.href='/'">← Volver</button><span><button class="cmd" onclick="cmd('night_on')" aria-label="Activar la visión nocturna">🌙 Sí</button><button class="cmd" onclick="cmd('night_off')" aria-label="Quitar la visión nocturna">🌙 No</button></span></div>
+<div id="move" class="b"><i></i><button class="cmd" onclick="cmd('up')" aria-label="Arriba">▲</button><i></i><button class="cmd" onclick="cmd('left')" aria-label="Izquierda">◀</button><button class="cmd" onclick="cmd('down')" aria-label="Abajo">▼</button><button class="cmd" onclick="cmd('right')" aria-label="Derecha">▶</button></div>
+<div id="zoom" class="b"><button onclick="zoom.by(1/1.5)" aria-label="Alejar">−</button><button id="zoomn" onclick="zoom.to(1)" aria-label="Quitar el zoom">1×</button><button onclick="zoom.by(1.5)" aria-label="Acercar">+</button></div>
+<script>
+__ZOOM_JS__
+const $=i=>document.getElementById(i),pic=$('pic');
+const zoom=makeZoom($('box'),()=>pic.naturalWidth?pic.naturalWidth/pic.naturalHeight:0,$('zoomn'));
+let timer=null,busy=null,open=false,told=0;
+function say(t,err){$('msg').textContent=t||'';$('msg').className=err?'err':'';$('msg').style.display=t?'':'none'}
+async function fail(r){let t={};try{t=await r.json()}catch(e){}return new Error(r.status==401?'Vuelve a entrar con la contraseña de la página.':t.error||'Sin respuesta del PC.')}
+// One photo at a time: the next is asked for 1 s after the last one has arrived (5 s after an error)
+async function look(){if(!open||busy)return;const me=busy=new AbortController();let wait=1000;
+ try{const r=await fetch('/api/localcam/photo.jpg',{signal:me.signal,cache:'no-store'});if(!r.ok)throw await fail(r);
+  const old=pic.src,url=URL.createObjectURL(await r.blob());pic.src=url;await pic.decode().catch(()=>{});if(old)URL.revokeObjectURL(old);
+  if(Date.now()>told)say('')}
+ catch(e){wait=5000;if(!me.signal.aborted)say(e instanceof TypeError?'Sin conexión con el PC.':e.message,true)}
+ if(busy==me)busy=null;if(open&&!busy){clearTimeout(timer);timer=setTimeout(look,wait)}}
+function start(){if(open)return;open=true;look()}
+function stop(){open=false;clearTimeout(timer);if(busy){busy.abort();busy=null}}
+document.addEventListener('visibilitychange',()=>document.hidden?stop():start());addEventListener('pagehide',stop);addEventListener('pageshow',()=>{if(!document.hidden)start()});
+async function cmd(name){const all=document.querySelectorAll('.cmd');all.forEach(b=>b.disabled=true);
+ try{const r=await fetch('/api/localcam/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:name})});if(!r.ok)throw await fail(r)}
+ catch(e){told=Date.now()+4000;say(e instanceof TypeError?'Sin conexión con el PC.':e.message,true)}
+ all.forEach(b=>b.disabled=false)}
+if(!document.hidden)start();
+</script></body></html>""".replace("__ZOOM_JS__", ZOOM_JS)
+
 CAMERA_PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Cámara · Kobra 4</title>
 <style>html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif}
@@ -2704,25 +2855,9 @@ CAMERA_PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 const SDK=["https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.4/AgoraRTC_N-production.js","https://unpkg.com/agora-rtc-sdk-ng@4.24.4/AgoraRTC_N-production.js"];
 const box=document.getElementById('status');let client=null;
 function show(t){box.textContent=t||'';box.style.display=t?'flex':'none';document.getElementById('zoom').style.display=t?'none':'flex'}
-// Zoom: two fingers, double tap, the buttons or the mouse wheel; one finger moves the enlarged picture
-const vbox=document.getElementById('video'),ZMAX=8,fingers=new Map();let Z=1,X=0,Y=0,moved=0,lastTap=null;
-function place(){const W=innerWidth,H=innerHeight,v=vbox.querySelector('video'),r=v&&v.videoWidth?v.videoWidth/v.videoHeight:16/9;
- const w=Math.min(W,H*r),h=w/r;  // the picture without its black bars: its edges never come inside the screen
- const lim=(p,size,full)=>{const bar=(full-size)/2*Z,s=size*Z;return s<=full?(full-s)/2-bar:Math.min(-bar,Math.max(full-s-bar,p))};
- X=lim(X,w,W);Y=lim(Y,h,H);vbox.style.transform=`translate(${X}px,${Y}px) scale(${Z})`;
- document.getElementById('zoomn').textContent=(Math.round(Z*10)/10+'').replace('.',',')+'×'}
-function zoomTo(z,x=innerWidth/2,y=innerHeight/2){z=Math.min(ZMAX,Math.max(1,z));X=x-(x-X)*z/Z;Y=y-(y-Y)*z/Z;Z=z;place()}
-function zoomBy(f,x,y){zoomTo(Z*f,x,y)}
-function grip(){const p=[...fingers.values()],n=p.length,x=p.reduce((s,q)=>s+q.x,0)/n,y=p.reduce((s,q)=>s+q.y,0)/n;
- return {x,y,d:n>1?Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y):0}}
-vbox.addEventListener('pointerdown',e=>{if(!fingers.size)moved=0;try{vbox.setPointerCapture(e.pointerId)}catch(x){}fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(fingers.size>1)moved=99});
-vbox.addEventListener('pointermove',e=>{if(!fingers.has(e.pointerId))return;const a=grip();fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});const b=grip();
- moved+=Math.hypot(b.x-a.x,b.y-a.y);X+=b.x-a.x;Y+=b.y-a.y;if(a.d>10&&b.d>10)zoomTo(Z*b.d/a.d,b.x,b.y);else place()});
-vbox.addEventListener('pointerup',e=>{if(!fingers.delete(e.pointerId)||fingers.size)return;const t={x:e.clientX,y:e.clientY,t:Date.now()};
- if(moved>12){lastTap=null;return}
- if(lastTap&&t.t-lastTap.t<350&&Math.hypot(t.x-lastTap.x,t.y-lastTap.y)<40){lastTap=null;zoomTo(Z>1.05?1:3,t.x,t.y)}else lastTap=t});
-vbox.addEventListener('pointercancel',e=>{fingers.delete(e.pointerId);lastTap=null});
-addEventListener('wheel',e=>zoomBy(e.deltaY<0?1.2:1/1.2,e.clientX,e.clientY),{passive:true});addEventListener('resize',place);
+__ZOOM_JS__
+const vbox=document.getElementById('video'),zoom=makeZoom(vbox,()=>{const v=vbox.querySelector('video');return v&&v.videoWidth?v.videoWidth/v.videoHeight:0},document.getElementById('zoomn'));
+const zoomBy=zoom.by,zoomTo=zoom.to,place=zoom.place;
 function sdk(i){return new Promise((ok,ko)=>{if(window.AgoraRTC)return ok(window.AgoraRTC);if(i>=SDK.length)return ko();
  const s=document.createElement('script');s.src=SDK[i];s.onload=()=>ok(window.AgoraRTC);s.onerror=()=>sdk(i+1).then(ok,ko);document.head.appendChild(s)})}
 function b64(v){const b=atob(v),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
@@ -2732,7 +2867,10 @@ const SNAP=new URLSearchParams(location.search).get('snap');
 function grab(){const v=document.querySelector('#video video');
  if(!v||v.readyState<2||!v.videoWidth)return setTimeout(grab,500);
  setTimeout(()=>{const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
-  c.getContext('2d').drawImage(v,0,0);fetch('/api/camera/frame?snap='+encodeURIComponent(SNAP),{method:'POST',body:c.toDataURL('image/jpeg',0.85)+'\n'+gray(v)})},1500)}
+  c.getContext('2d').drawImage(v,0,0);fetch('/api/camera/frame?snap='+encodeURIComponent(SNAP),{method:'POST',body:c.toDataURL('image/jpeg',0.85)+'\n'+gray(v)+'\n'+near(v)})},1500)}
+// a close-up around the nozzle, always in the same place of the picture (the camera goes up with it), as wide as a notification
+function near(v){const c=document.createElement('canvas'),W=v.videoWidth,H=v.videoHeight;c.width=1024;c.height=512;const x=c.getContext('2d');
+ x.imageSmoothingQuality='high';x.drawImage(v,W*.35,H*.09,W*.36,H*.32,0,0,1024,512);return c.toDataURL('image/jpeg',0.88)}
 // a small grey copy (64x36) for the PC's failure watch: Python has no JPEG decoder
 function gray(v){const W=64,H=36,c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d');x.drawImage(v,0,0,W,H);
  const d=x.getImageData(0,0,W,H).data;let s='';for(let i=0;i<W*H;i++)s+=String.fromCharCode(Math.round(0.299*d[4*i]+0.587*d[4*i+1]+0.114*d[4*i+2]));return W+'x'+H+':'+btoa(s)}
@@ -2748,7 +2886,7 @@ async function start(){
   await client.join(s.appid,s.channel,s.rtc_token||null,s.client_uid||null);show('Esperando la imagen de la impresora…');
   for(const u of client.remoteUsers)if(u.hasVideo)await play(u)}catch(e){console.error(e);show('No se pudo conectar con la cámara.')}}
 addEventListener('pagehide',()=>{if(client)client.leave()});start();
-</script></body></html>"""
+</script></body></html>""".replace("__ZOOM_JS__", ZOOM_JS)
 SERVICE_WORKER = "self.addEventListener('fetch', () => {});"
 LOGIN_PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Kobra 4</title><link rel="manifest" href="/manifest.json">
@@ -2984,6 +3122,10 @@ def make_handler(cfg: dict, jobs: Jobs):
                 elif self.path == "/api/history" or self.path.startswith("/api/history?"):
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     self._json(200, jobs.printer_history(int((q.get("page") or ["1"])[0])))
+                elif self.path == "/localcam":
+                    self._send(200, LOCAL_CAMERA_PAGE, "text/html; charset=utf-8")
+                elif self.path == "/api/localcam/photo.jpg":
+                    self._send(200, jobs.local_camera.photo(), "image/jpeg")
                 elif self.path == "/camera":
                     self._send(200, CAMERA_PAGE, "text/html; charset=utf-8")
                 elif self.path in ("/", "/index.html") or self.path.startswith("/?"):
@@ -2995,12 +3137,13 @@ def make_handler(cfg: dict, jobs: Jobs):
                     recipes = json.dumps({r["name"]: r for r in cfg["recipes"]}, ensure_ascii=False).replace("</", "<\\/")
                     users = json.dumps({r["name"]: r["options"] for r in user}, ensure_ascii=False).replace("</", "<\\/")
                     page = (PAGE.replace("__OPTIONS__", options).replace("__RECIPES__", recipes).replace("__USER__", users)
+                            .replace("__LOCALCAM__", LOCAL_CAMERA_BUTTON if jobs.local_camera.ready else "")
                             .replace("__LEVEL__", "checked" if cfg.get("auto_leveling") else "")
                             .replace("__VERSION__", VERSION).replace("__CREATOR__", CREATOR))
                     self._send(200, page, "text/html; charset=utf-8")
                 else:
                     self._json(404, {"error": "no existe"})
-            except (ac.CloudError, slicing.SliceError, ValueError) as e:
+            except (ac.CloudError, slicing.SliceError, local_camera.CameraError, ValueError) as e:
                 self._json(502, {"error": str(e)})
             except Exception as e:  # never leave the phone with an empty answer
                 log_exception(self.path, e)
@@ -3059,6 +3202,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                     if self.path == "/api/cloud/delete":
                         return self._json(200, jobs.cloud_delete(int(body["id"])))
                     return self._json(200, jobs.cloud_print(int(body["id"]), body))
+                if self.path == "/api/localcam/cmd":
+                    body = json.loads(self._read_body(200) or b"{}")
+                    return self._json(200, jobs.local_camera.command(body.get("cmd") if isinstance(body, dict) else None))
                 if self.path == "/api/camera":
                     return self._json(200, jobs.camera())
                 if self.path == "/api/camera/frame":
@@ -3187,7 +3333,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                     return self._json(409, {"error": str(choice), "choose": choice.names, "pending": token})
                 job = jobs.add(name, options, action, "web")
                 self._json(200, escape_job(job))
-            except (ac.CloudError, slicing.SliceError, ValueError, KeyError) as e:
+            except (ac.CloudError, slicing.SliceError, local_camera.CameraError, ValueError, KeyError) as e:
                 self._json(400, {"error": str(e)})
             except Exception as e:
                 log_exception(self.path, e)

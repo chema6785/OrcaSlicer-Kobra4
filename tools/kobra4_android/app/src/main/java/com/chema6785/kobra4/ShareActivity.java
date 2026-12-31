@@ -21,6 +21,9 @@ import java.util.regex.Pattern;
 /** "Share" to Kobra 4 from any app: a model file goes to the PC, a link goes to the page's link box. Unlike the
  * web page's share target, this works over plain http at home, without Tailscale. */
 public class ShareActivity extends Activity {
+    /** The files the PC takes (UPLOAD_EXTENSIONS in k4server.py). */
+    private static final Pattern MODEL = Pattern.compile("\\.(3mf|stl|obj|step|stp|zip)$", Pattern.CASE_INSENSITIVE);
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -30,7 +33,8 @@ public class ShareActivity extends Activity {
             finish();
             return;
         }
-        final Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        final boolean view = Intent.ACTION_VIEW.equals(intent.getAction());  // a tap on a downloaded file
+        final Uri stream = view ? intent.getData() : (Uri) intent.getParcelableExtra(Intent.EXTRA_STREAM);
         final String text = intent.getStringExtra(Intent.EXTRA_TEXT);
         if (stream == null) {
             Matcher m = Pattern.compile("https?://\\S+").matcher(text == null ? "" : text);
@@ -42,7 +46,7 @@ public class ShareActivity extends Activity {
         new Thread(() -> {
             String path;
             try {
-                path = upload(stream);
+                path = upload(stream, view);
             } catch (Exception e) {
                 final String msg = e.getMessage();
                 runOnUiThread(() -> Toast.makeText(this, "No se pudo enviar: " + msg, Toast.LENGTH_LONG).show());
@@ -56,7 +60,7 @@ public class ShareActivity extends Activity {
         }).start();
     }
 
-    private String upload(Uri uri) throws Exception {
+    private String upload(Uri uri, boolean check) throws Exception {
         String name = "modelo.stl";
         long size = -1;
         try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
@@ -69,6 +73,7 @@ public class ShareActivity extends Activity {
         } catch (Exception ignored) {
         }
         if (name.equals("modelo.stl") && uri.getLastPathSegment() != null) name = uri.getLastPathSegment();
+        if (check && !MODEL.matcher(name).find()) throw new Exception("no es un modelo 3D (3MF, STL, OBJ, STEP o ZIP)");
         String base = Server.reachable(this);
         if (base == null) throw new Exception("el PC no contesta");
         HttpURLConnection conn = Server.open(base + "/api/pending", Server.password(this), "POST", 8000);

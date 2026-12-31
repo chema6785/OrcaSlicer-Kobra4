@@ -23,6 +23,9 @@ import time
 
 GRID_W, GRID_H = 64, 36
 REGION = (0.0, 0.22, 0.8, 0.72)  # x0, y0, x1, y1 (fractions of the picture): the bed and the print
+# Left of this line (from the region's top to its bottom, fractions of the picture) is the room, not the bed: the camera
+# climbs with the head, and with a tall piece the table and whoever walks by come into view (false warning, 2026-12-31).
+ROOM_TOP, ROOM_BOTTOM = 0.33, 0.22
 BLOCK = 4             # cells per block side (a block is ~80 px of the 1280 x 720 photo)
 WARMUP = 4            # frames of a print before judging
 REF_BACK = 3          # the reference frame is this many (normal) frames back
@@ -69,6 +72,13 @@ def crop(grid: list, region=REGION) -> list:
     return [row[x0:x1] for row in grid[y0:y1]]
 
 
+def watched_from(h: int, w: int, region=REGION) -> list:
+    """For each row of a cropped grid, its first column that is watched (see ROOM_TOP)."""
+    span = region[2] - region[0]
+    return [max(0, min(w, round((ROOM_TOP + (ROOM_BOTTOM - ROOM_TOP) * (y + 0.5) / h - region[0]) / span * w)))
+            for y in range(h)]
+
+
 def normalise(grid: list) -> list:
     values = [v for row in grid for v in row]
     mean = sum(values) / len(values)
@@ -76,18 +86,20 @@ def normalise(grid: list) -> list:
     return [[(v - mean) / dev for v in row] for row in grid]
 
 
-def block_texture(grid: list, block: int = BLOCK) -> tuple:
+def block_texture(grid: list, block: int = BLOCK, first: list = None) -> tuple:
     """(largest mean absolute gradient of a block of a normalised grid, that block's (y, x) cell).
     Slivers at the region's border (less than half a block) do not count: with a single row of gradients, the bright
-    metal edge of the bed against the black plate looked like a tangle (false warning, 2026-12-31)."""
+    metal edge of the bed against the black plate looked like a tangle (false warning, 2026-12-31).
+    first: the first watched column of each row (watched_from); None: all."""
     h, w = len(grid), len(grid[0])
+    first = first or [0] * h
     best, where = 0.0, (0, 0)
     for by in range(0, h - 1, block):
         for bx in range(0, w - 1, block):
             total, n = 0.0, 0
             for y in range(by, min(by + block, h - 1)):
                 row, below = grid[y], grid[y + 1]
-                for x in range(bx, min(bx + block, w - 1)):
+                for x in range(max(bx, first[y]), min(bx + block, w - 1)):
                     total += abs(row[x + 1] - row[x]) + abs(below[x] - row[x])
                     n += 1
             if n * 2 >= block * block and total / n > best:
@@ -95,11 +107,14 @@ def block_texture(grid: list, block: int = BLOCK) -> tuple:
     return best, where
 
 
-def aligned_change(ref: list, cur: list, block: int = BLOCK, max_x: int = MAX_SHIFT_X, max_y: int = MAX_SHIFT_Y):
+def aligned_change(ref: list, cur: list, block: int = BLOCK, max_x: int = MAX_SHIFT_X, max_y: int = MAX_SHIFT_Y,
+                   first: list = None):
     """(mean difference, most changed block's difference, its (y, x) cell in `ref`, (dy, dx)) between two
     normalised grids, after shifting `cur` by up to max_x / max_y cells to match `ref` best (only overlaps of at
-    least half the grid count). A cell (y, x) of `cur` is (y + dy, x + dx) in `ref`."""
+    least half the grid count). A cell (y, x) of `cur` is (y + dy, x + dx) in `ref`.
+    first: as in block_texture, for the blocks; the matching uses the whole region."""
     h, w = len(ref), len(ref[0])
+    first = first or [0] * h
     best = None
     for dy in range(-max_y, max_y + 1):
         for dx in range(-max_x, max_x + 1):
@@ -123,7 +138,7 @@ def aligned_change(ref: list, cur: list, block: int = BLOCK, max_x: int = MAX_SH
             # the bed moved by (dy, dx) but the printer around it did not: a cell counts as changed only if it
             # matches neither the moved nor the unmoved reference
             cells = [min(abs(ref[y][x] - cur[y - dy][x - dx]), abs(ref[y][x] - cur[y][x]))
-                     for y in range(by, min(by + block, y1)) for x in range(bx, min(bx + block, x1))]
+                     for y in range(by, min(by + block, y1)) for x in range(max(bx, first[y]), min(bx + block, x1))]
             if len(cells) * 2 >= block * block and sum(cells) / len(cells) > worst:
                 worst, where = sum(cells) / len(cells), (by, bx)
     return mean, worst, where, (dy, dx)
@@ -160,12 +175,13 @@ class Watcher:
         """{"score", "diff", "change", "texture", "reasons": [..], "suspect": bool}; suspect once per run of
         suspicious frames."""
         frame = normalise(crop(grid, self.region))
-        tex, tex_at = block_texture(frame)
+        first = watched_from(len(frame), len(frame[0]), self.region)
+        tex, tex_at = block_texture(frame, first=first)
         ref = self.frames[-REF_BACK] if len(self.frames) >= REF_BACK else (self.frames[0] if self.frames else None)
         diff = change = None
         change_at, shift = (0, 0), (0, 0)
         if ref is not None and len(ref) == len(frame):
-            diff, change, change_at, shift = aligned_change(ref, frame)
+            diff, change, change_at, shift = aligned_change(ref, frame, first=first)
         k = self.relax / self.sensitivity
         reasons, score = [], 0.0
         if len(self.frames) >= WARMUP:
