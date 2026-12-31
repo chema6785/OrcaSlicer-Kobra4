@@ -77,7 +77,9 @@ def normalise(grid: list) -> list:
 
 
 def block_texture(grid: list, block: int = BLOCK) -> tuple:
-    """(largest mean absolute gradient of a block of a normalised grid, that block's (y, x) cell)."""
+    """(largest mean absolute gradient of a block of a normalised grid, that block's (y, x) cell).
+    Slivers at the region's border (less than half a block) do not count: with a single row of gradients, the bright
+    metal edge of the bed against the black plate looked like a tangle (false warning, 2026-12-31)."""
     h, w = len(grid), len(grid[0])
     best, where = 0.0, (0, 0)
     for by in range(0, h - 1, block):
@@ -88,7 +90,7 @@ def block_texture(grid: list, block: int = BLOCK) -> tuple:
                 for x in range(bx, min(bx + block, w - 1)):
                     total += abs(row[x + 1] - row[x]) + abs(below[x] - row[x])
                     n += 1
-            if n and total / n > best:
+            if n * 2 >= block * block and total / n > best:
                 best, where = total / n, (by, bx)
     return best, where
 

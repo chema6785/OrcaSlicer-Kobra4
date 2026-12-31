@@ -12,6 +12,7 @@ Without Spoolman, the grams typed in the page are used as before."""
 
 import json
 import os
+import re
 import threading
 import time
 
@@ -22,6 +23,7 @@ from anycubic_cloud import JOB_DONE
 KEEP_SEEN = 300
 KEEP_WAITING = 50
 KEEP_PAST = 4  # spools remembered per slot after the one it has now
+SAME_JOB = 900  # s between remembering a mapping and the cloud creating its job
 MAP_AGE = 3 * 86400  # s a remembered mapping is valid for (a job is matched by its G-code name)
 
 
@@ -69,6 +71,18 @@ def gcode_grams(path: str) -> list:
 def name_of(gcode_name: str) -> str:
     name = os.path.basename(str(gcode_name or ""))
     return name[:-6] if name.lower().endswith(".gcode") else name
+
+
+def mapping_of(maps: dict, project: dict) -> dict:
+    """The remembered filament → slot mapping of a job. The cloud adds "(1)", "(2)"… to a name it already has, so that
+    one is looked up without it too, if it was remembered when the job was created."""
+    name = name_of(project.get("gcode_name"))
+    found = maps.get(name)
+    if found is None:
+        found = maps.get(re.sub(r"\s*\(\d+\)$", "", name))
+        if found and abs(found.get("t", 0) - library._float(project.get("create_time"))) > SAME_JOB:
+            found = None
+    return (found or {}).get("map") or {}
 
 
 class SpoolGone(Exception):
@@ -319,7 +333,7 @@ class Spools:
                 grams = per_filament(project)
                 if not grams:
                     continue
-                remembered = data["maps"].get(name_of(project.get("gcode_name")), {}).get("map") or {}
+                remembered = mapping_of(data["maps"], project)
                 param = _parsed(project, "slice_param")
                 types = [t.strip() for t in str(param.get("filament_type") or "").split(";")]
                 colours = param.get("extruder_colour") if isinstance(param.get("extruder_colour"), list) else []

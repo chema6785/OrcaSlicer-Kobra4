@@ -135,7 +135,19 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v37 (2026-12-30)
+## Estado actual: v38 (2026-12-31), en `main`
+
+La v38 es la v37 más un arreglo en `spools.mapping_of`: la nube añade «(1)» al nombre si ya tenía uno igual (visto con
+`SKADIS BASKET 70X70X90(1)`), y el reparto de ranuras que manda Orca se guarda sin él; se perdía y la ranura salía del color.
+Y `failwatch.block_texture` ya no cuenta los trozos de menos de medio bloque del límite de la zona vigilada: con una sola
+fila, el borde metálico de la cama parecía una maraña (aviso falso con esa cesta). Repetido con las 229 fotos guardadas de
+5 impresiones: 0 avisos (antes 1). Sigue sin probarse con un fallo real.
+
+Incluye la #17779 de Orca (los filamentos 2, 3… usaban los ajustes del 1 en proyectos antiguos de varios colores), así que
+hay que reinstalar el Orca compilado de este commit (`build_all.yml`, se lanza solo al tocar `src`). La #18413 (pressure
+advance a 0 en el firmware de Anycubic) ya estaba en `main` y en el Orca d17f2da3, comprobado en un G-code real.
+
+### Antes: v37 (2026-12-31)
 
 La v37 es la v36 más los botones Play y Stop de «Así se imprimió» (`albPlay`, `albStop` en `PAGE`): ya no se reproduce
 sola al abrir la página (chema6785, 2026-12-30). La app abre esa página, así que para eso basta con cambiar el .exe. Y además:

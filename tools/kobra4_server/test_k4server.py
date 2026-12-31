@@ -949,6 +949,15 @@ def binary_stl(path, tris):
             f.write(struct.pack("<12fH", 0, 0, 0, *t, 0))
 
 
+class RenamedJob(unittest.TestCase):
+    def test_a_name_the_cloud_numbered_keeps_its_slot(self):
+        import spools
+        maps = {"cesta 70x70": {"t": 1000, "map": {"0": 3}}}
+        for name, created, want in (("cesta 70x70(1).gcode", 1005, {"0": 3}), ("cesta 70x70", 99999, {"0": 3}),
+                                    ("cesta 70x70(1)", 99999, {}), ("otra(1)", 1005, {})):
+            self.assertEqual(spools.mapping_of(maps, {"gcode_name": name, "create_time": created}), want, name)
+
+
 class CameraPhoto(unittest.TestCase):
     def test_camera_page_has_zoom(self):
         import k4server
@@ -2366,6 +2375,22 @@ class FailWatchTest(unittest.TestCase):
         self.assertEqual(sum(r["suspect"] for r in results), 1)  # one notice, not one per photo
         w.ignore()
         self.assertGreater(w.relax, 1)
+
+    def test_bright_bed_edge_at_the_border_is_not_spaghetti(self):
+        import random
+        import failwatch
+        rng = random.Random(4)
+        w = failwatch.Watcher()
+        w.reset("j1")
+        edge = int(failwatch.REGION[3] * failwatch.GRID_H) - 1  # the last row of the watched region
+        for i in range(12):
+            grid = self.scene(rng, dx=rng.randint(-2, 2))
+            for x in range(10, 50):  # the dark plate; later the bed's shining metal edge enters the last row
+                for y in range(edge - 6, edge):
+                    grid[y][x] = 30
+                grid[edge][x] = 30 if i < 6 else 225
+            r = w.add(grid)
+            self.assertNotIn("maraña de hilos", r["reasons"], (i, r))
 
     def test_gray_format(self):
         import failwatch
