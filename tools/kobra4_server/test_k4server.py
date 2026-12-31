@@ -3032,5 +3032,170 @@ class LocalCameraTest(unittest.TestCase):
         self.assertFalse(any(self.PASSWORD in line for line in logs))
 
 
+FAKE_GO2RTC = """
+import base64, http.server, json, sys, time
+c = json.load(open(sys.argv[2]))
+a = c["api"]
+login = "Basic " + base64.b64encode((a["username"] + ":" + a["password"]).encode()).decode()
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *x): pass
+    def do_GET(self):
+        if self.headers.get("Authorization") != login: return self.send_error(401)
+        if c["streams"]["camera"] != "rtsp://127.0.0.1:8554/unicast": return self.send_error(500)
+        self.send_response(200)
+        self.send_header("Content-Type", 'video/mp4; codecs="avc1.4D401F"')
+        self.end_headers()
+        try:
+            while True:
+                self.wfile.write(b"video" * 20); self.wfile.flush(); time.sleep(0.05)
+        except OSError: pass
+host, port = a["listen"].split(":")
+assert host == "127.0.0.1" and a["local_auth"] and a["allow_paths"] == ["/api/stream.mp4"]
+assert not any(c[k]["listen"] for k in ("rtsp", "webrtc", "srtp")) and "exec" not in c["app"]["modules"]
+http.server.ThreadingHTTPServer((host, int(port)), H).serve_forever()
+"""
+
+
+class LiveVideoTest(unittest.TestCase):
+    """live_video.py with a fake go2rtc (a Python script in place of the program)."""
+
+    def setUp(self):
+        import hashlib
+        import io
+        import zipfile
+        import live_video
+        self.lv = live_video
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.work = os.path.join(self.dir.name, "trabajo")
+        self.folder = live_video.folder_of(self.work)
+        self.program = FAKE_GO2RTC.encode()
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.writestr(live_video.EXE, self.program)
+        self.zip = data.getvalue()
+        sha = lambda b: hashlib.sha256(b).hexdigest()
+        for name, value in (("ZIP_SHA256", sha(self.zip)), ("EXE_SHA256", sha(self.program)), ("IDLE", 0.4),
+                            ("_command", lambda exe, config: [sys.executable, exe, "-c", config])):
+            p = unittest.mock.patch.object(live_video, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.cfg = {"work_dir": self.work, "local_camera": {"ip": "127.0.0.1", "cert": "x", "secret": "x", "video": True}}
+
+    def install(self, data=None):
+        import io
+        with unittest.mock.patch.object(self.lv.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(data or self.zip)), \
+                unittest.mock.patch.object(self.lv.sys, "platform", "win32"):
+            self.lv.install(self.folder)
+
+    def video(self):
+        live = self.lv.LiveVideo(self.cfg)
+        self.addCleanup(live.close)
+        return live
+
+    def test_the_real_fingerprints_are_pinned(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("lv", self.lv.__file__)
+        real = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(real)
+        self.assertTrue(real.URL.startswith("https://github.com/AlexxIT/go2rtc/releases/download/v" + real.VERSION + "/"))
+        self.assertRegex(real.ZIP_SHA256 + real.EXE_SHA256, r"^[0-9a-f]{128}$")
+
+    def test_only_the_expected_program_is_kept_and_opened(self):
+        with self.assertRaisesRegex(self.lv.CameraError, "huella"):
+            self.install(self.zip + b"x")
+        self.assertFalse(os.path.exists(self.folder))
+        with unittest.mock.patch.object(self.lv, "EXE_SHA256", "0" * 64), self.assertRaisesRegex(self.lv.CameraError, "huella"):
+            self.install()
+        self.assertFalse(os.path.exists(self.folder))
+        self.install()
+        self.assertTrue(self.lv.installed(self.folder))
+        with open(self.lv.exe_path(self.folder), "ab") as f:
+            f.write(b"# changed")
+        live = self.video()
+        with self.assertRaisesRegex(self.lv.CameraError, "no es el esperado"):
+            live.open()
+        self.assertFalse(live.running)
+
+    def test_it_runs_only_while_somebody_watches(self):
+        self.install()
+        live = self.video()
+        self.assertFalse(live.running)
+        one, two = live.open(), live.open()
+        proc = live._proc
+        self.assertEqual(one.read(5), b"video")
+        self.assertEqual(os.listdir(self.folder), [self.lv.VERSION])  # the settings, with the password, are gone
+        live.release(one)
+        time.sleep(0.8)
+        self.assertTrue(live.running)  # somebody is still there
+        live.release(two)
+        for _ in range(50):
+            if not live.running:
+                break
+            time.sleep(0.1)
+        self.assertFalse(live.running)
+        self.assertIsNotNone(proc.wait(10))  # closed, not just let go
+        three = live.open()
+        proc = live._proc
+        live.close()
+        self.assertIsNotNone(proc.wait(10))  # closed, not just let go
+        live.release(three)
+        self.assertRaises(self.lv.CameraError, live.open)
+
+    def test_the_camera_without_video(self):
+        self.install()
+        self.cfg["local_camera"]["ip"] = "10.0.0.9"  # the fake answers 500, like go2rtc when the camera is off
+        live = self.video()
+        with self.assertRaisesRegex(self.lv.CameraError, "no da vídeo"):
+            live.open()
+        self.assertEqual(live._viewers, 0)
+        self.cfg["local_camera"]["video"] = False
+        with self.assertRaisesRegex(self.lv.CameraError, "no está activado"):
+            live.open()
+
+    def test_through_the_server(self):
+        import urllib.error
+        import urllib.request
+        import k4server
+        self.install()
+        cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(self.dir.name, "o.exe"),
+                                         "web": {"password": "pagina"}, "local_camera": self.cfg["local_camera"]}, self.work)
+        jobs = k4server.Jobs(cfg)
+        self.addCleanup(jobs.close)
+        server = k4server._Server(("127.0.0.1", 0), k4server.make_handler(cfg, jobs))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def ask(path, cookie=True):
+            headers = {"Cookie": f"{k4server.COOKIE}={k4server.auth_cookie_value('pagina')}"} if cookie else {}
+            return urllib.request.urlopen(urllib.request.Request(base + path, headers=headers), timeout=10)
+
+        def status(path, cookie=True):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                ask(path, cookie)
+            e.exception.close()
+            return e.exception.code
+
+        self.assertEqual(status("/api/localcam/video", cookie=False), 401)
+        self.assertFalse(jobs.live_video.running)  # nobody got in: nothing started
+        self.assertEqual(status("/api/localcam/video?src=rtsp://otra"), 404)  # the phone cannot choose what to open
+        with ask("/localcam") as r:
+            self.assertIn(b"const LIVE=true", r.read())
+        with ask("/api/localcam/video") as r:
+            self.assertEqual(r.headers["Content-Type"], 'video/mp4; codecs="avc1.4D401F"')
+            self.assertEqual(r.read(10), b"videovideo")
+            self.assertTrue(jobs.live_video.running)
+        for _ in range(80):  # the phone left
+            if not jobs.live_video.running:
+                break
+            time.sleep(0.1)
+        self.assertFalse(jobs.live_video.running)
+        cfg["local_camera"] = dict(self.cfg["local_camera"], video=False)
+        with ask("/localcam") as r:
+            self.assertIn(b"const LIVE=false", r.read())
+        self.assertEqual(status("/api/localcam/video"), 502)
+
+
 if __name__ == "__main__":
     unittest.main()

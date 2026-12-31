@@ -17,6 +17,7 @@ import argparse
 import base64
 import hmac
 import html
+import http.client
 import json
 import os
 import queue
@@ -45,6 +46,7 @@ import model_links  # noqa: E402
 import overhangs  # noqa: E402
 import spools  # noqa: E402
 import library  # noqa: E402
+import live_video  # noqa: E402
 import local_camera  # noqa: E402
 import nfc_spools  # noqa: E402
 import orca_bridge  # noqa: E402
@@ -53,7 +55,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "40"
+VERSION = "41"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -266,6 +268,7 @@ class Jobs:
         self.ha_sensors = homeassist.Publisher(self.ha)
         self.watcher = failwatch.Watcher(cfg.get("fail_sensitivity", 1.0))
         self.local_camera = local_camera.LocalCamera(cfg)
+        self.live_video = live_video.LiveVideo(cfg)
         self.fail_alert = None  # {"token", "job", "name", "t", "reasons"} while a failure suspicion is open
         self._layer_wait = self._layer_told = None  # the job whose first layer is going down / was already told
         self._orca_gcodes: list = []  # the G-codes Orca sliced lately, newest first (its plugin asks to review them)
@@ -284,6 +287,7 @@ class Jobs:
     def close(self):
         """Stops watching the printer (the window calls it when the server stops)."""
         self.closed.set()
+        self.live_video.close()
 
     # ---- Photos of the printer's camera ----
     # The camera is Agora WebRTC: only a browser with the video open can see a frame. A hidden Edge opens the camera
@@ -2842,7 +2846,8 @@ LOCAL_CAMERA_BUTTON = '''<button class="sec" onclick="location.href='/localcam'"
 LOCAL_CAMERA_PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Cámara local · Kobra 4</title>
 <style>html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif}
-#box{position:absolute;inset:0;transform-origin:0 0;touch-action:none}#box img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
+#box{position:absolute;inset:0;transform-origin:0 0;touch-action:none}#box img,#box video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;background:#000}
+#info{position:absolute;z-index:4;left:12px;right:12px;bottom:calc(128px + env(safe-area-inset-bottom));text-align:center;color:#ddd;font-size:.85em;text-shadow:0 0 5px #000;pointer-events:none}#info button{pointer-events:auto;height:36px;font-size:1em}
 button{background:#fffd;color:#111;border:0;border-radius:22px;min-width:44px;height:44px;padding:0 12px;font-size:1.1em;font-weight:600}button:disabled{opacity:.45}
 .b{position:absolute;z-index:5;display:flex;gap:8px}
 #top{top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;justify-content:space-between}#top span{display:flex;gap:8px}
@@ -2850,26 +2855,62 @@ button{background:#fffd;color:#111;border:0;border-radius:22px;min-width:44px;he
 #move{left:12px;bottom:calc(16px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,44px);gap:14px}
 #msg{position:absolute;z-index:4;left:16px;right:16px;top:calc(70px + env(safe-area-inset-top));text-align:center;color:#fff;line-height:1.45;text-shadow:0 0 5px #000}
 #msg.err{background:#7f1d1de6;border-radius:10px;padding:10px}</style></head><body>
-<div id="box"><img id="pic" alt=""></div><div id="msg">Conectando con la cámara local…</div>
+<div id="box"><img id="pic" alt=""><video id="vid" muted playsinline autoplay style="display:none"></video></div><div id="msg">Conectando con la cámara local…</div>
+<div id="info"><span id="mode"></span> <button id="again" style="display:none" onclick="live()">↻ Vídeo</button></div>
 <div id="top" class="b"><button onclick="location.href='/'">← Volver</button><span><button class="cmd" onclick="cmd('night_on')" aria-label="Activar la visión nocturna">🌙 Sí</button><button class="cmd" onclick="cmd('night_off')" aria-label="Quitar la visión nocturna">🌙 No</button></span></div>
 <div id="move" class="b"><i></i><button class="cmd" onclick="cmd('up')" aria-label="Arriba">▲</button><i></i><button class="cmd" onclick="cmd('left')" aria-label="Izquierda">◀</button><button class="cmd" onclick="cmd('down')" aria-label="Abajo">▼</button><button class="cmd" onclick="cmd('right')" aria-label="Derecha">▶</button></div>
 <div id="zoom" class="b"><button onclick="zoom.by(1/1.5)" aria-label="Alejar">−</button><button id="zoomn" onclick="zoom.to(1)" aria-label="Quitar el zoom">1×</button><button onclick="zoom.by(1.5)" aria-label="Acercar">+</button></div>
 <script>
 __ZOOM_JS__
-const $=i=>document.getElementById(i),pic=$('pic');
-const zoom=makeZoom($('box'),()=>pic.naturalWidth?pic.naturalWidth/pic.naturalHeight:0,$('zoomn'));
-let timer=null,busy=null,open=false,told=0;
+const $=i=>document.getElementById(i),pic=$('pic'),vid=$('vid');
+const zoom=makeZoom($('box'),()=>vid.videoWidth?vid.videoWidth/vid.videoHeight:pic.naturalWidth?pic.naturalWidth/pic.naturalHeight:0,$('zoomn'));
+let timer=null,busy=null,open=false,told=0,film=null,playing=false,late=0,slow=[];
+const LIVE=__LIVE__;
 function say(t,err){$('msg').textContent=t||'';$('msg').className=err?'err':'';$('msg').style.display=t?'':'none'}
+function mode(t,retry){$('mode').textContent=t;$('again').style.display=retry?'':'none'}
 async function fail(r){let t={};try{t=await r.json()}catch(e){}return new Error(r.status==401?'Vuelve a entrar con la contraseña de la página.':t.error||'Sin respuesta del PC.')}
-// One photo at a time: the next is asked for 1 s after the last one has arrived (5 s after an error)
-async function look(){if(!open||busy)return;const me=busy=new AbortController();let wait=1000;
+// Photos: one at a time, the next is asked for 1 s after the last one has arrived (5 s after an error). They are also
+// what is seen while the video starts, and when it fails
+async function look(){if(!open||busy||playing)return;const me=busy=new AbortController();let wait=1000;
  try{const r=await fetch('/api/localcam/photo.jpg',{signal:me.signal,cache:'no-store'});if(!r.ok)throw await fail(r);
   const old=pic.src,url=URL.createObjectURL(await r.blob());pic.src=url;await pic.decode().catch(()=>{});if(old)URL.revokeObjectURL(old);
   if(Date.now()>told)say('')}
- catch(e){wait=5000;if(!me.signal.aborted)say(e instanceof TypeError?'Sin conexión con el PC.':e.message,true)}
- if(busy==me)busy=null;if(open&&!busy){clearTimeout(timer);timer=setTimeout(look,wait)}}
-function start(){if(open)return;open=true;look()}
-function stop(){open=false;clearTimeout(timer);if(busy){busy.abort();busy=null}}
+ catch(e){wait=5000;if(!me.signal.aborted&&!playing)say(e instanceof TypeError?'Sin conexión con el PC.':e.message,true)}
+ if(busy==me)busy=null;if(open&&!busy&&!playing){clearTimeout(timer);timer=setTimeout(look,wait)}}
+// Live video: MP4 fragments from the PC into a MediaSource (MSE), over the page's own connection and password
+async function live(){if(!LIVE||!open||film)return;const me=film=new AbortController(),gone=()=>me.signal.aborted;let why='',url='',dog=null;
+ const wait=(o,ev)=>new Promise((ok,no)=>{o.addEventListener(ev,ok,{once:true});me.signal.addEventListener('abort',()=>no(new Error('')),{once:true})});
+ mode('Conectando el vídeo…');
+ try{const MS=window.ManagedMediaSource||window.MediaSource;if(!MS)throw new Error('este navegador no puede');
+  let last=Date.now(),seen=-1;
+  dog=setInterval(()=>{if(vid.currentTime!=seen&&vid.readyState>1){seen=vid.currentTime;last=Date.now()}
+   else if(Date.now()-last>(playing?8000:12000)){why='no llega imagen';me.abort()}},500);
+  const r=await fetch('/api/localcam/video',{signal:me.signal,cache:'no-store'});if(!r.ok)throw await fail(r);
+  const type=r.headers.get('Content-Type');if(!MS.isTypeSupported(type))throw new Error('este navegador no puede con su formato');
+  const ms=new MS();vid.disableRemotePlayback=true;vid.src=url=URL.createObjectURL(ms);if(ms.readyState!='open')await wait(ms,'sourceopen');
+  // Reading never waits for the player: what piled up is given to it in one go
+  const sb=ms.addSourceBuffer(type),read=r.body.getReader();let queue=[],ended=false,wake=()=>{},base=Infinity;
+  me.signal.addEventListener('abort',()=>wake(),{once:true});
+  (async()=>{try{for(;;){const {done,value}=await read.read();if(done)break;queue.push(value);wake()}}catch(e){}ended=true;wake()})();
+  while(!gone()){if(!queue.length){if(ended)break;await new Promise(ok=>wake=ok);continue}
+   const all=new Uint8Array(queue.reduce((n,q)=>n+q.length,0));let at=0;for(const q of queue){all.set(q,at);at+=q.length}queue=[];
+   sb.appendBuffer(all);if(sb.updating)await wait(sb,'updateend');
+   const b=vid.buffered;if(!b.length)continue;const end=b.end(b.length-1),lag=end-vid.currentTime;
+   // The video's clock against the phone's: if it falls behind, it is piling up on the way and only a new start helps
+   const behind=performance.now()/1000-end;base=Math.min(base,behind);late=behind-base;
+   if(late>2.5){const now=Date.now();slow=slow.filter(t=>now-t<60000).concat(now);why=slow.length>2?'la conexión no da para tanto':'retraso';me.abort();break}
+   if(lag>1.5||vid.currentTime<b.start(b.length-1))vid.currentTime=Math.max(b.start(b.length-1),end-.15);  // back to live
+   vid.playbackRate=lag>.35?1.1:1;if(vid.paused)vid.play().catch(()=>{});
+   if(!playing&&vid.readyState>2){playing=true;clearTimeout(timer);if(busy){busy.abort();busy=null}
+    vid.style.display='';zoom.place();mode('● En directo');if(Date.now()>told)say('')}
+   if(vid.currentTime-b.start(0)>30){sb.remove(0,vid.currentTime-10);if(sb.updating)await wait(sb,'updateend')}}
+  if(!gone())why='se ha cortado'}
+ catch(e){if(!gone())why=e instanceof TypeError?'se ha cortado':e.message}
+ clearInterval(dog);me.abort();vid.removeAttribute('src');vid.load();if(url)URL.revokeObjectURL(url);vid.style.display='none';playing=false;
+ if(film==me)film=null;if(open&&why=='retraso'){look();return live()}
+ if(open&&!film){mode('Fotos · vídeo: '+(why||'se ha cortado'),true);look()}}
+function start(){if(open)return;open=true;look();live()}
+function stop(){open=false;clearTimeout(timer);if(busy){busy.abort();busy=null}if(film){film.abort();film=null}}
 document.addEventListener('visibilitychange',()=>document.hidden?stop():start());addEventListener('pagehide',stop);addEventListener('pageshow',()=>{if(!document.hidden)start()});
 async function cmd(name){const all=document.querySelectorAll('.cmd');all.forEach(b=>b.disabled=true);
  try{const r=await fetch('/api/localcam/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:name})});if(!r.ok)throw await fail(r)}
@@ -3048,6 +3089,27 @@ def make_handler(cfg: dict, jobs: Jobs):
             self.end_headers()
             self.wfile.write(data)
 
+        def _live_video(self):
+            """The local camera's video, as it comes, until the phone leaves."""
+            video = jobs.live_video.open()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", video.getheader("Content-Type"))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")  # no length: it ends when it ends
+                self.end_headers()
+                self.close_connection = True
+                self.connection.settimeout(15)  # a phone that stopped listening
+                while not jobs.closed.is_set():
+                    data = video.read1(65536)
+                    if not data:
+                        break
+                    self.wfile.write(data)
+            except (OSError, http.client.HTTPException):  # the phone left, or the camera stopped: the page goes to photos
+                pass
+            finally:
+                jobs.live_video.release(video)
+
         def _json(self, status, obj):
             self._send(status, json.dumps(obj, ensure_ascii=False))
 
@@ -3164,7 +3226,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     self._json(200, jobs.printer_history(int((q.get("page") or ["1"])[0])))
                 elif self.path == "/localcam":
-                    self._send(200, LOCAL_CAMERA_PAGE, "text/html; charset=utf-8")
+                    self._send(200, LOCAL_CAMERA_PAGE.replace("__LIVE__", "true" if jobs.live_video.ready else "false"), "text/html; charset=utf-8")
+                elif self.path == "/api/localcam/video":
+                    self._live_video()
                 elif self.path == "/api/localcam/photo.jpg":
                     self._send(200, jobs.local_camera.photo(), "image/jpeg")
                 elif self.path == "/camera":

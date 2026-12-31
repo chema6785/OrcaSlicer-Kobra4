@@ -69,6 +69,7 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `secret` = contraseña con DPAPI, `cert` = huella SHA-256, `notify`). Se compara la huella ANTES de mandar la contraseña; el
   contexto TLS sin verificar solo vive en `_open` y solo para IPv4 privadas. `COMMANDS` es una lista cerrada. La contraseña
   no puede salir en errores, registros ni API (hay tests). Página `LOCAL_CAMERA_PAGE` (`/localcam`), rutas `/api/localcam/*`.
+- `live_video.py` — vídeo de esa cámara con go2rtc (ver *Estado actual*). Para cambiar de versión, cambia `VERSION` y las dos huellas a la vez.
 - `failwatch.py` — vigilancia de fallos: la página de la cámara manda, en la segunda línea del cuerpo de
   `/api/camera/frame`, una copia gris 64×36 (Python no decodifica JPEG). Recorta la cama (la cámara la ve de lado,
   arriba a la izquierda, moviéndose en horizontal), alinea con la foto de hace 3 y busca el bloque más cambiado / con
@@ -139,7 +140,19 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v40 (2026-12-31), en `main`
+## Estado actual: v41 (2026-12-31), en `main`
+
+La v41 es la v40 con vídeo en directo de la cámara local (`live_video.py`, casilla `video` de `local_camera`): go2rtc 1.11.0 fijado
+(`ZIP_SHA256`, `EXE_SHA256`), en `%LOCALAPPDATA%\Kobra4Server\go2rtc`, solo en 127.0.0.1 con clave por arranque, abierto mientras
+alguien mira (`IDLE`) y atado a un *job object*. `/api/localcam/video` pasa el MP4 fragmentado y la página lo pone con MSE
+(`live()` en `LOCAL_CAMERA_PAGE`). WebRTC descartado: su vídeo no pasa por el servidor.
+- **La lectura nunca espera al reproductor** (cola aparte): la primera versión leía al ritmo de `appendBuffer` y acumulaba 15 s sin
+  notarse. `late` compara el reloj del vídeo con el del móvil: más de 2,5 s → conexión nueva; 3 en un minuto → fotos.
+- Medido con la Dafang real (2026-12-31, en el PC): primera imagen 0,7 s; retraso ~1,7 s (reloj de la imagen contra el del PC, con
+  el desfase de la cámara sacado de la cabecera `Date` del RTSP), con picos por su wifi; 22 fps; 4 Mbps; go2rtc 3 % de un núcleo.
+  El RTSP de la cámara no pide contraseña. Falta medirlo en el móvil, en casa y con Tailscale.
+
+### Antes: v40 (2026-12-31)
 
 La v40 es la v39 con las flechas de la cámara local más separadas. La foto de la Dafang real y las
 flechas van bien (2026-12-31). Y la casilla `photos` de `local_camera`: `Jobs.take_photo` saca las fotos de la impresión con la

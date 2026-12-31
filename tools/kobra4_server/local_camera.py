@@ -171,7 +171,8 @@ def set_up(old: dict, ip: str, user: str, password: str, accept_certificate: boo
     if same and old.get("cert") and old["cert"] != cert and not accept_certificate:
         raise CertificateChanged("La cámara tiene un certificado distinto del guardado.")
     settings = {"ip": ip, "user": user.strip(), "secret": protect(password) if password else old["secret"], "cert": cert,
-                "notify": bool(old.get("notify")), "photos": bool(old.get("photos"))}
+                "notify": bool(old.get("notify")), "photos": bool(old.get("photos")),
+                "video": bool(old.get("video"))}
     photo_with(settings)
     return settings
 

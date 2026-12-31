@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 40 · creado por **chema6785**.*
+*Versión 41 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -252,7 +252,10 @@ Una segunda cámara de tu red, además de la de la impresora: una **Xiaomi Dafan
 **Cámara local…**: escribe su IP (mejor fija), el usuario y la contraseña, y pulsa **Probar y guardar**. Solo se guarda si
 la cámara responde con una foto. Al recargar la página del móvil aparece **📹 Cámara local**:
 
-- La imagen se renueva 1 s después de llegar la anterior, y solo mientras la tienes abierta.
+- **Vídeo en directo** (desde la v41): marca la casilla en **Cámara local…** y pulsa **Probar y guardar**. La primera vez
+  descarga go2rtc (8 MB) de su GitHub. Va unos 2 s por detrás y gasta unos 30 MB por minuto: tenlo en cuenta con datos
+  móviles. Si falla, se ven las fotos y el botón **↻ Vídeo** lo vuelve a intentar.
+- Sin esa casilla, una foto que se renueva 1 s después de llegar la anterior. Las dos, solo mientras la tienes abierta.
 - Flechas para moverla, **🌙 Sí / No** para la visión nocturna y zoom con dos dedos o los botones.
 - **Mandar una foto suya al terminar cada impresión** (apagado al principio): llega en un aviso aparte, en la app y en
   ntfy. Con ntfy, la foto pasa por los servidores de ntfy.sh; con la app va directa desde tu PC.
@@ -664,6 +667,8 @@ ejemplo, tras reiniciarlo). Los errores inesperados salen en *Actividad* y se gu
   `spoolman_launcher.pyw`; lo compila `kobra4_spoolman_installer.yml`.
 - `winhttp.py`: HTTPS y WebSocket con el SSL de Windows (WinHTTP por ctypes), de respaldo cuando falla el de Python.
 - `local_camera.py`: la cámara local (Dafang-Hacks): certificado fijado, contraseña cifrada y lista cerrada de órdenes.
+- `live_video.py`: el vídeo de la cámara local con [go2rtc](https://github.com/AlexxIT/go2rtc) (MIT, de AlexxIT), en una
+  versión fija y con su huella comprobada. No recodifica, solo escucha en este PC y se cierra cuando nadie mira.
 - `failwatch.py`: la vigilancia de fallos con las fotos de la cámara (sin librerías: la página de la cámara manda una
   copia pequeña en gris).
 - `nfc_spools.py`: alta en Spoolman de una bobina leída por NFC en la app (`AceTag.java` lee la etiqueta).

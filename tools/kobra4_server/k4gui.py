@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import anycubic_cloud as ac  # noqa: E402
 import autodetect as ad  # noqa: E402
 import k4server  # noqa: E402
+import live_video  # noqa: E402
 import local_camera  # noqa: E402
 
 try:  # optional: QR code and tray icon (bundled in the .exe)
@@ -429,6 +430,12 @@ class App:
             anchor="w", padx=10, pady=(4, 0))
         ttk.Label(win, text="Si no responde, se usa la de la impresora. La vigilancia de fallos sigue siempre con la de la "
                   "impresora.", foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
+        video = tk.BooleanVar(value=bool(saved.get("video")))
+        ttk.Checkbutton(win, text="Vídeo en directo (sin marcar: una foto por segundo)", variable=video).pack(
+            anchor="w", padx=10, pady=(4, 0))
+        ttk.Label(win, text=f"La primera vez descarga go2rtc {live_video.VERSION} (8 MB) de su GitHub. Solo funciona mientras "
+                  "alguien mira.", foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
+        go2rtc = live_video.folder_of(self.cfg.get("work_dir") or ad.work_dir())
         ttk.Label(win, text="Con ntfy, las fotos pasan por los servidores de ntfy.sh. Con la app van directas desde este PC.",
                   foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
         result = ttk.Label(win, text="", foreground="#444", wraplength=430, justify="left")
@@ -442,9 +449,11 @@ class App:
                 self.jobs.cfg["local_camera"] = dict(settings)
             save_settings(self.cfg)
 
-        def finish(settings, text):
+        def finish(settings, text, with_video=True):
             if settings is not None:
-                keep(dict(settings, notify=notice.get(), photos=photos.get()))
+                if not with_video:
+                    video.set(False)
+                keep(dict(settings, notify=notice.get(), photos=photos.get(), video=video.get()))
                 saved.clear()
                 saved.update(self.cfg["local_camera"])
             if win.winfo_exists():
@@ -462,10 +471,18 @@ class App:
                 finish(None, "Sin cambios: no he mandado la contraseña.")
 
         def run(values, accept=False):
+            wants_video = video.get()
+
             def work():
                 try:
                     settings = local_camera.set_up(dict(saved), *values, accept_certificate=accept)
-                    done = lambda: finish(settings, "Funciona ✔ Guardada. Recarga la página del móvil para ver el botón.")
+                    text, with_video = "Funciona ✔ Guardada. Recarga la página del móvil para ver el botón.", True
+                    if wants_video:
+                        try:
+                            live_video.install(go2rtc)
+                        except local_camera.CameraError as e:
+                            text, with_video = f"Guardada, pero sin vídeo. {e}", False
+                    done = lambda: finish(settings, text, with_video)
                 except local_camera.CertificateChanged:
                     done = lambda: ask_certificate(values)
                 except local_camera.CameraError as e:
@@ -479,8 +496,9 @@ class App:
 
         def save():
             values = (fields["ip"].get().strip(), fields["user"].get().strip(), fields["password"].get())
-            if saved.get("cert") and values == (saved.get("ip"), saved.get("user"), ""):  # only the box changed
-                return finish(dict(saved), "Guardado.")
+            if saved.get("cert") and values == (saved.get("ip"), saved.get("user"), "") and \
+                    (not video.get() or live_video.installed(go2rtc)):  # only the boxes changed
+                return finish(dict(saved), "Guardado. Recarga la página del móvil.")
             button.configure(state="disabled")
             result.configure(text="Probando…")
             run(values)
