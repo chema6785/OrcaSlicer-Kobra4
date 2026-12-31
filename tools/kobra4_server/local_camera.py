@@ -1,4 +1,4 @@
-"""Optional second camera on the home network: a Xiaomi Dafang with Dafang-Hacks. Standard library only.
+"""Optional second camera on the home network: a Xiaomi Dafang with Dafang-Hacks, or any RTSP camera. Standard library only.
 
 The PC stands in between: the phone only ever talks to Kobra 4 Server, which asks the camera for a JPEG
 (/cgi-bin/currentpic.cgi) or sends one of COMMANDS (/cgi-bin/action.cgi?cmd=...), with basic authentication over HTTPS.
@@ -8,6 +8,9 @@ The PC stands in between: the phone only ever talks to Kobra 4 Server, which ask
   made here, to that private IPv4 address, use this; nothing else in the program changes.
 - The password is kept encrypted with Windows' DPAPI (only the same Windows user can read it) and never appears in an
   error, the log or the page.
+- Any other camera (settings["kind"] == "rtsp") is its RTSP address, read by live_video.py, and optionally the address
+  of a JPEG for the print's photos (http or https, basic or digest authentication; https is pinned like the Dafang's).
+  Addresses may carry a password, so they are kept encrypted too; what is shown again (`shown`) hides it.
 """
 from __future__ import annotations
 
@@ -16,13 +19,18 @@ import hashlib
 import hmac
 import http.client
 import ipaddress
+import re
+import secrets
 import socket
 import ssl
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 PORT = 443
+RTSP_PORT, RTSP_PATH = 8554, "/unicast"  # Dafang-Hacks'
 TIMEOUT = 5            # seconds without an answer
 TOTAL = 10             # seconds for a whole request
 MAX_PHOTO = 4 * 1024 * 1024
@@ -94,12 +102,97 @@ def clean_ip(text: str) -> str:
     return str(ip)
 
 
-def _open(ip: str) -> tuple:
+# ---- Addresses ----
+
+HIDDEN = "•••"
+
+
+def clean_url(text: str, schemes: tuple) -> urllib.parse.SplitResult:
+    """An address of the home network with one of `schemes`, ready to use. Its errors never repeat what was typed."""
+    example = "rtsp://192.168.0.60:554/stream1" if "rtsp" in schemes else "http://192.168.0.60/snapshot.jpg"
+    text = str(text or "").strip()
+    if HIDDEN in text:
+        raise CameraError("Escribe la dirección entera, con su contraseña en lugar de los puntos.")
+    try:
+        if re.search(r"[\s\x00-\x1f\x7f#\\]", text):
+            raise ValueError
+        url = urllib.parse.urlsplit(text)
+        port = url.port
+        if url.scheme not in schemes or not url.hostname or port == 0:
+            raise ValueError
+    except ValueError:
+        raise CameraError(f"Esa dirección no vale. Tiene que ser como {example}. Si la contraseña tiene signos raros, "
+                          "ponla en su casilla.") from None
+    try:
+        host = clean_ip(url.hostname)
+    except CameraError:
+        raise CameraError(f"La dirección tiene que llevar la IP de la cámara en tu red local, como {example}.") from None
+    login = url.netloc.rpartition("@")[0]
+    if login:
+        login = _login_text(urllib.parse.unquote(url.username or ""), urllib.parse.unquote(url.password or ""))
+    safe = "/%:@!$&'()*+,;=~?"
+    return urllib.parse.SplitResult(url.scheme, login + host + (f":{port}" if port else ""),
+                                    urllib.parse.quote(url.path, safe=safe), urllib.parse.quote(url.query, safe=safe), "")
+
+
+def _login_text(user: str, password: str) -> str:
+    quote = lambda t: urllib.parse.quote(t, safe="")
+    return quote(user) + (":" + quote(password) if password else "") + "@" if user or password else ""
+
+
+def shown(url: urllib.parse.SplitResult) -> str:
+    """The address for the window, without its password."""
+    login, _, host = url.netloc.rpartition("@")
+    text = url._replace(netloc=(login.partition(":")[0] + "@" if login else "") + host).geturl()
+    return re.sub(r"(?i)((?:password|passwd|pass|pwd|psw|token|auth)=)[^&/]+", r"\1" + HIDDEN, text)
+
+
+def dafang_rtsp(ip: str) -> str:
+    return f"rtsp://{ip}:{RTSP_PORT}{RTSP_PATH}"
+
+
+def is_dafang(settings: dict) -> bool:
+    return settings.get("kind", "dafang") == "dafang"
+
+
+def configured(settings: dict) -> bool:
+    return bool(settings.get("ip") and settings.get("secret") and settings.get("cert")) if is_dafang(settings) \
+        else bool(settings.get("rtsp_url"))
+
+
+def gives_photos(settings: dict) -> bool:
+    return configured(settings) and (is_dafang(settings) or bool(settings.get("photo_url")))
+
+
+def rtsp_source(settings: dict) -> str:
+    """The camera's RTSP address with its password, for go2rtc only."""
+    if not settings.get("rtsp_url"):
+        return dafang_rtsp(clean_ip(settings.get("ip")))
+    url = clean_url(unprotect(settings["rtsp_url"]), ("rtsp",))
+    if not is_dafang(settings) and settings.get("secret"):
+        url = url._replace(netloc=_login_text(settings.get("user") or "", unprotect(settings["secret"])) +
+                           url.netloc.rpartition("@")[2])
+    elif not is_dafang(settings) and settings.get("user"):
+        url = url._replace(netloc=_login_text(settings["user"], "") + url.netloc.rpartition("@")[2])
+    return url.geturl()
+
+
+# ---- Requests ----
+
+def _open(ip: str, port: int = 0, secure: bool = True) -> tuple:
     """(connection already open, the certificate's fingerprint). Nothing has been sent to the camera yet."""
+    if not secure:
+        conn = http.client.HTTPConnection(clean_ip(ip), port or 80, timeout=TIMEOUT)
+        try:
+            conn.connect()
+            return conn, ""
+        except OSError:
+            conn.close()
+            raise CameraError("No llego a la dirección de la foto: mira que la cámara esté encendida y que sea esa.") from None
     context = ssl.create_default_context()  # Python's usual TLS versions and ciphers
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE     # self-signed: whoever calls compares the fingerprint
-    conn = http.client.HTTPSConnection(clean_ip(ip), PORT, timeout=TIMEOUT, context=context)
+    conn = http.client.HTTPSConnection(clean_ip(ip), port or PORT, timeout=TIMEOUT, context=context)
     try:
         conn.connect()
         return conn, hashlib.sha256(conn.sock.getpeercert(True)).hexdigest()
@@ -133,16 +226,7 @@ def _get(settings: dict, path: str, limit: int) -> bytes:
             raise CameraError("La cámara local no acepta el usuario o la contraseña: cámbialos en el programa del PC.")
         if response.status != 200:
             raise CameraError(f"La cámara local ha respondido con un error ({response.status}).")
-        body = bytearray()
-        while True:
-            part = response.read1(65536)
-            if not part:
-                return bytes(body)
-            body += part
-            if len(body) > limit:
-                raise CameraError("La cámara local ha mandado algo demasiado grande.")
-            if time.monotonic() > end:
-                raise CameraError("La cámara local tarda demasiado en responder.")
+        return _read(response, limit, end)
     except (socket.timeout, TimeoutError):
         raise CameraError("La cámara local tarda demasiado en responder.") from None
     except (OSError, http.client.HTTPException):
@@ -151,17 +235,143 @@ def _get(settings: dict, path: str, limit: int) -> bytes:
         conn.close()
 
 
+def _read(response, limit: int, end: float) -> bytes:
+    body = bytearray()
+    while True:
+        part = response.read1(65536)
+        if not part:
+            return bytes(body)
+        body += part
+        if len(body) > limit:
+            raise CameraError("La cámara local ha mandado algo demasiado grande.")
+        if time.monotonic() > end:
+            raise CameraError("La cámara local tarda demasiado en responder.")
+
+
+def _digest(asked: dict, target: str, user: str, password: str) -> str:
+    """RFC 7616 for a GET ("" if it asks for something else). urllib's own fails with an ñ in the password."""
+    algorithm = asked.get("algorithm", "MD5").upper()
+    make = {"MD5": hashlib.md5, "SHA-256": hashlib.sha256}.get(algorithm)
+    qop = [q.strip() for q in asked.get("qop", "").split(",") if q.strip()]
+    if not make or "nonce" not in asked or qop and "auth" not in qop:
+        return ""
+    h = lambda text: make(text.encode("utf-8")).hexdigest()
+    realm, nonce, mine = asked.get("realm", ""), asked["nonce"], secrets.token_hex(8)
+    parts = [h(f"{user}:{realm}:{password}"), nonce] + (["00000001", mine, "auth"] if qop else []) + [h("GET:" + target)]
+    text = f'Digest username="{user}", realm="{realm}", nonce="{nonce}", uri="{target}", response="{h(":".join(parts))}"'
+    text += f', algorithm={algorithm}' if "algorithm" in asked else ""
+    text += f', opaque="{asked["opaque"]}"' if "opaque" in asked else ""
+    text += f', qop=auth, nc=00000001, cnonce="{mine}"' if qop else ""
+    return text.encode("utf-8").decode("latin-1")  # http.client writes headers in latin-1
+
+
+def _answer(challenges: list, target: str, user: str, password: str) -> str:
+    """The Authorization header the camera asks for: digest if it can, which does not send the password, else basic."""
+    for scheme in ("digest", "basic"):
+        for challenge in challenges:
+            kind, _, rest = challenge.strip().partition(" ")
+            if kind.lower() != scheme:
+                continue
+            if scheme == "basic":
+                return "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            fields = urllib.request.parse_keqv_list(urllib.request.parse_http_list(rest))
+            made = _digest(fields, target, user, password)
+            if made:
+                return made
+    raise CameraError("La cámara pide la contraseña de una forma que no conozco.")
+
+
+def _get_photo(settings: dict) -> bytes:
+    """The JPEG of another camera. The password is only sent if the camera asks for it, never to another certificate."""
+    url = clean_url(unprotect(settings["photo_url"]), ("http", "https"))
+    login = _login_of(url)
+    user, password = settings.get("user") or login[0], unprotect(settings["secret"]) if settings.get("secret") else login[1]
+    target = (url.path or "/") + ("?" + url.query if url.query else "")
+    end, headers = time.monotonic() + TOTAL, {"Connection": "close"}
+    try:
+        for last in (False, True):
+            conn, found = _open(url.hostname, url.port or (443 if url.scheme == "https" else 80), url.scheme == "https")
+            try:
+                if url.scheme == "https" and not hmac.compare_digest(found, str(settings.get("cert") or "")):
+                    raise CertificateChanged("El certificado de la cámara local ha cambiado y no le he mandado nada. Si la has "
+                                             "reinstalado, acéptalo en el programa del PC (Cámara local…).")
+                conn.request("GET", target, headers=headers)
+                response = conn.getresponse()
+                if response.status == 401 and not last and user:
+                    headers["Authorization"] = _answer(response.headers.get_all("WWW-Authenticate") or [],
+                                                       target, user, password)
+                    continue
+                if response.status in (401, 403):
+                    raise CameraError("La cámara local no acepta el usuario o la contraseña de la foto.")
+                if response.status != 200:
+                    raise CameraError(f"La dirección de la foto ha respondido con un error ({response.status}).")
+                return _read(response, MAX_PHOTO, end)
+            finally:
+                conn.close()
+    except (socket.timeout, TimeoutError):
+        raise CameraError("La cámara local tarda demasiado en responder.") from None
+    except (OSError, http.client.HTTPException):
+        raise CameraError("La cámara local ha cortado la conexión. Prueba otra vez.") from None
+
+
+def _login_of(url: urllib.parse.SplitResult) -> tuple:
+    return urllib.parse.unquote(url.username or ""), urllib.parse.unquote(url.password or "")
+
+
 def photo_with(settings: dict) -> bytes:
-    data = _get(settings, PHOTO_PATH, MAX_PHOTO)
+    if not gives_photos(settings) and not is_dafang(settings):
+        raise CameraError("Esta cámara no tiene puesta la dirección de la foto.")
+    data = _get(settings, PHOTO_PATH, MAX_PHOTO) if is_dafang(settings) else _get_photo(settings)
     if not data.startswith(b"\xff\xd8\xff"):
         raise CameraError("La cámara local no ha mandado una foto.")
     return data
 
 
-def set_up(old: dict, ip: str, user: str, password: str, accept_certificate: bool = False) -> dict:
+def _boxes(old: dict) -> dict:
+    return {name: bool(old.get(name)) for name in ("notify", "photos", "video")}
+
+
+def _address(old: dict, name: str, typed: str, schemes: tuple) -> dict:
+    """{name: what is shown, name_url: the address, encrypted}. What was shown, unchanged, keeps the saved one."""
+    if old.get(name + "_url") and typed.strip() == old.get(name):
+        return {name: old[name], name + "_url": old[name + "_url"]}
+    url = clean_url(typed, schemes)
+    return {name: shown(url), name + "_url": protect(url.geturl())}
+
+
+def set_up_other(old: dict, rtsp: str, photo: str, user: str, password: str, accept_certificate: bool = False) -> dict:
+    """The settings of any RTSP camera, once its photo (if it has an address) has arrived. The video is tried apart
+    (live_video.probe). An empty password keeps the saved one, for the same user and addresses of the same camera."""
+    old = old if old and not is_dafang(old) else {}
+    if not rtsp.strip():
+        raise CameraError("Escribe la dirección RTSP de la cámara.")
+    settings = {"kind": "rtsp", **_address(old, "rtsp", rtsp, ("rtsp",))}
+    if photo.strip():
+        settings.update(_address(old, "photo", photo, ("http", "https")))
+    hosts = lambda s: {urllib.parse.urlsplit(s[k]).hostname for k in ("rtsp", "photo") if s.get(k)}
+    settings["user"] = user.strip()
+    if password:
+        settings["secret"] = protect(password)
+    elif old.get("secret") and settings["user"] == old.get("user") and hosts(settings) <= hosts(old):
+        settings["secret"] = old["secret"]
+    settings.update(_boxes(old))
+    if settings.get("photo_url"):
+        url = clean_url(unprotect(settings["photo_url"]), ("http", "https"))
+        if url.scheme == "https":
+            conn, settings["cert"] = _open(url.hostname, url.port or 443)
+            conn.close()
+            if old.get("cert") and old.get("photo") and urllib.parse.urlsplit(old["photo"]).hostname == url.hostname and \
+                    old["cert"] != settings["cert"] and not accept_certificate:
+                raise CertificateChanged("La cámara tiene un certificado distinto del guardado.")
+        photo_with(settings)
+    return settings
+
+
+def set_up(old: dict, ip: str, user: str, password: str, accept_certificate: bool = False, rtsp: str = "") -> dict:
     """The settings to save, once a photo has been taken with them. An empty password keeps the saved one, never for
-    another address. CertificateChanged: the same address shows another certificate (ask the user, then accept)."""
-    old = old or {}
+    another address. CertificateChanged: the same address shows another certificate (ask the user, then accept).
+    rtsp: the video's address, only if it is not the usual one."""
+    old = old if old and is_dafang(old) else {}
     ip = clean_ip(ip)
     same = old.get("ip") == ip
     if not password and not (same and old.get("secret")):
@@ -171,8 +381,9 @@ def set_up(old: dict, ip: str, user: str, password: str, accept_certificate: boo
     if same and old.get("cert") and old["cert"] != cert and not accept_certificate:
         raise CertificateChanged("La cámara tiene un certificado distinto del guardado.")
     settings = {"ip": ip, "user": user.strip(), "secret": protect(password) if password else old["secret"], "cert": cert,
-                "notify": bool(old.get("notify")), "photos": bool(old.get("photos")),
-                "video": bool(old.get("video"))}
+                **_boxes(old)}
+    if rtsp.strip() and rtsp.strip() not in (dafang_rtsp(ip), dafang_rtsp(old.get("ip"))):
+        settings.update(_address(old, "rtsp", rtsp, ("rtsp",)))
     photo_with(settings)
     return settings
 
@@ -191,13 +402,21 @@ class LocalCamera:
 
     @property
     def ready(self) -> bool:
-        s = self.settings
-        return bool(s.get("ip") and s.get("secret") and s.get("cert"))
+        return configured(self.settings)
+
+    @property
+    def gives_photos(self) -> bool:
+        return gives_photos(self.settings)
+
+    @property
+    def moves(self) -> bool:
+        """Arrows and night vision: only the Dafang's are known."""
+        return self.ready and is_dafang(self.settings)
 
     @property
     def takes_photos(self) -> bool:
         """The user wants the print's photos from this camera instead of the printer's."""
-        return self.ready and bool(self.settings.get("photos"))
+        return self.gives_photos and bool(self.settings.get("photos"))
 
     def _run(self, work):
         if not self.ready:
@@ -225,5 +444,7 @@ class LocalCamera:
         action = COMMANDS.get(name) if isinstance(name, str) else None
         if action is None:
             raise CameraError("Orden no permitida para la cámara local.")
+        if self.ready and not self.moves:
+            raise CameraError("Esta cámara no se puede mover desde aquí.")
         self._run(lambda settings: _get(settings, "/cgi-bin/action.cgi?cmd=" + action, 65536))
         return {"ok": True}

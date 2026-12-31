@@ -1872,7 +1872,7 @@ class V37Server(V27Server):
             self.assertEqual(bool(want), bool(ac.cancel_reason(job)))
             self.assertEqual(ac.project_summary(job).get("reason", ""), ac.latest_job([job], "9")["reason"])
         jobs = types.SimpleNamespace(cfg={}, camera_snapshot=lambda album: "", picture_of=lambda name: "", queue_items=lambda: [],
-                                     local_camera=types.SimpleNamespace(ready=False))
+                                     local_camera=types.SimpleNamespace(ready=False, gives_photos=False))
         texts = []
         with unittest.mock.patch.object(k4server, "notify", lambda cfg, text, *a, **k: texts.append(text)):
             for reason in ("a mano", "la cama no está limpia", ""):
@@ -2936,6 +2936,10 @@ class LocalCameraTest(unittest.TestCase):
             self.assertFalse(os.path.exists(jobs.near_path()))
             self.assertTrue(jobs.photo())
             self.assertEqual([len(a["photos"]) for a in jobs.albums()], [1])
+            self.assertEqual((jobs.photo_from, k4server.camera_page(cfg)), ("/localcam", "/localcam"))  # what a tap opens
+            url = k4server.ntfy_request(dict(cfg, ntfy_topic="t", public_url="https://pc.ts.net"), "x", camera=True).full_url
+            self.assertIn("pc.ts.net%2Flocalcam", url)
+            self.assertNotIn("pc.ts.net%2Fcamera", url)
             cfg["fail_watch"] = True  # still judged with the printer's camera, without touching the photo
             jobs.take_photo(("5", "gato"), True)
             self.assertEqual((last(), printer), (self.PHOTO, [True]))
@@ -2957,6 +2961,11 @@ class LocalCameraTest(unittest.TestCase):
             self.mode, cfg["local_camera"] = "ok", dict(settings, photos=False)
             jobs.take_photo(("5", "gato"))
             self.assertEqual(printer[-1], False)
+        with open(jobs.photo_path(), "wb") as f:
+            f.write(self.PHOTO)
+        jobs.save_frame(b"data:image/jpeg;base64,/9j/")  # the printer's camera again
+        self.assertEqual((jobs.photo_from, k4server.camera_page(cfg)), ("/camera", "/camera"))
+        self.assertEqual(k4server.add_event("x", camera_at="/localcam")["camera_page"], "/localcam")
         with open(jobs.photo_path(), "wb") as f:
             f.write(self.PHOTO)
         jobs._watch_only, when = True, getattr(jobs, "photo_time", 0)
@@ -2990,11 +2999,11 @@ class LocalCameraTest(unittest.TestCase):
         logs = []
         k4server.LOG_HOOKS.append(logs.append)
         self.addCleanup(k4server.LOG_HOOKS.remove, logs.append)
-        self.assertNotIn(b"/localcam'", ask("/")[1])  # not configured: no button
+        self.assertNotIn("📹 Cámara local".encode(), ask("/")[1])  # not configured: no button
         self.assertIn("no está configurada", ask("/api/localcam/photo.jpg")[1].decode())
         cfg["local_camera"] = settings = self.set_up()  # the window changes it with the server running
         page = ask("/")[1]
-        self.assertIn(b"/localcam'", page)
+        self.assertIn("📹 Cámara local".encode(), page)
         self.assertEqual(ask("/api/localcam/photo.jpg"), (200, self.PHOTO))
         self.assertEqual(ask("/api/localcam/cmd", b'{"cmd": "left"}')[0], 200)
         self.assertEqual(ask("/api/localcam/cmd", b'{"cmd": "reboot"}')[0], 400)
@@ -3032,8 +3041,143 @@ class LocalCameraTest(unittest.TestCase):
         self.assertFalse(any(self.PASSWORD in line for line in logs))
 
 
+class OtherCameraTest(unittest.TestCase):
+    """local_camera.py with any RTSP camera: addresses, and the photo from a fake one that asks for the password."""
+    PASSWORD = "cl@ve/ñ #93"
+    PHOTO = b"\xff\xd8\xff foto"
+
+    def setUp(self):
+        import base64
+        import hashlib
+        import http.server
+        import re
+        import local_camera
+        self.lc, self.seen, self.offers = local_camera, [], ["Digest", "Basic"]
+        test = self
+        md5 = lambda t: hashlib.md5(t.encode()).hexdigest()
+
+        class Camera(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                login = self.headers.get("Authorization") or ""
+                test.seen.append((self.path, login))
+                good = login == "Basic " + base64.b64encode(f"admin:{test.PASSWORD}".encode()).decode()
+                if login.startswith("Digest "):
+                    f = dict(re.findall(r'(\w+)="?([^",]+)"?', login))
+                    good = f["uri"] == self.path and f["response"] == md5(":".join((
+                        md5(f"admin:cam:{test.PASSWORD}"), "abc", f["nc"], f["cnonce"], "auth", md5("GET:" + self.path))))
+                self.send_response(200 if good or not test.offers else 401)
+                if not good:
+                    for offer in test.offers:
+                        self.send_header("WWW-Authenticate", offer + ' realm="cam"' +
+                                         (', nonce="abc", qop="auth"' if offer == "Digest" else ""))
+                self.end_headers()
+                self.wfile.write(test.PHOTO if good or not test.offers else b"no")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Camera)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.photo = f"http://127.0.0.1:{server.server_address[1]}/snap.jpg?ch=1"
+        if sys.platform != "win32":
+            p = unittest.mock.patch.object(local_camera, "_dpapi", lambda name, data: data[::-1])
+            p.start()
+            self.addCleanup(p.stop)
+
+    def set_up(self, old=None, rtsp="rtsp://127.0.0.1:554/stream1", photo=None, user="admin", password=None):
+        return self.lc.set_up_other(old or {}, rtsp, self.photo if photo is None else photo, user,
+                                    self.PASSWORD if password is None else password)
+
+    def test_only_addresses_of_the_home_network(self):
+        for bad in ("", "exec:calc", "ffmpeg:rtsp://10.0.0.1/", "http://10.0.0.1/", "rtsp://8.8.8.8/x", "rtsp://camara.com/x",
+                    "rtsp://10.0.0.1/x#video=h264", "rtsp://10.0.0.1:99999/", "rtsp://10.0.0.1/a b", "rtsp://u:s3creto@/x",
+                    "rtsp://u:s3cr/eto@10.0.0.1/", "rtsp://10.0.0.1/a\nb", "rtsp://10.0.0.1/password=•••"):
+            with self.assertRaises(self.lc.CameraError) as e:
+                self.lc.clean_url(bad, ("rtsp",))
+            self.assertNotIn("s3cr", str(e.exception))
+        self.assertNotIn("{", self.lc.clean_url("rtsp://10.0.0.1/${PATH}", ("rtsp",)).geturl())  # go2rtc would replace it
+
+    def test_passwords_in_an_address_are_kept_encrypted(self):
+        settings = self.set_up(rtsp="rtsp://ana:s3creto@10.0.0.2/user=x&password=s3creto&ch=1.sdp", photo="", user="", password="")
+        self.assertNotIn("s3creto", json.dumps(settings))
+        self.assertEqual(settings["rtsp"], "rtsp://ana@10.0.0.2/user=x&password=•••&ch=1.sdp")
+        self.assertEqual(self.lc.rtsp_source(settings), "rtsp://ana:s3creto@10.0.0.2/user=x&password=s3creto&ch=1.sdp")
+        again = self.set_up(settings, rtsp=settings["rtsp"], photo="", user="", password="")  # what the window shows
+        self.assertEqual(self.lc.rtsp_source(again), self.lc.rtsp_source(settings))
+
+    def test_the_saved_password_is_only_for_the_same_camera(self):
+        import urllib.parse
+        settings = self.set_up(photo="")
+        self.assertNotIn(self.PASSWORD, json.dumps(settings, ensure_ascii=False))
+        self.assertEqual(urllib.parse.unquote(urllib.parse.urlsplit(self.lc.rtsp_source(settings)).password), self.PASSWORD)
+        self.assertEqual(self.set_up(settings, rtsp="rtsp://127.0.0.1/other", photo="", password="")["secret"], settings["secret"])
+        self.assertNotIn("secret", self.set_up(settings, rtsp="rtsp://10.0.0.9/stream1", photo="", password=""))
+        self.assertNotIn("secret", self.set_up(settings, photo="", user="otro", password=""))
+        self.assertNotIn("secret", self.set_up({"ip": "127.0.0.1", "user": "admin", "secret": "x"}, photo="", password=""))
+
+    def test_photo(self):
+        settings = self.set_up()
+        self.assertEqual(self.lc.photo_with(settings), self.PHOTO)
+        self.assertEqual(self.seen[0], ("/snap.jpg?ch=1", ""))  # nothing is sent until it is asked for
+        self.assertTrue(all(not login or login.startswith("Digest") for _, login in self.seen))  # better than basic
+        self.offers = ["Basic"]
+        self.assertEqual(self.lc.photo_with(settings), self.PHOTO)
+        self.seen.clear()
+        with self.assertRaisesRegex(self.lc.CameraError, "usuario o la contraseña"):
+            self.set_up(password="otra")
+        self.assertEqual(len(self.seen), 2)  # not repeated: some cameras lock the user out
+        self.offers = []
+        self.assertEqual(self.lc.photo_with(self.set_up(user="", password="")), self.PHOTO)
+
+    def test_what_each_camera_can_do(self):
+        import k4server
+        video_only = dict(self.set_up(photo=""), photos=True)
+        camera = self.lc.LocalCamera({"local_camera": video_only})
+        self.assertEqual((camera.ready, camera.takes_photos, camera.moves), (True, False, False))
+        self.assertEqual(k4server.camera_page({"local_camera": video_only}), "/camera")
+        self.assertRaisesRegex(self.lc.CameraError, "dirección de la foto", camera.photo)
+        self.assertRaisesRegex(self.lc.CameraError, "mover", camera.command, "left")
+        camera = self.lc.LocalCamera({"local_camera": dict(self.set_up(), photos=True)})
+        self.assertTrue(camera.takes_photos)
+        self.assertEqual(camera.photo(), self.PHOTO)
+
+    def test_the_photo_of_another_certificate_is_not_asked_for(self):
+        import ssl
+        import http.server
+        with tempfile.TemporaryDirectory() as folder:
+            hits = []
+
+            class Secure(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *a):
+                    pass
+
+                def do_GET(self):
+                    hits.append(self.path)
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(OtherCameraTest.PHOTO)
+
+            path = os.path.join(folder, "c.pem")
+            with open(path, "w") as f:
+                f.write(FAKE_CAMERA)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(path)
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Secure)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+            url = f"https://127.0.0.1:{server.server_address[1]}/s.jpg?pwd=s3creto"
+            settings = self.set_up(photo=url)
+            self.assertEqual(hits, ["/s.jpg?pwd=s3creto"])
+            changed = dict(settings, cert="0" * 64)
+            self.assertRaises(self.lc.CertificateChanged, self.lc.photo_with, changed)
+            self.assertRaises(self.lc.CertificateChanged, self.set_up, changed, photo=settings["photo"], password="")
+            self.assertEqual(len(hits), 1)
+
+
 FAKE_GO2RTC = """
-import base64, http.server, json, sys, time
+import base64, http.server, json, os, sys, time
 c = json.load(open(sys.argv[2]))
 a = c["api"]
 login = "Basic " + base64.b64encode((a["username"] + ":" + a["password"]).encode()).decode()
@@ -3041,15 +3185,20 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *x): pass
     def do_GET(self):
         if self.headers.get("Authorization") != login: return self.send_error(401)
-        if c["streams"]["camera"] != "rtsp://127.0.0.1:8554/unicast": return self.send_error(500)
+        camera = os.environ["KOBRA4_CAMERA"]
+        if "wrong" in camera or not camera.startswith("rtsp://127.0.0.1:8554/"):
+            self.send_response(500); self.end_headers()
+            return self.wfile.write(b"streams: wrong user/pass" if "wrong" in camera else b"streams: dial " + camera.encode())
+        assert self.path.endswith("&video=h264,h265")
         self.send_response(200)
-        self.send_header("Content-Type", 'video/mp4; codecs="avc1.4D401F"')
+        self.send_header("Content-Type", 'video/mp4; codecs="' + ("hvc1.1.6.L93.B0" if "h265" in camera else "avc1.4D401F") + '"')
         self.end_headers()
         try:
             while True:
                 self.wfile.write(b"video" * 20); self.wfile.flush(); time.sleep(0.05)
         except OSError: pass
 host, port = a["listen"].split(":")
+assert c["streams"] == {"camera": "${KOBRA4_CAMERA}"}
 assert host == "127.0.0.1" and a["local_auth"] and a["allow_paths"] == ["/api/stream.mp4"]
 assert not any(c[k]["listen"] for k in ("rtsp", "webrtc", "srtp")) and "exec" not in c["app"]["modules"]
 http.server.ThreadingHTTPServer((host, int(port)), H).serve_forever()
@@ -3153,6 +3302,23 @@ class LiveVideoTest(unittest.TestCase):
         with self.assertRaisesRegex(self.lv.CameraError, "no está activado"):
             live.open()
 
+    def test_another_address_and_the_window_trying_it(self):
+        self.install()
+        p = unittest.mock.patch.object(self.lv.local_camera, "_dpapi", lambda name, data: data[::-1])
+        p.start()
+        self.addCleanup(p.stop)
+        other = lambda path: self.lv.local_camera.set_up_other({}, "rtsp://127.0.0.1:8554/" + path, "", "", "")
+        self.assertEqual(self.lv.probe(self.work, other("stream1")), "")
+        self.assertIn("H265", self.lv.probe(self.work, other("h265")))
+        with self.assertRaisesRegex(self.lv.CameraError, "usuario o la contraseña"):
+            self.lv.probe(self.work, other("wrong"))
+        with self.assertRaises(self.lv.CameraError) as e:
+            self.lv.probe(self.work, self.lv.local_camera.set_up_other({}, "rtsp://a:s3creto@10.0.0.9/x", "", "", ""))
+        self.assertNotIn("s3creto", str(e.exception))
+        self.assertEqual(os.listdir(self.folder), [self.lv.VERSION])
+        dafang = dict(self.cfg["local_camera"], **self.lv.local_camera._address({}, "rtsp", "rtsp://127.0.0.1:8554/h265", ("rtsp",)))
+        self.assertIn("H265", self.lv.probe(self.work, dafang))  # the Dafang with its own address
+
     def test_through_the_server(self):
         import urllib.error
         import urllib.request
@@ -3181,7 +3347,14 @@ class LiveVideoTest(unittest.TestCase):
         self.assertFalse(jobs.live_video.running)  # nobody got in: nothing started
         self.assertEqual(status("/api/localcam/video?src=rtsp://otra"), 404)  # the phone cannot choose what to open
         with ask("/localcam") as r:
-            self.assertIn(b"const LIVE=true", r.read())
+            page = r.read()
+            self.assertIn(b"const LIVE=true,PHOTOS=true", page)
+            self.assertIn(b"if(!true)document", page)  # the Dafang's arrows
+        with unittest.mock.patch.dict(cfg, local_camera={"kind": "rtsp", "rtsp": "rtsp://127.0.0.1:8554/x", "rtsp_url": "x",
+                                                         "video": True}), ask("/localcam") as r:
+            page = r.read()
+            self.assertIn(b"const LIVE=true,PHOTOS=false", page)
+            self.assertIn(b"if(!false)document", page)
         with ask("/api/localcam/video") as r:
             self.assertEqual(r.headers["Content-Type"], 'video/mp4; codecs="avc1.4D401F"')
             self.assertEqual(r.read(10), b"videovideo")

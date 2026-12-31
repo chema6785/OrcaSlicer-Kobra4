@@ -65,7 +65,7 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   En `spools.py`: `link` ranura→bobina de Spoolman, `pending` (gramos por mandar con `PUT /spool/{id}/use`) y `flush`.
   `Jobs.spoolman_tick` cada minuto (gasto + aviso 🛒 una vez por color); copia en `guardados/stock.json`
   (`/api/stock`; la app sin PC la guarda en `files/stock.json`). `--check` usa `ha_report`; los botones de la ventana, `spoolman_report` y `sensors_report`.
-- `local_camera.py` — segunda cámara opcional (Xiaomi Dafang con Dafang-Hacks, `local_camera` en `config.json`: `ip`, `user`,
+- `local_camera.py` — segunda cámara opcional (Xiaomi Dafang con Dafang-Hacks o cualquier RTSP, `local_camera` en `config.json`: `ip`, `user`,
   `secret` = contraseña con DPAPI, `cert` = huella SHA-256, `notify`). Se compara la huella ANTES de mandar la contraseña; el
   contexto TLS sin verificar solo vive en `_open` y solo para IPv4 privadas. `COMMANDS` es una lista cerrada. La contraseña
   no puede salir en errores, registros ni API (hay tests). Página `LOCAL_CAMERA_PAGE` (`/localcam`), rutas `/api/localcam/*`.
@@ -140,7 +140,22 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v41 (2026-12-31), en `main`
+## Estado actual: v42 (2026-12-31), en `main`
+
+La v42 abre la cámara que hizo la foto al tocarla: `photo_from` → `photo_page` en `/api/printer` (página y widget) y
+`camera_page(cfg)` en los avisos (`camera_page` del evento y botón de ntfy). El widget y los avisos necesitan la app v42.
+Y los ajustes buenos de la Dafang (medido leyendo su RTP): **1280x720, 1500 kbps, 15 fps**. Con 5000 kbps perdía un 4–7 % de los
+paquetes ella sola (cuadros rotos al moverse algo); 2000 → 1 %; 1500 → 0,3 %; 1000 → 0. A veces calla ~9 s tras cambiar ajustes.
+
+También en la v42, **otras cámaras RTSP** (`local_camera.kind`: ausente o `dafang`, o `rtsp`). `rtsp_url` y `photo_url` van
+cifradas con DPAPI (pueden llevar la contraseña dentro) y `rtsp` / `photo` son lo que enseña la ventana, con `•••`; si no se
+toca, se conserva la guardada. `clean_url` solo admite IPv4 privadas y ni `#` ni `{` (go2rtc los interpretaría). `set_up_other`
+prueba la foto (Basic o Digest propio `_digest`: el de urllib falla con una ñ) y `live_video.probe` el vídeo. go2rtc recibe la dirección por la
+variable de entorno `KOBRA4_CAMERA` y solo se le pide la imagen (`video=h264,h265`, sin sonido). `gives_photos` / `moves`
+deciden qué sale en la página (`__PHOTOS__`, `__MOVES__`). Probado con la Dafang como cámara RTSP cualquiera y con un filtro
+que exige contraseña delante; con otras marcas, sin probar.
+
+### Antes: v41 (2026-12-31)
 
 La v41 es la v40 con vídeo en directo de la cámara local (`live_video.py`, casilla `video` de `local_camera`): go2rtc 1.11.0 fijado
 (`ZIP_SHA256`, `EXE_SHA256`), en `%LOCALAPPDATA%\Kobra4Server\go2rtc`, solo en 127.0.0.1 con clave por arranque, abierto mientras

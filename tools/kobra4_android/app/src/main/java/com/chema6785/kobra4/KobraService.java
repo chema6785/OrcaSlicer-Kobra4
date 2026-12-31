@@ -99,6 +99,7 @@ public class KobraService extends Service {
                     Server.prefs(this).edit().putLong("last_event", lastEvent).apply();
                     cloudJob = "";
                     JSONObject printer = Server.getJson(this, base, "/api/printer");
+                    Server.prefs(this).edit().putString("w_photo_page", printer.optString("photo_page", "/camera")).apply();
                     photo(base, printer.optLong("photo", 0));
                     wait = status(printer, false) ? 15_000 : 45_000;
                 } catch (Exception e) {
@@ -250,7 +251,7 @@ public class KobraService extends Service {
             }
         }
         if (e.optBoolean("camera")) {
-            b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "📷 Ver cámara", openPage("/camera", (int) id + 100000))
+            b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "📷 Ver cámara", openPage(e.optString("camera_page", "/camera"), (int) id + 100000))
                     .build());
         }
         if (e.optBoolean("controls")) {  // the photo of the first layer: pause, or stop (the app asks first)

@@ -55,7 +55,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "41"
+VERSION = "42"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -327,7 +327,7 @@ class Jobs:
                 os.replace(file + ".tmp", file)
             elif os.path.isfile(file):  # never the close-up of an older photo
                 os.remove(file)
-        self.photo_time = int(time.time())
+        self.photo_time, self.photo_from = int(time.time()), "/camera"
         got = getattr(self, "_snap_got", None)
         if got:
             got.set()
@@ -376,7 +376,7 @@ class Jobs:
             self._local_failed = True
             return self.camera_snapshot(album)
         self._local_failed = False
-        self.photo_time = int(time.time())
+        self.photo_time, self.photo_from = int(time.time()), "/localcam"
         if album:
             self._album_add(album, self.photo_path())
             if watch and self.cfg.get("fail_watch"):
@@ -1203,7 +1203,7 @@ class Jobs:
                 notify(self.cfg, f"⏹️ Impresión {how}: {job['name']}.{why}{after}", picture, camera=True,
                        page=page)
             # after the notice, never before; with its photos on, that notice already had this one
-            if self.local_camera.ready and self.local_camera.settings.get("notify") and not self.local_camera.takes_photos:
+            if self.local_camera.gives_photos and self.local_camera.settings.get("notify") and not self.local_camera.takes_photos:
                 threading.Thread(target=self.local_camera_notice, args=(job["name"],), daemon=True).start()
         return seen
 
@@ -2205,6 +2205,11 @@ def log_exception(where: str, error: Exception):
             pass
 
 
+def camera_page(cfg: dict) -> str:
+    """The camera that takes the print's photos: what "Ver cámara" opens."""
+    return "/localcam" if local_camera.LocalCamera(cfg).takes_photos else "/camera"
+
+
 def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None, page: str = ""):
     """The ntfy request for a notification: the text, the model's picture attached when there is one, and buttons that
     open the phone page and, over HTTPS (Tailscale), the camera. ntfy takes every option as a query parameter, which
@@ -2216,8 +2221,8 @@ def ntfy_request(cfg: dict, text: str, picture: str = "", camera: bool = False, 
         params["click"] = base + "/"
         actions = ["view, Abrir Kobra 4, " + base + "/"]
         if camera and base.startswith("https://"):
-            actions.insert(0, "view, 📷 Ver cámara, " + base + "/camera")
-            params["click"] = base + "/camera"
+            actions.insert(0, "view, 📷 Ver cámara, " + base + camera_page(cfg))
+            params["click"] = base + camera_page(cfg)
         if page:  # the photo, full screen and with zoom
             params["click"] = base + page
         params["actions"] = "; ".join(actions)
@@ -2239,10 +2244,12 @@ EVENTS: list = []  # the notifications, for the Android app to show them itself:
 EVENTS_LOCK = threading.Lock()
 
 
-def add_event(text: str, picture: str = "", camera: bool = False, controls: bool = False, page: str = "") -> dict:
+def add_event(text: str, picture: str = "", camera: bool = False, controls: bool = False, page: str = "",
+              camera_at: str = "/camera") -> dict:
     with EVENTS_LOCK:
         event = {"id": (EVENTS[-1]["id"] + 1) if EVENTS else 1, "t": int(time.time()), "text": text,
                  "camera": bool(camera), "controls": bool(controls), "page": page or "/",
+                 "camera_page": camera_at,
                  "_picture": picture if picture and os.path.isfile(picture) else ""}
         EVENTS.append(event)
         del EVENTS[:-50]
@@ -2262,7 +2269,7 @@ def notify(cfg: dict, text: str, picture: str = "", camera: bool = False, action
            page: str = ""):
     """controls: the app's notification also carries the buttons to pause and stop the print. page: what a tap opens."""
     log(text)
-    add_event(text, picture, camera, controls, page)
+    add_event(text, picture, camera, controls, page, camera_page(cfg))
     if not cfg.get("ntfy_topic"):
         return
     try:
@@ -2554,7 +2561,7 @@ async function loadPrinter(){try{const r=await fetch('/api/printer');const p=awa
  const j=p.job;$('pjob').innerHTML=j?`<div class=st style="margin-top:8px"><b>${esc(j.name)}</b> — ${esc(j.state)}</div>`+
   (j.progress>=0?`<div class=bar><i style="width:${j.progress}%"></i></div>`:'')+
   `<div class=st>${j.progress>=0?j.progress+' %':''}${j.remain_minutes>=0?' · quedan '+hm(j.remain_minutes):''}${j.layer>=0?' · capa '+j.layer+'/'+j.total_layers:''}</div>`+
-  (p.photo?`<img src="/api/camera/photo.jpg?t=${p.photo}" alt="Foto de la cámara" onclick="location.href='/camera'" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block">`+
+  (p.photo?`<img src="/api/camera/photo.jpg?t=${p.photo}" alt="Foto de la cámara" onclick="location.href='${p.photo_page==='/localcam'?'/localcam':'/camera'}'" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block">`+
    `<div class=st>📷 Foto de la cámara de las ${new Date(p.photo*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})} (cada 5 min; tócala para verla en directo)</div>`:'')+
   `<div class=btns>${j.paused?'<button class=ok onclick="ctl(\'resume\')">Reanudar</button>':'<button class=sec onclick="ctl(\'pause\')">Pausar</button>'}<button class=bad onclick="ctl(\'stop\')">Detener</button></div>`:'';
  const f=p.fail;$('pfail').innerHTML=f?`<div class=form style="background:#fef2f2;border-radius:10px;padding:8px;margin-top:8px"><b>🍝 ¿Fallo en la impresión?</b> <span class=st>${esc(f.reasons.join(' y '))} (${new Date(f.t*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})})</span>
@@ -2865,13 +2872,14 @@ __ZOOM_JS__
 const $=i=>document.getElementById(i),pic=$('pic'),vid=$('vid');
 const zoom=makeZoom($('box'),()=>vid.videoWidth?vid.videoWidth/vid.videoHeight:pic.naturalWidth?pic.naturalWidth/pic.naturalHeight:0,$('zoomn'));
 let timer=null,busy=null,open=false,told=0,film=null,playing=false,late=0,slow=[];
-const LIVE=__LIVE__;
+const LIVE=__LIVE__,PHOTOS=__PHOTOS__;  // not every camera gives photos, or moves
+if(!__MOVES__)document.querySelectorAll('.cmd').forEach(b=>b.style.display='none');
 function say(t,err){$('msg').textContent=t||'';$('msg').className=err?'err':'';$('msg').style.display=t?'':'none'}
 function mode(t,retry){$('mode').textContent=t;$('again').style.display=retry?'':'none'}
 async function fail(r){let t={};try{t=await r.json()}catch(e){}return new Error(r.status==401?'Vuelve a entrar con la contraseña de la página.':t.error||'Sin respuesta del PC.')}
 // Photos: one at a time, the next is asked for 1 s after the last one has arrived (5 s after an error). They are also
 // what is seen while the video starts, and when it fails
-async function look(){if(!open||busy||playing)return;const me=busy=new AbortController();let wait=1000;
+async function look(){if(!PHOTOS||!open||busy||playing)return;const me=busy=new AbortController();let wait=1000;
  try{const r=await fetch('/api/localcam/photo.jpg',{signal:me.signal,cache:'no-store'});if(!r.ok)throw await fail(r);
   const old=pic.src,url=URL.createObjectURL(await r.blob());pic.src=url;await pic.decode().catch(()=>{});if(old)URL.revokeObjectURL(old);
   if(Date.now()>told)say('')}
@@ -2908,7 +2916,7 @@ async function live(){if(!LIVE||!open||film)return;const me=film=new AbortContro
  catch(e){if(!gone())why=e instanceof TypeError?'se ha cortado':e.message}
  clearInterval(dog);me.abort();vid.removeAttribute('src');vid.load();if(url)URL.revokeObjectURL(url);vid.style.display='none';playing=false;
  if(film==me)film=null;if(open&&why=='retraso'){look();return live()}
- if(open&&!film){mode('Fotos · vídeo: '+(why||'se ha cortado'),true);look()}}
+ if(open&&!film){mode((PHOTOS?'Fotos · vídeo: ':'Sin vídeo: ')+(why||'se ha cortado'),true);if(!PHOTOS)say('');look()}}
 function start(){if(open)return;open=true;look();live()}
 function stop(){open=false;clearTimeout(timer);if(busy){busy.abort();busy=null}if(film){film.abort();film=null}}
 document.addEventListener('visibilitychange',()=>document.hidden?stop():start());addEventListener('pagehide',stop);addEventListener('pageshow',()=>{if(!document.hidden)start()});
@@ -3194,7 +3202,8 @@ def make_handler(cfg: dict, jobs: Jobs):
                 elif self.path == "/api/catalog":
                     self._json(200, slicing.kobra4_catalog(cfg["profiles_dir"]))
                 elif self.path == "/api/printer":
-                    self._json(200, dict(jobs.printer_status(), photo=jobs.photo()))
+                    self._json(200, dict(jobs.printer_status(), photo=jobs.photo(),
+                                         photo_page=getattr(jobs, "photo_from", "/camera")))
                 elif self.path.startswith("/api/camera/photo.jpg"):
                     if not jobs.photo(max_age=7 * 86400):
                         return self._json(404, {"error": "Aún no hay foto de la cámara"})
@@ -3226,7 +3235,11 @@ def make_handler(cfg: dict, jobs: Jobs):
                     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     self._json(200, jobs.printer_history(int((q.get("page") or ["1"])[0])))
                 elif self.path == "/localcam":
-                    self._send(200, LOCAL_CAMERA_PAGE.replace("__LIVE__", "true" if jobs.live_video.ready else "false"), "text/html; charset=utf-8")
+                    camera, page = jobs.local_camera, LOCAL_CAMERA_PAGE
+                    for mark, on in (("__LIVE__", jobs.live_video.ready), ("__PHOTOS__", camera.gives_photos or not camera.ready),
+                                     ("__MOVES__", camera.moves)):
+                        page = page.replace(mark, "true" if on else "false")
+                    self._send(200, page, "text/html; charset=utf-8")
                 elif self.path == "/api/localcam/video":
                     self._live_video()
                 elif self.path == "/api/localcam/photo.jpg":

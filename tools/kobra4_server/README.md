@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 41 · creado por **chema6785**.*
+*Versión 42 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -248,7 +248,8 @@ cámara no contesta, todo sigue igual, sin foto.
 
 ## Cámara local (opcional, desde la v39)
 
-Una segunda cámara de tu red, además de la de la impresora: una **Xiaomi Dafang con Dafang-Hacks**. En el programa,
+Una segunda cámara de tu red, además de la de la impresora: una **Xiaomi Dafang con Dafang-Hacks** o, desde la v42,
+**cualquier cámara RTSP** (ver *Otra cámara RTSP*, más abajo). Con la Dafang, en el programa,
 **Cámara local…**: escribe su IP (mejor fija), el usuario y la contraseña, y pulsa **Probar y guardar**. Solo se guarda si
 la cámara responde con una foto. Al recargar la página del móvil aparece **📹 Cámara local**:
 
@@ -261,7 +262,8 @@ la cámara responde con una foto. Al recargar la página del móvil aparece **�
   ntfy. Con ntfy, la foto pasa por los servidores de ntfy.sh; con la app va directa desde tu PC.
 
 - **Usar esta cámara para las fotos de la impresión** (desde la v40, apagado al principio): la foto de cada 5 minutos, la de
-  la primera capa, la de "terminada" y **Así se imprimió** las hace esta cámara. Si no responde, se usa la de la impresora.
+  la primera capa, la de "terminada" y **Así se imprimió** las hace esta cámara, y al tocarlas se abre ella (v42; en el
+  widget y en los avisos, con la app v42). Si no responde, se usa la de la impresora.
   Déjala bien colocada y no la muevas mientras imprime; a oscuras, activa su visión nocturna. La **vigilancia de fallos**
   sigue siempre con la cámara de la impresora.
 
@@ -269,6 +271,23 @@ El móvil nunca habla con la cámara: lo hace el PC, que tiene que estar encendi
 guarda cifrada con tu usuario de Windows (si copias la configuración a otro PC, escríbela otra vez) y no sale en los
 registros ni en la página. El certificado de la cámara es autofirmado: el programa recuerda el de la primera vez y, si
 cambia, no le manda la contraseña hasta que lo aceptes. Si la cámara no responde, lo dice y todo lo demás sigue igual.
+
+### Otra cámara RTSP (v42)
+
+En **Cámara local…** elige **Otra cámara RTSP** y escribe:
+
+- **La dirección del vídeo**, por ejemplo `rtsp://192.168.0.60:554/stream1`. Viene en el manual o la app de la cámara. Tiene que
+  llevar su IP en tu red local, y el vídeo tiene que ser **H264** (con H265 te avisa: muchos móviles no lo enseñan).
+- **Usuario y contraseña**, si los pide. También valen dentro de la dirección. Se guardan cifrados y no se vuelven a enseñar.
+- **La dirección de una foto suya** (`http://…` o `https://…`), si la tiene. Con ella puede hacer las fotos de la impresión y
+  los avisos; sin ella, las sigue haciendo la cámara de la impresora.
+
+**Probar y guardar** pide vídeo de verdad y dice qué falla. Las flechas y la visión nocturna solo salen con la Dafang: cada
+marca lo hace a su manera. Muchas cámaras reciben la contraseña sin cifrar por tu red; no abras su puerto en el router.
+
+Con la Dafang también se puede cambiar la dirección del vídeo, por si le has cambiado el puerto o puesto contraseña
+(`rtsp://usuario:contraseña@…`). Si el vídeo sale con cuadros rotos al moverse algo, bájale el bitrate en su página: con
+1280x720, 15 imágenes por segundo y 1500 kbps va bien; con 5000 perdía datos.
 
 ## La app de Android (opcional)
 

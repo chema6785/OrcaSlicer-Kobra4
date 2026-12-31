@@ -414,14 +414,49 @@ class App:
         saved = dict(self.cfg.get("local_camera") or {})
         win = tk.Toplevel(self.root)
         win.title("Cámara local")
-        ttk.Label(win, text="Una Xiaomi Dafang con Dafang-Hacks en tu red. Se ve desde el móvil a través de este PC.",
+        ttk.Label(win, text="Otra cámara de tu red, para verla desde el móvil a través de este PC.",
                   wraplength=430, justify="left").pack(anchor="w", padx=10, pady=(10, 4))
-        fields = {}
-        for key, label, value in (("ip", "IP de la cámara:", saved.get("ip", "")), ("user", "Usuario:", saved.get("user", "")),
-                                  ("password", "Contraseña" + (" (vacía: la guardada):" if saved.get("secret") else ":"), "")):
-            ttk.Label(win, text=label).pack(anchor="w", padx=10, pady=(4, 0))
-            fields[key] = tk.StringVar(value=value)
-            ttk.Entry(win, textvariable=fields[key], width=40, show="•" if key == "password" else "").pack(padx=10, fill="x")
+        kind = tk.StringVar(value="dafang" if local_camera.is_dafang(saved) else "rtsp")
+        pick = ttk.Frame(win)
+        pick.pack(anchor="w", padx=10)
+        holder = ttk.Frame(win)
+        holder.pack(fill="x", padx=10)
+        kept = "Contraseña" + (" (vacía: la guardada):" if saved.get("secret") else ":")
+        frames, fields = {}, {}
+        for name, title, rows, note in (
+                ("dafang", "Xiaomi Dafang (Dafang-Hacks)",
+                 (("ip", "IP de la cámara:"), ("user", "Usuario:"), ("password", kept), ("rtsp", "Dirección del vídeo (RTSP):")),
+                 "La del vídeo se rellena sola; cámbiala solo si la has cambiado en la cámara."),
+                ("rtsp", "Otra cámara RTSP",
+                 (("rtsp", "Dirección del vídeo, por ejemplo rtsp://192.168.0.60:554/stream1"),
+                  ("user", "Usuario (si lo pide):"), ("password", kept),
+                  ("photo", "Dirección de una foto suya, http://… (opcional):")),
+                 "Las direcciones vienen en el manual o la app de la cámara. El vídeo tiene que ser H264. Sin la de la foto, las "
+                 "fotos las sigue haciendo la impresora. Muchas cámaras mandan la contraseña sin cifrar por tu red.")):
+            ttk.Radiobutton(pick, text=title, variable=kind, value=name, command=lambda: show_kind()).pack(side="left", padx=(0, 12))
+            frames[name], fields[name] = ttk.Frame(holder), {}
+            mine = saved if kind.get() == name else {}
+            for key, label in rows:
+                ttk.Label(frames[name], text=label if mine or key != "password" else "Contraseña:").pack(anchor="w", pady=(4, 0))
+                fields[name][key] = tk.StringVar(value="" if key == "password" else mine.get(key, ""))
+                ttk.Entry(frames[name], textvariable=fields[name][key], width=60, show="•" if key == "password" else "").pack(fill="x")
+            ttk.Label(frames[name], text=note, foreground="#666", wraplength=430, justify="left").pack(anchor="w")
+
+        def show_kind():
+            for name, frame in frames.items():
+                frame.pack(fill="x") if name == kind.get() else frame.pack_forget()
+
+        def follow_ip(*_):
+            """The Dafang's usual video address follows its IP, unless the user has written another."""
+            ip, box = fields["dafang"]["ip"].get().strip(), fields["dafang"]["rtsp"]
+            if box.get().strip() in ("", follow_ip.last):
+                box.set(local_camera.dafang_rtsp(ip) if ip else "")
+            follow_ip.last = local_camera.dafang_rtsp(ip) if ip else ""
+
+        follow_ip.last = ""
+        follow_ip()
+        fields["dafang"]["ip"].trace_add("write", follow_ip)
+        show_kind()
         notice = tk.BooleanVar(value=bool(saved.get("notify")))
         ttk.Checkbutton(win, text="Mandar una foto suya aparte al terminar cada impresión (app y ntfy)", variable=notice).pack(
             anchor="w", padx=10, pady=(8, 0))
@@ -435,7 +470,8 @@ class App:
             anchor="w", padx=10, pady=(4, 0))
         ttk.Label(win, text=f"La primera vez descarga go2rtc {live_video.VERSION} (8 MB) de su GitHub. Solo funciona mientras "
                   "alguien mira.", foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
-        go2rtc = live_video.folder_of(self.cfg.get("work_dir") or ad.work_dir())
+        work_dir = self.cfg.get("work_dir") or ad.work_dir()
+        go2rtc = live_video.folder_of(work_dir)
         ttk.Label(win, text="Con ntfy, las fotos pasan por los servidores de ntfy.sh. Con la app van directas desde este PC.",
                   foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
         result = ttk.Label(win, text="", foreground="#444", wraplength=430, justify="left")
@@ -459,7 +495,11 @@ class App:
             if win.winfo_exists():
                 button.configure(state="normal")
                 if settings is not None:
-                    fields["password"].set("")
+                    for boxes in fields.values():
+                        boxes["password"].set("")
+                    for key in ("rtsp", "photo"):  # as saved: without its password
+                        if settings.get(key):
+                            fields[settings.get("kind", "dafang")][key].set(settings[key])
                 result.configure(text=text)
 
         def ask_certificate(values):
@@ -471,16 +511,24 @@ class App:
                 finish(None, "Sin cambios: no he mandado la contraseña.")
 
         def run(values, accept=False):
-            wants_video = video.get()
+            wants_video, dafang = video.get(), kind.get() == "dafang"
 
             def work():
                 try:
-                    settings = local_camera.set_up(dict(saved), *values, accept_certificate=accept)
+                    if dafang:
+                        settings = local_camera.set_up(dict(saved), values["ip"], values["user"], values["password"], accept,
+                                                       values["rtsp"])
+                    else:
+                        settings = local_camera.set_up_other(dict(saved), values["rtsp"], values["photo"], values["user"],
+                                                             values["password"], accept)
                     text, with_video = "Funciona ✔ Guardada. Recarga la página del móvil para ver el botón.", True
                     if wants_video:
                         try:
                             live_video.install(go2rtc)
+                            text += " " + live_video.probe(work_dir, settings)
                         except local_camera.CameraError as e:
+                            if not local_camera.gives_photos(settings):
+                                raise
                             text, with_video = f"Guardada, pero sin vídeo. {e}", False
                     done = lambda: finish(settings, text, with_video)
                 except local_camera.CertificateChanged:
@@ -495,9 +543,13 @@ class App:
             threading.Thread(target=work, daemon=True).start()
 
         def save():
-            values = (fields["ip"].get().strip(), fields["user"].get().strip(), fields["password"].get())
-            if saved.get("cert") and values == (saved.get("ip"), saved.get("user"), "") and \
-                    (not video.get() or live_video.installed(go2rtc)):  # only the boxes changed
+            values = {k: v.get() if k == "password" else v.get().strip() for k, v in fields[kind.get()].items()}
+            if kind.get() == "rtsp" and not values["photo"] and not video.get():
+                return result.configure(text="Marca «Vídeo en directo» o escribe la dirección de la foto: si no, no hay nada que ver.")
+            before = {"password": "", "rtsp": local_camera.dafang_rtsp(saved.get("ip"))}
+            if local_camera.configured(saved) and kind.get() == saved.get("kind", "dafang") and \
+                    all(v == saved.get(k, before.get(k, "")) for k, v in values.items()) and \
+                    (not video.get() or saved.get("video") and live_video.installed(go2rtc)):  # only the boxes changed
                 return finish(dict(saved), "Guardado. Recarga la página del móvil.")
             button.configure(state="disabled")
             result.configure(text="Probando…")

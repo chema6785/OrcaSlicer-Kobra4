@@ -9,6 +9,8 @@ quicker, but its video goes straight from go2rtc to the phone: go2rtc would have
   program is checked again (EXE_SHA256) before every start.
 - It runs only while somebody watches (and IDLE seconds more), listens on 127.0.0.1 on a free port, asks for a password
   made up each time, serves only /api/stream.mp4, and loads only the modules it needs (no WebRTC, web page or exec).
+- The camera's address, which may carry its password, goes in an environment variable of go2rtc: never on disk or in its
+  command line. Only the picture is asked for, never the sound.
 - On Windows it belongs to a job object: if this program dies, Windows closes it too.
 """
 from __future__ import annotations
@@ -38,7 +40,6 @@ ZIP_SHA256 = "581e7d4974df534c6412bde40b60feca5ac26f38a0491b5be879e8b680626668"
 EXE_SHA256 = "f2a9ab0f10f6e2fc998e320fda15d01edf5b3c66a5f834371e683c1d9bc899ba"
 EXE = "go2rtc_windows_amd64.exe"
 MAX_ZIP = 40 * 1024 * 1024
-RTSP_PORT, RTSP_PATH = 8554, "/unicast"
 START_TIMEOUT = 8   # seconds for go2rtc to listen
 READ_TIMEOUT = 12   # seconds without video before giving up
 IDLE = 30           # seconds it stays open after the last viewer
@@ -125,6 +126,34 @@ def _command(exe: str, config: str) -> list:
     return [exe, "-c", config]
 
 
+def _reason(text: bytes) -> str:
+    text = text.lower()
+    if b"user/pass" in text:
+        return "La cámara no acepta el usuario o la contraseña del vídeo."
+    if b"codecs not matched" in text:
+        return "La cámara no manda el vídeo en H264: cámbialo en sus ajustes."
+    return "La cámara local no da vídeo ahora."
+
+
+def probe(work_dir: str, settings: dict) -> str:
+    """Asks the camera for real video, for the window. "" or a warning; CameraError when none arrives."""
+    live = LiveVideo({"work_dir": work_dir, "local_camera": dict(settings, video=True)})
+    try:
+        response = live.open()
+        try:
+            if not response.read(1000):
+                raise CameraError("La cámara local no da vídeo ahora.")
+            if "avc1" not in (response.getheader("Content-Type") or ""):
+                return "La cámara manda el vídeo en H265, que muchos móviles no saben enseñar: mejor ponla en H264."
+            return ""
+        except (OSError, http.client.HTTPException):
+            raise CameraError("La cámara local no da vídeo ahora.") from None
+        finally:
+            live.release(response)
+    finally:
+        live.close()
+
+
 class LiveVideo:
     """go2rtc for the server: open() for each viewer, release() when it leaves, close() with the server."""
 
@@ -144,7 +173,7 @@ class LiveVideo:
     @property
     def ready(self) -> bool:
         s = self.settings
-        return bool(s.get("ip") and s.get("cert") and s.get("video")) and os.path.isfile(exe_path(self.folder))
+        return local_camera.configured(s) and bool(s.get("video")) and os.path.isfile(exe_path(self.folder))
 
     @property
     def running(self) -> bool:
@@ -162,13 +191,14 @@ class LiveVideo:
         config = {"app": {"modules": ["api", "streams", "rtsp", "mp4"]}, "log": {"level": "error"},
                   "api": {"listen": f"127.0.0.1:{self._port}", "username": user, "password": password, "local_auth": True,
                           "allow_paths": ["/api/stream.mp4"]},
-                  "rtsp": {"listen": ""}, "webrtc": {"listen": ""}, "srtp": {"listen": ""}, "streams": {"camera": source}}
-        path = os.path.join(self.folder, "go2rtc.json")
+                  "rtsp": {"listen": ""}, "webrtc": {"listen": ""}, "srtp": {"listen": ""}, "streams": {"camera": "${KOBRA4_CAMERA}"}}
+        path = os.path.join(self.folder, f"go2rtc-{self._port}.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(config, f)
         try:
             self._proc = subprocess.Popen(_command(exe_path(self.folder), path), cwd=self.folder, stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          env=dict(os.environ, KOBRA4_CAMERA=source),
                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self._job = close_with_us(self._proc)
             end = time.monotonic() + START_TIMEOUT
@@ -212,7 +242,7 @@ class LiveVideo:
         """The video for one viewer: an http.client response to read from. Always release() it afterwards."""
         if not self.ready:
             raise CameraError("El vídeo en directo no está activado en el programa del PC.")
-        source = f"rtsp://{local_camera.clean_ip(self.settings['ip'])}:{RTSP_PORT}{RTSP_PATH}"
+        source = local_camera.rtsp_source(self.settings)
         with self._lock:
             if self._closed:
                 raise CameraError("El servidor se está cerrando.")
@@ -228,8 +258,10 @@ class LiveVideo:
             self._viewers += 1
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=READ_TIMEOUT)
         try:
-            conn.request("GET", "/api/stream.mp4?src=camera&mp4", headers={"Authorization": login})
+            conn.request("GET", "/api/stream.mp4?src=camera&video=h264,h265", headers={"Authorization": login})
             response = conn.getresponse()
+            if response.status == 500:  # go2rtc's reason: only recognized, never repeated (it may carry the address)
+                raise CameraError(_reason(response.read(4000)))
             if response.status != 200 or not (response.getheader("Content-Type") or "").startswith("video/mp4"):
                 raise CameraError("La cámara local no da vídeo ahora.")
             response.connection = conn  # its socket is closed in release()
