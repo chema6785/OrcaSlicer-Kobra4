@@ -422,9 +422,14 @@ class App:
             fields[key] = tk.StringVar(value=value)
             ttk.Entry(win, textvariable=fields[key], width=40, show="•" if key == "password" else "").pack(padx=10, fill="x")
         notice = tk.BooleanVar(value=bool(saved.get("notify")))
-        ttk.Checkbutton(win, text="Mandar una foto suya al terminar cada impresión (app y ntfy)", variable=notice).pack(
+        ttk.Checkbutton(win, text="Mandar una foto suya aparte al terminar cada impresión (app y ntfy)", variable=notice).pack(
             anchor="w", padx=10, pady=(8, 0))
-        ttk.Label(win, text="Con ntfy, la foto pasa por los servidores de ntfy.sh. Con la app va directa desde este PC.",
+        photos = tk.BooleanVar(value=bool(saved.get("photos")))
+        ttk.Checkbutton(win, text="Usar esta cámara para las fotos de la impresión", variable=photos).pack(
+            anchor="w", padx=10, pady=(4, 0))
+        ttk.Label(win, text="Si no responde, se usa la de la impresora. La vigilancia de fallos sigue siempre con la de la "
+                  "impresora.", foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
+        ttk.Label(win, text="Con ntfy, las fotos pasan por los servidores de ntfy.sh. Con la app van directas desde este PC.",
                   foreground="#666", wraplength=430, justify="left").pack(anchor="w", padx=10)
         result = ttk.Label(win, text="", foreground="#444", wraplength=430, justify="left")
         result.pack(anchor="w", padx=10, pady=6)
@@ -439,7 +444,7 @@ class App:
 
         def finish(settings, text):
             if settings is not None:
-                keep(dict(settings, notify=notice.get()))
+                keep(dict(settings, notify=notice.get(), photos=photos.get()))
                 saved.clear()
                 saved.update(self.cfg["local_camera"])
             if win.winfo_exists():

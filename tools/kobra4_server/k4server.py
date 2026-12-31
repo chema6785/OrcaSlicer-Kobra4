@@ -53,7 +53,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "39"
+VERSION = "40"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -309,6 +309,12 @@ class Jobs:
                 raise ValueError("Foto no válida")
             return jpeg
 
+        if getattr(self, "_watch_only", False):  # the print's photos are the local camera's: this one is only judged
+            with open(self.watch_path(), "wb") as f:
+                f.write(jpeg_of(data_url))
+            if getattr(self, "_snap_got", None):
+                self._snap_got.set()
+            return {"ok": True}
         path = self.photo_path()
         for file, data in ((path, jpeg_of(data_url)), (self.near_path(), jpeg_of(near) if near.strip() else b"")):
             if data:
@@ -325,6 +331,10 @@ class Jobs:
 
     def photo_path(self) -> str:
         return os.path.join(self.cfg["work_dir"], "camara.jpg")
+
+    def watch_path(self) -> str:
+        """The printer camera's last photo taken only for the failure watch."""
+        return os.path.join(self.cfg["work_dir"], "camara_vigilancia.jpg")
 
     def near_path(self) -> str:
         """The last photo's close-up around the nozzle (small prints are a few pixels in the whole picture)."""
@@ -343,9 +353,35 @@ class Jobs:
         when = getattr(self, "photo_time", 0)
         return when if when and time.time() - when < max_age and os.path.isfile(self.photo_path()) else 0
 
-    def camera_snapshot(self, album=None) -> str:
+    def take_photo(self, album=None, watch: bool = False) -> str:
+        """A photo of the print: the local camera's when the user chose it, else (or if it fails) the printer's.
+        watch: also look for failures, always with the printer's camera (failwatch.py knows only its view)."""
+        if not self.local_camera.takes_photos:
+            return self.camera_snapshot(album)
+        try:
+            data = self.local_camera.photo()
+            os.makedirs(self.cfg["work_dir"], exist_ok=True)
+            with open(self.photo_path() + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(self.photo_path() + ".tmp", self.photo_path())
+            if os.path.isfile(self.near_path()):  # the close-up is of a printer's photo
+                os.remove(self.near_path())
+        except (local_camera.CameraError, OSError) as e:
+            if not getattr(self, "_local_failed", False):  # once, not at every photo
+                log(f"📹 {e} Uso la cámara de la impresora para las fotos.")
+            self._local_failed = True
+            return self.camera_snapshot(album)
+        self._local_failed = False
+        self.photo_time = int(time.time())
+        if album:
+            self._album_add(album, self.photo_path())
+            if watch and self.cfg.get("fail_watch"):
+                self.camera_snapshot(album, watch_only=True)
+        return self.photo_path()
+
+    def camera_snapshot(self, album=None, watch_only: bool = False) -> str:
         """Takes a photo with the hidden browser (Chrome or Edge, find_edge). Its path, or "" (no Edge, camera off, another photo running...).
-        album: (job id, name) to also keep it in that print's photos."""
+        album: (job id, name) to also keep it in that print's photos. watch_only: just for the failure watch."""
         edge = find_edge()
         lock = self.__dict__.setdefault("_snap_lock", threading.Lock())
         if not edge or not lock.acquire(blocking=False):
@@ -355,6 +391,7 @@ class Jobs:
         profile = tempfile.mkdtemp(prefix=SNAP_PREFIX)
         proc = None
         try:
+            self._watch_only = watch_only
             self._snap_got = threading.Event()
             self._snap_token = secrets.token_urlsafe(18)
             url = f"http://127.0.0.1:{int(self.cfg['web']['port'])}/camera?snap={self._snap_token}"
@@ -366,15 +403,17 @@ class Jobs:
             self._last_gray = []
             ok = self._snap_got.wait(PHOTO_TIMEOUT)
             if ok and album:
-                self._album_add(album, self.photo_path())
+                if not watch_only:
+                    self._album_add(album, self.photo_path())
                 if self.cfg.get("fail_watch"):
                     self.watch_frame(album)
-            return self.photo_path() if ok else ""
+            return (self.watch_path() if watch_only else self.photo_path()) if ok else ""
         except Exception as e:
             log_exception("foto de la cámara", e)
             return ""
         finally:
             self._snap_token = ""
+            self._watch_only = False
             if proc is not None:  # Edge starts several processes: close the whole tree
                 if sys.platform == "win32":
                     subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL,
@@ -391,7 +430,7 @@ class Jobs:
             lock.release()
 
     def _photo_later(self, album=None):
-        threading.Thread(target=self.camera_snapshot, args=(album,), daemon=True).start()
+        threading.Thread(target=self.take_photo, args=(album, True), daemon=True).start()
 
     def _albums_dir(self) -> str:
         return os.path.join(self.cfg["work_dir"], "fotos")
@@ -552,7 +591,8 @@ class Jobs:
         "Pausar" / "Ignorar" (or a pause, if the user turned the automatic pause on)."""
         try:
             job_id, name = album
-            grid = getattr(self, "_last_gray", []) or failwatch.gray_from_jpeg(self.photo_path())
+            grid = getattr(self, "_last_gray", []) or failwatch.gray_from_jpeg(
+                self.watch_path() if getattr(self, "_watch_only", False) else self.photo_path())
             if not grid:
                 return None
             if self.watcher.job_id != job_id:
@@ -1141,7 +1181,7 @@ class Jobs:
             self._history_cache = (0.0, None)
             self.fail_alert = None
             try:  # the real piece, if the camera answers
-                picture = self.camera_snapshot((job["id"], job["name"]))
+                picture = self.take_photo((job["id"], job["name"]))
             except Exception as e:
                 picture = ""
                 log_exception("foto final", e)
@@ -1158,7 +1198,8 @@ class Jobs:
                 why = f" Motivo: {reason}." if reason and reason != ac.BY_HAND else ""
                 notify(self.cfg, f"⏹️ Impresión {how}: {job['name']}.{why}{after}", picture, camera=True,
                        page=page)
-            if self.local_camera.ready and self.local_camera.settings.get("notify"):  # after the notice, never before
+            # after the notice, never before; with its photos on, that notice already had this one
+            if self.local_camera.ready and self.local_camera.settings.get("notify") and not self.local_camera.takes_photos:
                 threading.Thread(target=self.local_camera_notice, args=(job["name"],), daemon=True).start()
         return seen
 
@@ -1192,10 +1233,10 @@ class Jobs:
     def first_layer_notice(self, job: dict):
         """A photo of the first layer, where most prints that go wrong are stopped, with the buttons to do it."""
         album = (job["id"], job["name"])
-        picture = self.camera_snapshot(album)
+        picture = self.take_photo(album)
         if not picture and not self.closed.wait(20):  # another photo was being taken, or the camera did not answer
-            picture = self.camera_snapshot(album) or (self.photo_path() if self.photo(60) else "")
-        page = self.photo_page(job["id"], near=True) if picture else ""
+            picture = self.take_photo(album) or (self.photo_path() if self.photo(60) else "")
+        page = self.photo_page(job["id"], near=os.path.isfile(self.near_path())) if picture else ""
         if picture and os.path.isfile(self.near_path()):
             picture = self.near_path()
         what = "Mira la foto (tócala para ampliarla): si no ha pegado bien, páusala o detenla." if picture else \
@@ -2806,7 +2847,7 @@ button{background:#fffd;color:#111;border:0;border-radius:22px;min-width:44px;he
 .b{position:absolute;z-index:5;display:flex;gap:8px}
 #top{top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;justify-content:space-between}#top span{display:flex;gap:8px}
 #zoom{right:12px;bottom:calc(16px + env(safe-area-inset-bottom))}
-#move{left:12px;bottom:calc(16px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,44px);gap:4px}
+#move{left:12px;bottom:calc(16px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,44px);gap:14px}
 #msg{position:absolute;z-index:4;left:16px;right:16px;top:calc(70px + env(safe-area-inset-top));text-align:center;color:#fff;line-height:1.45;text-shadow:0 0 5px #000}
 #msg.err{background:#7f1d1de6;border-radius:10px;padding:10px}</style></head><body>
 <div id="box"><img id="pic" alt=""></div><div id="msg">Conectando con la cámara local…</div>

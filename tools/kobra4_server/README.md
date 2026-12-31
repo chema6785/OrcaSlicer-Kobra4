@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 39 · creado por **chema6785**.*
+*Versión 40 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -256,6 +256,11 @@ la cámara responde con una foto. Al recargar la página del móvil aparece **�
 - Flechas para moverla, **🌙 Sí / No** para la visión nocturna y zoom con dos dedos o los botones.
 - **Mandar una foto suya al terminar cada impresión** (apagado al principio): llega en un aviso aparte, en la app y en
   ntfy. Con ntfy, la foto pasa por los servidores de ntfy.sh; con la app va directa desde tu PC.
+
+- **Usar esta cámara para las fotos de la impresión** (desde la v40, apagado al principio): la foto de cada 5 minutos, la de
+  la primera capa, la de "terminada" y **Así se imprimió** las hace esta cámara. Si no responde, se usa la de la impresora.
+  Déjala bien colocada y no la muevas mientras imprime; a oscuras, activa su visión nocturna. La **vigilancia de fallos**
+  sigue siempre con la cámara de la impresora.
 
 El móvil nunca habla con la cámara: lo hace el PC, que tiene que estar encendido y en su misma red. La contraseña se
 guarda cifrada con tu usuario de Windows (si copias la configuración a otro PC, escríbela otra vez) y no sale en los

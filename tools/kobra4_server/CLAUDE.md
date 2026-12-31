@@ -139,7 +139,14 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v39 (2026-12-31), en `main`
+## Estado actual: v40 (2026-12-31), en `main`
+
+La v40 es la v39 con las flechas de la cámara local más separadas. La foto de la Dafang real y las
+flechas van bien (2026-12-31). Y la casilla `photos` de `local_camera`: `Jobs.take_photo` saca las fotos de la impresión con la
+Dafang (si falla, `camera_snapshot`); la vigilancia sigue con la de la impresora (`watch_only` → `camara_vigilancia.jpg`, no
+toca `camara.jpg` ni el álbum). Pendiente: pasar la vigilancia a la Dafang (está fija) cuando haya álbumes suyos.
+
+### Antes: v39 (2026-12-31)
 
 La v39 es la v38 más «Así se imprimió» a pantalla completa con zoom (`albOpen`, `albZoom` en `PAGE`). El zoom es el mismo de la
 cámara: `ZOOM_JS` (`makeZoom`), que se mete en `PAGE` y `CAMERA_PAGE` con `__ZOOM_JS__`; si lo tocas, prueba las dos páginas. Y MakerWorld: botón al

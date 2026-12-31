@@ -171,7 +171,7 @@ def set_up(old: dict, ip: str, user: str, password: str, accept_certificate: boo
     if same and old.get("cert") and old["cert"] != cert and not accept_certificate:
         raise CertificateChanged("La cámara tiene un certificado distinto del guardado.")
     settings = {"ip": ip, "user": user.strip(), "secret": protect(password) if password else old["secret"], "cert": cert,
-                "notify": bool(old.get("notify"))}
+                "notify": bool(old.get("notify")), "photos": bool(old.get("photos"))}
     photo_with(settings)
     return settings
 
@@ -192,6 +192,11 @@ class LocalCamera:
     def ready(self) -> bool:
         s = self.settings
         return bool(s.get("ip") and s.get("secret") and s.get("cert"))
+
+    @property
+    def takes_photos(self) -> bool:
+        """The user wants the print's photos from this camera instead of the printer's."""
+        return self.ready and bool(self.settings.get("photos"))
 
     def _run(self, work):
         if not self.ready:

@@ -2902,6 +2902,70 @@ class LocalCameraTest(unittest.TestCase):
         with unittest.mock.patch.object(self.lc, "PORT", 1), unittest.mock.patch.object(self.lc, "TIMEOUT", 0.4):
             self.error(self.lc.photo_with, settings)
 
+    def test_photos_of_the_print_from_the_local_camera(self):
+        import k4server
+        cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(self.dir.name, "o.exe")},
+                                        os.path.join(self.dir.name, "trabajo"))
+        cfg["local_camera"] = settings = dict(self.set_up(), photos=True)
+        self.assertTrue(self.set_up(settings, "")["photos"])  # kept when the camera is set up again
+        os.makedirs(cfg["work_dir"], exist_ok=True)
+        jobs = k4server.Jobs(cfg)
+        self.addCleanup(jobs.close)
+        printer, printer_photo = [], b"\xff\xd8\xff printer"
+
+        def snapshot(album=None, watch_only=False):  # the printer's camera
+            printer.append(watch_only)
+            if watch_only:
+                return jobs.watch_path()
+            with open(jobs.photo_path(), "wb") as f:
+                f.write(printer_photo)
+            return jobs.photo_path()
+
+        def last():
+            with open(jobs.photo_path(), "rb") as f:
+                return f.read()
+
+        with open(jobs.near_path(), "wb") as f:
+            f.write(b"old")
+        logs = []
+        k4server.LOG_HOOKS.append(logs.append)
+        self.addCleanup(k4server.LOG_HOOKS.remove, logs.append)
+        with unittest.mock.patch.object(jobs, "camera_snapshot", snapshot):
+            self.assertEqual(jobs.take_photo(("5", "gato"), True), jobs.photo_path())
+            self.assertEqual((last(), printer), (self.PHOTO, []))
+            self.assertFalse(os.path.exists(jobs.near_path()))
+            self.assertTrue(jobs.photo())
+            self.assertEqual([len(a["photos"]) for a in jobs.albums()], [1])
+            cfg["fail_watch"] = True  # still judged with the printer's camera, without touching the photo
+            jobs.take_photo(("5", "gato"), True)
+            self.assertEqual((last(), printer), (self.PHOTO, [True]))
+            told = []
+            with unittest.mock.patch.object(k4server, "notify", lambda c, text, picture="", **k: told.append((picture, k.get("page")))):
+                jobs.first_layer_notice({"id": "5", "name": "gato"})
+                self.assertEqual(told[0][0], jobs.photo_path())
+                self.assertRegex(told[0][1], r"^/\?foto=5/\d+$")  # no close-up of the printer's camera
+                cfg["local_camera"] = dict(settings, notify=True)
+                jobs._watch_job({"id": "5", "name": "gato", "status": 2}, ("5", 1))
+                time.sleep(0.3)
+                self.assertEqual(len(told), 2)  # its photo is already in the notice: no second one
+            self.assertEqual(printer, [True])
+            self.mode, jobs.local_camera._time = "cut", 0.0
+            jobs.take_photo(("5", "gato"), True)
+            jobs.take_photo(("5", "gato"), True)
+            self.assertEqual((last(), printer), (printer_photo, [True, False, False]))
+            self.assertEqual(sum("cámara de la impresora" in line for line in logs), 1)
+            self.mode, cfg["local_camera"] = "ok", dict(settings, photos=False)
+            jobs.take_photo(("5", "gato"))
+            self.assertEqual(printer[-1], False)
+        with open(jobs.photo_path(), "wb") as f:
+            f.write(self.PHOTO)
+        jobs._watch_only, when = True, getattr(jobs, "photo_time", 0)
+        import base64
+        jobs.save_frame(b"data:image/jpeg;base64," + base64.b64encode(printer_photo))
+        self.assertEqual((last(), jobs.photo_time), (self.PHOTO, when))
+        with open(jobs.watch_path(), "rb") as f:
+            self.assertEqual(f.read(), printer_photo)
+
     def test_server_page_and_notice(self):
         import urllib.error
         import urllib.request
