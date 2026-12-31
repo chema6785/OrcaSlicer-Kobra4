@@ -52,7 +52,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "36"
+VERSION = "37"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -265,6 +265,9 @@ class Jobs:
         self.ha_sensors = homeassist.Publisher(self.ha)
         self.watcher = failwatch.Watcher(cfg.get("fail_sensitivity", 1.0))
         self.fail_alert = None  # {"token", "job", "name", "t", "reasons"} while a failure suspicion is open
+        self._layer_wait = self._layer_told = None  # the job whose first layer is going down / was already told
+        self._orca_gcodes: list = []  # the G-codes Orca sliced lately, newest first (its plugin asks to review them)
+        self._orca_want = (0.0, 0.0)  # when Orca's print dialog last asked, and the grams of the print it shows
         self._stock_cache = (0.0, None)
         self.queue: queue.Queue = queue.Queue()
         self.history: list = []
@@ -274,6 +277,7 @@ class Jobs:
         self.closed = threading.Event()
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._monitor, daemon=True).start()
+        threading.Thread(target=self._housekeeping, daemon=True).start()
 
     def close(self):
         """Stops watching the printer (the window calls it when the server stops)."""
@@ -893,6 +897,7 @@ class Jobs:
         the problems (a slot runs out) and notes (a spare of the same colour to swap in), Spoolman's shopping list
         and what this month cost so far."""
         grams, mapping = orca_bridge.grams_of(body), orca_bridge.mapping_of(body)
+        self._orca_want = (time.time(), sum(grams))
         try:
             status = self.printer_status(max_age=30)
         except Exception as e:  # an expired token or the cloud down: still the cost and this month, with the reason
@@ -980,6 +985,7 @@ class Jobs:
         path = str(body.get("gcode") or "")
         if not path.lower().endswith(".gcode") or not os.path.isfile(path):
             return {"ok": False, "error": "No encuentro el G-code laminado"}
+        self._orca_gcodes = [path] + [p for p in self._orca_gcodes if p != path][:19]
         with open(path, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
         settings = self.review_settings()
@@ -1024,10 +1030,44 @@ class Jobs:
         return {"ok": True, "saved": sorted(values)}
 
     def orca_sent(self, body: dict) -> dict:
-        """Orca sent a print to the Kobra 4: remember its slots, so its grams come off the right spools."""
-        self.spools.remember(str(body.get("name") or ""), orca_bridge.mapping_of(body))
+        """Orca sent a print to the Kobra 4: remember its slots, so its grams come off the right spools, and keep its
+        G-code in Mis impresiones."""
+        name = str(body.get("name") or "")
+        self.spools.remember(name, orca_bridge.mapping_of(body))
         self._printer_cache = (0.0, None)
+        (asked, grams), self._orca_want = self._orca_want, (0.0, 0.0)
+        if time.time() - asked < ORCA_FRESH:
+            threading.Thread(target=self.save_from_orca, args=(name, grams), daemon=True).start()
         return {"ok": True}
+
+    def save_from_orca(self, name: str, grams: float):
+        """A copy in Mis impresiones of the print Orca just sent, to print it again from the phone. Orca only tells its
+        name and its grams (in the print dialog, just before), so its G-code is looked for among the sliced ones."""
+        name = re.sub(r'[\\/:*?"<>|]', "_", name[:-6] if name.lower().endswith(".gcode") else name).strip(" .")
+        if not name or grams <= 0 or "calib" in name.lower():  # nobody prints a calibration again
+            return
+        job = {}
+        try:
+            source = orca_bridge.pick_gcode(self._orca_gcodes + orca_bridge.gcode_files(), grams)
+            if not source:
+                log(f"⭐ {name}: no encuentro su G-code en Orca, así que no queda en Mis impresiones")
+                return
+            folder = new_folder(os.path.join(self.cfg["work_dir"], "gcode"))
+            gcode = os.path.join(folder, name + ".gcode")
+            shutil.copyfile(source, gcode)
+            job.update(id=os.path.basename(folder), file=name + ".gcode", _model="",
+                       _recipe={"auto_leveling": bool(self.cfg.get("auto_leveling"))})
+            summary = self.read_sliced(job, gcode)
+            quality = str(self.gcode_config(job).get("print_settings_id") or "").strip('"').split(" @")[0]
+            job["recipe"] = " · ".join(x for x in ("OrcaSlicer", quality) if x)
+            self.save_to_library(job, summary)
+            if job.get("_saved"):
+                self.library.mark_printed(job["_saved"])
+                log(f"⭐ {name}, mandada desde Orca, guardada en Mis impresiones")
+        except Exception as e:  # the print is already on its way: this copy is only an extra
+            log_exception(f"guardar {name} de Orca", e)
+        finally:
+            self._drop_gcode(job)
 
     def _monitor(self):
         """Watches the printer once a minute: the "finished" notification (with a camera photo and what is next in
@@ -1064,7 +1104,9 @@ class Jobs:
         if job["status"] not in ac.JOB_DONE:
             seen = (job["id"], job["status"])
             every = FAIL_EVERY if self.cfg.get("fail_watch") else PHOTO_EVERY
-            if job["status"] in ac.JOB_ACTIVE and time.time() - getattr(self, "photo_time", 0) >= every:
+            if self._first_layer_done(job) and self.cfg.get("first_layer_photo", True):
+                threading.Thread(target=self.first_layer_notice, args=(job,), daemon=True).start()
+            elif job["status"] in ac.JOB_ACTIVE and time.time() - getattr(self, "photo_time", 0) >= every:
                 self._photo_later((job["id"], job["name"]))
         elif last and last[0] == job["id"]:
             seen = None
@@ -1082,8 +1124,74 @@ class Jobs:
             if job["status"] == 2:
                 notify(self.cfg, f"🎉 Impresión terminada: {job['name']}.{after}", picture, camera=True)
             else:
-                notify(self.cfg, f"⏹️ Impresión cancelada o fallida: {job['name']}.{after}", picture, camera=True)
+                reason = job.get("reason") or ""
+                how = "cancelada a mano" if reason == ac.BY_HAND else "cancelada" if reason else "cancelada o fallida"
+                why = f" Motivo: {reason}." if reason and reason != ac.BY_HAND else ""
+                notify(self.cfg, f"⏹️ Impresión {how}: {job['name']}.{why}{after}", picture, camera=True)
         return seen
+
+    def _first_layer_done(self, job: dict) -> bool:
+        """True once per print, when the printer starts the second layer. Never for a print whose first layer was not
+        seen (the server started later)."""
+        if job.get("layer", -1) < 2:
+            if job["id"] != self._layer_told and job.get("progress", -1) < 5:
+                self._layer_wait = job["id"]
+            return False
+        if self._layer_wait != job["id"]:
+            return False
+        self._layer_wait, self._layer_told = None, job["id"]
+        return True
+
+    def first_layer_notice(self, job: dict):
+        """A photo of the first layer, where most prints that go wrong are stopped, with the buttons to do it."""
+        album = (job["id"], job["name"])
+        picture = self.camera_snapshot(album)
+        if not picture and not self.closed.wait(20):  # another photo was being taken, or the camera did not answer
+            picture = self.camera_snapshot(album) or (self.photo_path() if self.photo(60) else "")
+        what = "Mira la foto: si no ha pegado bien, páusala o detenla." if picture else \
+            "No he podido sacar la foto: mírala en la cámara."
+        notify(self.cfg, f"🧱 Primera capa terminada: {job['name']}. {what}", picture, camera=True, controls=True)
+
+    # ---- Working copies ----
+
+    def _housekeeping(self):
+        while True:
+            try:
+                freed = self.clean_work()
+                if freed:
+                    log(f"🧹 Borradas las copias de trabajo de más de {WORK_DAYS} días: {freed / 1e6:.0f} MB")
+            except Exception as e:
+                log_exception("limpieza", e)
+            if self.closed.wait(86400):
+                return
+
+    def clean_work(self) -> int:
+        """Deletes the working copies untouched for WORK_DAYS: the models received (entrada) and the G-code and pictures
+        of old jobs. Never what a job of the list still uses, Mis impresiones or the user's own files (they are
+        elsewhere). Returns the bytes freed."""
+        limit, freed = time.time() - WORK_DAYS * 86400, 0
+        with self.lock:
+            used = [os.path.abspath(p) for j in self.history for p in (j.get("_model"), j.get("_gcode"), j.get("_preview"))
+                    if p]
+        for kind in ("entrada", "previews") if self.cfg.get("keep_gcode") else ("entrada", "gcode", "previews"):
+            base = os.path.abspath(os.path.join(self.cfg["work_dir"], kind))
+            for name in os.listdir(base) if os.path.isdir(base) else ():
+                path = os.path.join(base, name)
+                if any(u == path or u.startswith(path + os.sep) for u in used):
+                    continue
+                try:
+                    files = [os.path.join(d, f) for d, _, names in os.walk(path) for f in names] or [path]
+                    if max(os.path.getmtime(p) for p in files + [path]) >= limit:
+                        continue
+                    size = sum(os.path.getsize(p) for p in files)
+                    if os.path.isdir(path):
+                        shutil.rmtree(path)
+                    else:
+                        os.remove(path)
+                    freed += size
+                except OSError:  # open in another program: next time
+                    continue
+        return freed
 
     def picture_of(self, gcode_name: str) -> str:
         """The picture of the printer's job when this server sent it (the model as sliced), for the notification."""
@@ -1459,23 +1567,7 @@ class Jobs:
     def finish_slice(self, job, gcode: str, of: int = 1):
         """A sliced G-code: estimates, picture, saved copy; then it waits on the phone (preview) or is sent."""
         cfg = self.cfg
-        job["_gcode"] = gcode
-        with open(gcode, encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
-        block = ac.statistics_block(lines)
-        if block:
-            with open(gcode, "a", encoding="utf-8") as f:
-                f.write(block)
-        est = slicing.gcode_estimates(lines)
-        self.review_gcode(job, lines)
-        self.make_preview(job, gcode, lines)
-        job["_usage"] = library.filament_usage(lines)
-        price = library.cost(job["_usage"], self.library.prices())
-        summary = " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "",
-                                         library.money(price) if price is not None else "") if x)
-        job["_paint"] = ac.read_paint_info(lines)
-        grams = gcode_check._first_number(est.get("grams"))
-        job["_est"] = {"seconds": duration_seconds(est.get("time", "")), "grams": grams, "price": price}
+        summary = self.read_sliced(job, gcode)
         if job.get("_before"):
             job["delta"] = compare_estimates(job["_before"], job["_est"])
         self.save_to_library(job, summary)
@@ -1515,6 +1607,27 @@ class Jobs:
             return
         self._set(job, "Laminado", summary)
         self.send(job)
+
+    def read_sliced(self, job, gcode: str) -> str:
+        """Fills in the job from its G-code (review, picture, filament, colours) and adds what the cloud needs to it.
+        Returns its line for the phone: time, grams and cost."""
+        job["_gcode"] = gcode
+        with open(gcode, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+        block = ac.statistics_block(lines)
+        if block:
+            with open(gcode, "a", encoding="utf-8") as f:
+                f.write(block)
+        est = slicing.gcode_estimates(lines)
+        self.review_gcode(job, lines)
+        self.make_preview(job, gcode, lines)
+        job["_usage"] = library.filament_usage(lines)
+        price = library.cost(job["_usage"], self.library.prices())
+        job["_paint"] = ac.read_paint_info(lines)
+        grams = gcode_check._first_number(est.get("grams"))
+        job["_est"] = {"seconds": duration_seconds(est.get("time", "")), "grams": grams, "price": price}
+        return " · ".join(x for x in (est.get("time"), f"{est['grams']} g" if est.get("grams") else "",
+                                      library.money(price) if price is not None else "") if x)
 
     def review_gcode(self, job, lines=None):
         """Checks the G-code before printing (flow, outer wall speed, tipping, seam); the phone shows the findings."""
@@ -1865,6 +1978,8 @@ FAIL_EVERY = 90       # s between them with the failure watch on
 PHOTO_FRESH = 1200    # s a photo is shown for
 PHOTO_TIMEOUT = 45    # s to wait for the camera to send a frame
 ALBUMS = 5            # prints whose photos are kept
+WORK_DAYS = 30        # days the working copies (models received, G-code of old jobs) are kept
+ORCA_FRESH = 900      # s between Orca's print dialog and the print it sends
 SHORT = "⚠️ Filamento justo"  # start of the error the phone answers with "print anyway?"
 
 
@@ -2026,10 +2141,11 @@ EVENTS: list = []  # the notifications, for the Android app to show them itself:
 EVENTS_LOCK = threading.Lock()
 
 
-def add_event(text: str, picture: str = "", camera: bool = False) -> dict:
+def add_event(text: str, picture: str = "", camera: bool = False, controls: bool = False) -> dict:
     with EVENTS_LOCK:
         event = {"id": (EVENTS[-1]["id"] + 1) if EVENTS else 1, "t": int(time.time()), "text": text,
-                 "camera": bool(camera), "_picture": picture if picture and os.path.isfile(picture) else ""}
+                 "camera": bool(camera), "controls": bool(controls),
+                 "_picture": picture if picture and os.path.isfile(picture) else ""}
         EVENTS.append(event)
         del EVENTS[:-50]
     return event
@@ -2044,9 +2160,10 @@ def events_since(since: int) -> dict:
     return {"last": last, "events": items}
 
 
-def notify(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None):
+def notify(cfg: dict, text: str, picture: str = "", camera: bool = False, actions: list = None, controls: bool = False):
+    """controls: the app's notification also carries the buttons to pause and stop the print."""
     log(text)
-    add_event(text, picture, camera)
+    add_event(text, picture, camera, controls)
     if not cfg.get("ntfy_topic"):
         return
     try:
@@ -2174,11 +2291,13 @@ details summary{cursor:pointer;font-weight:600;margin-top:10px}
 <button class="sec" id="bup">Solo subir a la nube</button></div>
 <div id="msg" class="st" style="margin-top:8px"></div></div>
 <div class="card"><b>Trabajos</b><div id="jobs">—</div></div>
-<div class="card"><div id="queue"></div><details id="savedd" class="keep"><summary><b>⭐ Mis impresiones</b> <span id="savedn" class="st"></span></summary><div class="st" style="margin-top:4px">Lo que ya has laminado, para imprimirlo otra vez sin volver a laminar. Se guardan las últimas; las fijadas (📌) no se borran nunca.</div>
+<div class="card"><div id="queue"></div><details id="savedd" class="keep"><summary><b>⭐ Mis impresiones</b> <span id="savedn" class="st"></span></summary><div class="st" style="margin-top:4px">Lo que ya has laminado aquí o mandado desde OrcaSlicer, para imprimirlo otra vez sin volver a laminar. Se guardan las últimas; las fijadas (📌) no se borran nunca.</div>
 <input id="ssearch" placeholder="🔎 Buscar por nombre" oninput="drawSaved()" style="margin-top:8px;width:100%;box-sizing:border-box">
 <div id="saved" class="st">—</div></details></div>
 <div class="card" id="albumc" style="display:none"><b>🎞️ Así se imprimió</b><div class="st">Las fotos de la cámara (cada 5 min) de las últimas impresiones.</div>
-<select id="albsel" onchange="showAlbum()" style="margin-top:6px"></select><div id="album"></div></div>
+<select id="albsel" onchange="showAlbum()" style="margin-top:6px"></select>
+<img id="albimg" alt="" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block"><div id="albn" class="st"></div>
+<div class="btns" id="albbtns" style="margin-top:8px;max-width:420px"><button id="albplay" onclick="albPlay()">▶️ Play</button><button class="sec" id="albstop" onclick="albStop()" disabled>⏹️ Stop</button></div></div>
 <div class="card"><details id="spendd"><summary><b>💶 Filamento y gasto</b> <span id="spendnow" class="st"></span></summary>
 <div id="spend" class="st" style="margin-top:6px">—</div>
 <div class="st" style="margin-top:10px">Precio de cada material, en € por kilo (lo que te costó la bobina de 1 kg):</div>
@@ -2285,7 +2404,7 @@ const ST={1:'⏳ imprimiendo',2:'✅ terminada',3:'⏹️ cancelada',4:'⏳ desc
 let histPage=1,histItems=[];
 async function loadHist(p){p=p||1;try{const r=await fetch('/api/history?page='+p);const res=await jget(r);if(!r.ok)throw new Error(res.error);
  if(p==1&&histPage>1)return;histPage=p;histItems=p==1?res.items:histItems.concat(res.items);$('histmore').style.display=res.more?'':'none';const h=histItems;
- $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:'<span class=noimg>🖨️</span>'}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'⏳ preparando'}`+
+ $('hist').innerHTML=h.length?h.map(x=>`<div class=hist>${x.img?`<img src="${esc(x.img)}" loading=lazy>`:'<span class=noimg>🖨️</span>'}<div><b>${esc(x.name)}</b><br>${ST[x.status]||'⏳ preparando'}${x.reason?(x.reason=='a mano'?' ':': ')+esc(x.reason):''}`+
  `${x.end_time||x.create_time?' · '+new Date((x.end_time||x.create_time)*1000).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}${x.minutes?' · '+hm(x.minutes):''}${x.grams?' · '+String(x.grams).replace('.',',')+' g':''}${x.cost?' · '+esc(x.cost):''}</div></div>`).join(''):'Sin impresiones'}
  catch(e){$('hist').innerHTML='<span class=err>'+esc(e.message||e)+'</span>'}}
 const hm=m=>m<0?'':(m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min');
@@ -2471,10 +2590,15 @@ async function loadAlbums(){try{albums=(await jget(await fetch('/api/camera/albu
  $('albumc').style.display=albums.length?'':'none';if(!albums.length)return;const cur=$('albsel').value;
  $('albsel').innerHTML=albums.map(a=>`<option value="${esc(a.id)}">${esc(a.name||a.id)} · ${a.photos.length} fotos · ${day(a.photos[a.photos.length-1])}</option>`).join('');
  if(cur&&albums.some(a=>a.id==cur))$('albsel').value=cur;showAlbum()}
-function showAlbum(){clearInterval(albTimer);const a=albums.find(z=>z.id==$('albsel').value);if(!a)return;let i=0;
- const draw=()=>{const ts=a.photos[i];$('album').innerHTML=`<img src="/api/camera/albums/${encodeURIComponent(a.id)}/${ts}.jpg" style="width:100%;max-width:420px;border-radius:10px;margin-top:8px;display:block">`+
-  `<div class=st>${i+1}/${a.photos.length} · ${new Date(ts*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}</div>`;i=(i+1)%a.photos.length};
- draw();if(a.photos.length>1)albTimer=setInterval(draw,1200)}
+// Never plays by itself: it opens on the last photo (the finished print). Stop keeps the photo on screen, Play goes on
+// from it, and from the first one when it was the last.
+let albPos=0;const albCur=()=>albums.find(z=>z.id==$('albsel').value);
+function showAlbum(){albStop();const a=albCur();if(!a)return;$('albbtns').style.display=a.photos.length>1?'':'none';albDraw(a.photos.length-1)}
+function albDraw(i){const a=albCur(),ts=a.photos[albPos=i];$('albimg').src='/api/camera/albums/'+encodeURIComponent(a.id)+'/'+ts+'.jpg';
+ $('albn').textContent=`${i+1}/${a.photos.length} · ${new Date(ts*1000).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}`}
+function albPlay(){const a=albCur(),last=a.photos.length-1;albStop();$('albplay').disabled=true;$('albstop').disabled=false;
+ albDraw(albPos>=last?0:albPos+1);albTimer=setInterval(()=>{if(albPos<last)albDraw(albPos+1);if(albPos>=last)albStop()},1200)}
+function albStop(){clearInterval(albTimer);$('albplay').disabled=false;$('albstop').disabled=true}
 async function savedPost(id,a){const r=await fetch('/api/saved/'+encodeURIComponent(id)+'/'+a,{method:'POST'});const t=await jget(r);if(!r.ok)throw new Error(t.error);return t}
 async function reprint(id){try{await savedPost(id,'reprint');await loadJobs();$('jobs').scrollIntoView({behavior:'smooth'})}catch(e){alert(e.message||e)}}
 async function pinSaved(id,on){try{await savedPost(id,on?'pin':'unpin');loadSaved()}catch(e){alert(e.message||e)}}
@@ -2565,18 +2689,40 @@ MANIFEST = {"name": "Kobra 4", "short_name": "Kobra 4", "start_url": "/", "displ
 CAMERA_PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Cámara · Kobra 4</title>
 <style>html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif}
-#video{position:absolute;inset:0}#video video{object-fit:contain!important}
+#video{position:absolute;inset:0;transform-origin:0 0;touch-action:none}#video video{object-fit:contain!important}
+#zoom{position:absolute;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:5;display:none;gap:8px}
+#zoom button{background:#fffd;color:#111;border:0;border-radius:22px;min-width:44px;height:44px;padding:0 12px;font-size:1.1em;font-weight:600}
 #status{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;color:#ddd;text-align:center;line-height:1.5}
 #back{position:absolute;top:12px;left:12px;z-index:5;background:#fffd;color:#111;border:0;border-radius:20px;padding:10px 16px;font-size:1em;font-weight:600}
 .spinner{width:28px;height:28px;border:3px solid #555;border-top-color:#ddd;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}</style></head><body>
 <button id="back" onclick="location.href='/'">← Volver</button>
 <div id="video"></div><div id="status"><div class="spinner"></div></div>
+<div id="zoom"><button onclick="zoomBy(1/1.5)" aria-label="Alejar">−</button><button id="zoomn" onclick="zoomTo(1)" aria-label="Quitar el zoom">1×</button><button onclick="zoomBy(1.5)" aria-label="Acercar">+</button></div>
 <script>
 // The printer streams through Agora's WebRTC service; its web SDK (MIT) comes from a CDN, as in the fork's camera page
 const SDK=["https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.4/AgoraRTC_N-production.js","https://unpkg.com/agora-rtc-sdk-ng@4.24.4/AgoraRTC_N-production.js"];
 const box=document.getElementById('status');let client=null;
-function show(t){box.textContent=t||'';box.style.display=t?'flex':'none'}
+function show(t){box.textContent=t||'';box.style.display=t?'flex':'none';document.getElementById('zoom').style.display=t?'none':'flex'}
+// Zoom: two fingers, double tap, the buttons or the mouse wheel; one finger moves the enlarged picture
+const vbox=document.getElementById('video'),ZMAX=8,fingers=new Map();let Z=1,X=0,Y=0,moved=0,lastTap=null;
+function place(){const W=innerWidth,H=innerHeight,v=vbox.querySelector('video'),r=v&&v.videoWidth?v.videoWidth/v.videoHeight:16/9;
+ const w=Math.min(W,H*r),h=w/r;  // the picture without its black bars: its edges never come inside the screen
+ const lim=(p,size,full)=>{const bar=(full-size)/2*Z,s=size*Z;return s<=full?(full-s)/2-bar:Math.min(-bar,Math.max(full-s-bar,p))};
+ X=lim(X,w,W);Y=lim(Y,h,H);vbox.style.transform=`translate(${X}px,${Y}px) scale(${Z})`;
+ document.getElementById('zoomn').textContent=(Math.round(Z*10)/10+'').replace('.',',')+'×'}
+function zoomTo(z,x=innerWidth/2,y=innerHeight/2){z=Math.min(ZMAX,Math.max(1,z));X=x-(x-X)*z/Z;Y=y-(y-Y)*z/Z;Z=z;place()}
+function zoomBy(f,x,y){zoomTo(Z*f,x,y)}
+function grip(){const p=[...fingers.values()],n=p.length,x=p.reduce((s,q)=>s+q.x,0)/n,y=p.reduce((s,q)=>s+q.y,0)/n;
+ return {x,y,d:n>1?Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y):0}}
+vbox.addEventListener('pointerdown',e=>{if(!fingers.size)moved=0;try{vbox.setPointerCapture(e.pointerId)}catch(x){}fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(fingers.size>1)moved=99});
+vbox.addEventListener('pointermove',e=>{if(!fingers.has(e.pointerId))return;const a=grip();fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});const b=grip();
+ moved+=Math.hypot(b.x-a.x,b.y-a.y);X+=b.x-a.x;Y+=b.y-a.y;if(a.d>10&&b.d>10)zoomTo(Z*b.d/a.d,b.x,b.y);else place()});
+vbox.addEventListener('pointerup',e=>{if(!fingers.delete(e.pointerId)||fingers.size)return;const t={x:e.clientX,y:e.clientY,t:Date.now()};
+ if(moved>12){lastTap=null;return}
+ if(lastTap&&t.t-lastTap.t<350&&Math.hypot(t.x-lastTap.x,t.y-lastTap.y)<40){lastTap=null;zoomTo(Z>1.05?1:3,t.x,t.y)}else lastTap=t});
+vbox.addEventListener('pointercancel',e=>{fingers.delete(e.pointerId);lastTap=null});
+addEventListener('wheel',e=>zoomBy(e.deltaY<0?1.2:1/1.2,e.clientX,e.clientY),{passive:true});addEventListener('resize',place);
 function sdk(i){return new Promise((ok,ko)=>{if(window.AgoraRTC)return ok(window.AgoraRTC);if(i>=SDK.length)return ko();
  const s=document.createElement('script');s.src=SDK[i];s.onload=()=>ok(window.AgoraRTC);s.onerror=()=>sdk(i+1).then(ok,ko);document.head.appendChild(s)})}
 function b64(v){const b=atob(v),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}

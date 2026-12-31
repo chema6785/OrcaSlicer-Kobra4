@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -15,6 +16,9 @@ import slicing  # noqa: E402
 import homeassist  # noqa: E402
 
 homeassist.find_local = lambda timeout=1.5: ""  # a real Spoolman on this PC must not change the tests
+import orca_bridge  # noqa: E402
+ORCA_GCODES = orca_bridge.gcode_files
+orca_bridge.gcode_files = lambda: []  # nor what is sliced in a real OrcaSlicer
 
 
 class CloudHelpers(unittest.TestCase):
@@ -946,6 +950,12 @@ def binary_stl(path, tris):
 
 
 class CameraPhoto(unittest.TestCase):
+    def test_camera_page_has_zoom(self):
+        import k4server
+        page = k4server.CAMERA_PAGE
+        for part in ("zoomBy(1.5)", "zoomTo(1)", "'pointermove'", "touch-action:none"):
+            self.assertIn(part, page)
+
     def test_one_time_token_and_frame(self):
         import base64
         import k4server
@@ -1435,7 +1445,7 @@ class HomeAssistantTest(unittest.TestCase):
             spools=types.SimpleNamespace(account=lambda *a: order.append("grams")),
             spoolman_tick=lambda: None, publish_sensors=lambda: order.append("sensors"),
             camera_snapshot=unittest.mock.Mock(side_effect=OSError("camera")), picture_of=lambda name: "model.png",
-            queue_items=lambda: [])
+            queue_items=lambda: [], _first_layer_done=lambda job: False)
         jobs._watch_job = lambda job, last: k4server.Jobs._watch_job(jobs, job, last)
         job = {"id": 7, "name": "pieza"}
         with unittest.mock.patch.object(k4server, "resolve_printer", lambda *a: types.SimpleNamespace(id=1)), \
@@ -1565,6 +1575,36 @@ class HomeAssistantTest(unittest.TestCase):
                         homeassist.HomeAssistant(fake.url, fake.TOKEN).spoolman("GET", "/health")
         finally:
             fake.close()
+
+    def test_a_closed_kept_connection_repeats_a_state_but_never_grams(self):
+        import http.client
+        import homeassist
+        made = []
+
+        class Conn:
+            def __init__(self, *a, **k):
+                self.sock, self.sent = None, 0
+                made.append(self)
+
+            def request(self, *a, **k):
+                self.sock, self.sent = object(), self.sent + 1
+
+            def getresponse(self):
+                if self.sent > 1:  # closed by the server while it was idle
+                    raise http.client.RemoteDisconnected("Remote end closed connection without response")
+                return unittest.mock.Mock(status=200, read=lambda: b"{}")
+
+            def close(self):
+                self.sock = None
+        with unittest.mock.patch.object(homeassist.http.client, "HTTPSConnection", Conn):
+            ha = homeassist.HomeAssistant("https://ha.test", "tok")
+            ha.set_state("sensor.kobra4_x", 1)
+            ha.set_state("sensor.kobra4_x", 1)  # no error: sent again on a new connection
+            self.assertEqual(len(made), 2)
+            ha._ingress = ("/entry", "sess", homeassist.time.time())
+            with self.assertRaises(homeassist.HAOffline):
+                ha.spoolman("PUT", "/spool/1/use", {"use_weight": 5})
+            self.assertEqual(len(made), 2)
 
     @unittest.skipUnless(sys.platform == "win32", "WinHTTP is Windows only")
     def test_windows_tls_takes_over_when_openssl_fails(self):
@@ -1800,6 +1840,174 @@ class SpoolmanServer(V27Server):
             finally:
                 jobs.close()
                 fake.close()
+
+class V37Server(V27Server):
+    def test_why_a_print_was_cancelled(self):
+        import types
+        import k4server
+        for reason, status, want in (("User initiated", 3, "a mano"), ("0", 2, ""), (None, 3, ""), ("User initiated", 2, ""),
+                                     ("Foreign Object Detected. Check Print Area is Clean.", 3, "algo en la cama"),
+                                     ("Nozzle size mismatch, check nozzle settings", 3, "boquilla"),
+                                     ("Something new", 3, "Something new")):
+            job = {"id": 1, "printer_id": 9, "gcode_name": "x.gcode", "print_status": status, "reason": reason}
+            self.assertIn(want, ac.cancel_reason(job))
+            self.assertEqual(bool(want), bool(ac.cancel_reason(job)))
+            self.assertEqual(ac.project_summary(job).get("reason", ""), ac.latest_job([job], "9")["reason"])
+        jobs = types.SimpleNamespace(cfg={}, camera_snapshot=lambda album: "", picture_of=lambda name: "", queue_items=lambda: [])
+        texts = []
+        with unittest.mock.patch.object(k4server, "notify", lambda cfg, text, *a, **k: texts.append(text)):
+            for reason in ("a mano", "la cama no está limpia", ""):
+                k4server.Jobs._watch_job(jobs, {"id": 1, "name": "gato", "status": 3, "reason": reason}, (1, 1))
+        self.assertEqual(texts, ["⏹️ Impresión cancelada a mano: gato.",
+                                 "⏹️ Impresión cancelada: gato. Motivo: la cama no está limpia.",
+                                 "⏹️ Impresión cancelada o fallida: gato."])
+
+    def test_first_layer_notice_once_per_print(self):
+        import k4server
+        with tempfile.TemporaryDirectory() as d:
+            _, jobs = self.make(d)
+            try:
+                told, photos = [], []
+                jobs.first_layer_notice = lambda job: told.append(job["id"])
+                jobs._photo_later = photos.append
+                def see(job_id, layer, progress=0, status=1):
+                    jobs.photo_time = time.time()  # not yet time for the usual photo
+                    jobs._watch_job({"id": job_id, "name": "gato", "status": status, "layer": layer, "progress": progress}, None)
+                    time.sleep(0.02)
+                see("a", 40, 30)  # the server started with the print half done
+                see("a", -1, 35)  # a gap in what the cloud says
+                see("a", 45, 36)
+                self.assertEqual(told, [])
+                for layer in (-1, 0, 1, 1):
+                    see("b", layer, status=6 if layer < 0 else 1)
+                self.assertEqual(told, [])
+                for layer in (2, 3, 1, 4):
+                    see("b", layer)
+                self.assertEqual(told, ["b"])
+                jobs.cfg["first_layer_photo"] = False
+                see("c", 1)
+                see("c", 2)
+                self.assertEqual((told, photos), (["b"], []))
+
+                del jobs.first_layer_notice
+                photo = os.path.join(d, "foto.jpg")
+                with open(photo, "wb") as f:
+                    f.write(b"\xff\xd8")
+                start = k4server.events_since(-1)["last"]
+                jobs.camera_snapshot = lambda album: photo
+                jobs.first_layer_notice({"id": "b", "name": "gato"})
+                jobs.camera_snapshot = lambda album: ""
+                jobs.photo_time = 0
+                jobs.closed.set()  # no wait before giving up
+                jobs.first_layer_notice({"id": "b", "name": "gato"})
+                got = k4server.events_since(start)["events"]
+                self.assertEqual([(e["picture"], e["controls"], e["camera"]) for e in got], [(True, True, True), (False, True, True)])
+                self.assertIn("Mira la foto", got[0]["text"])
+                self.assertIn("No he podido", got[1]["text"])
+            finally:
+                jobs.close()
+
+    def test_old_working_copies_go_and_the_rest_stays(self):
+        with tempfile.TemporaryDirectory() as d:
+            k4server, jobs = self.make(d)
+            try:
+                work = jobs.cfg["work_dir"]
+                def put(*parts, days=0):
+                    path = os.path.join(work, *parts)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "wb") as f:
+                        f.write(b"x" * 10)
+                    when = time.time() - days * 86400
+                    os.utime(path, (when, when))
+                    if len(parts) > 2:
+                        os.utime(os.path.dirname(path), (when, when))
+                    return path
+                old = [put("entrada", "1", "a.stl", days=31), put("gcode", "1", "a.gcode", days=40), put("previews", "1.png", days=31)]
+                used = put("entrada", "2", "b.stl", days=90)
+                keep = [used, put("entrada", "3", "c.stl", days=29), put("fotos", "j1", "1.jpg", days=90),
+                        put("errores.log", days=90)]
+                saved = self.saved(jobs, d)
+                own = jobs.library.gcode_path(jobs.library.get(saved))
+                os.utime(own, (1, 1))
+                jobs.history.append({"id": "x", "_model": used})
+                self.assertEqual(jobs.clean_work(), 30)
+                self.assertEqual([p for p in old if os.path.exists(p)], [])
+                self.assertFalse(os.path.exists(os.path.dirname(old[0])))
+                self.assertEqual([p for p in keep + [own] if not os.path.exists(p)], [])
+                self.assertEqual(jobs.clean_work(), 0)
+                jobs.cfg["keep_gcode"] = True
+                kept = put("gcode", "9", "z.gcode", days=99)
+                self.assertEqual((jobs.clean_work(), os.path.exists(kept)), (0, True))
+            finally:
+                jobs.history.clear()
+                jobs.close()
+
+    @staticmethod
+    def sliced(path, grams):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("; HEADER_BLOCK_START\n; total layer number: 2\n; HEADER_BLOCK_END\nG1 X1 Y1 E1\n" +
+                    f"; filament used [g] = {grams}\n; total filament used [g] = {sum(map(float, grams.split(',')))}\n; estimated printing time (normal mode) = 1h 2m 3s\n"
+                    "; CONFIG_BLOCK_START\n; filament_type = PLA;PLA\n; filament_colour = #000000;#FF0000\n"
+                    '; print_settings_id = "0.20mm Standard @Anycubic Kobra 4 0.4 nozzle"\n; CONFIG_BLOCK_END\n')
+        return path
+
+    def test_which_gcode_orca_sent(self):
+        import orca_bridge
+        with tempfile.TemporaryDirectory() as d:
+            meta = os.path.join(d, "orcaslicer_model", "Wed_Dec_30", "17_56_29#1340#32", "Metadata")
+            one, two = (self.sliced(os.path.join(meta, f".1340.{i}.gcode"), g) for i, g in ((0, "12.34"), (1, "3.10, 9.90")))
+            self.sliced(os.path.join(meta, "otro.txt"), "12.34")
+            with unittest.mock.patch.object(tempfile, "gettempdir", lambda: d):
+                self.assertEqual(sorted(ORCA_GCODES()), [one, two])
+            self.assertEqual(orca_bridge.pick_gcode([one, two], 12.3412), one)
+            self.assertEqual(orca_bridge.pick_gcode([one, two, os.path.join(d, "no.gcode")], 13.0), two)
+            self.assertEqual(orca_bridge.pick_gcode([one, two], 11.5), "")  # two plates and neither fits: no guess
+            self.assertEqual(orca_bridge.pick_gcode([two], 11.5), two)  # the only plate, without part of the purge
+            self.assertEqual(orca_bridge.pick_gcode([two], 40), "")
+            os.utime(one, (1000, 1000))
+            again = self.sliced(os.path.join(meta, ".1340.7.gcode"), "12.34")  # sliced again: the newest
+            self.assertEqual(orca_bridge.pick_gcode([again, one, two], 12.34), again)
+
+    def test_print_sent_from_orca_stays_in_saved_prints(self):
+        with tempfile.TemporaryDirectory() as d:
+            k4server, jobs = self.make(d)
+            try:
+                jobs._sync_later = lambda delay=0: None
+                jobs._spending_cache = (time.time(), [])
+                jobs.printer_status = lambda max_age=8.0: {"slots": [{"slot": 1, "loaded": True, "type": "PLA", "color": "#000000"}]}
+                plate = self.sliced(os.path.join(d, "t", ".1.0.gcode"), "12.34")
+                with open(plate, "rb") as f:
+                    before = f.read()
+                self.assertTrue(jobs.orca_review({"gcode": plate})["ok"])
+                use = {"grams": [12.341], "map": [{"paint_index": 0, "ams_index": 0}]}
+
+                def send(name, ask=True):
+                    if ask:
+                        jobs.orca_check(use)
+                    running = threading.active_count()
+                    jobs.orca_sent({"name": name, "map": use["map"]})
+                    end = time.time() + 20
+                    while threading.active_count() > running and time.time() < end:
+                        time.sleep(0.02)
+                send("Peine v1.2")
+                items = jobs.library.listing()
+                self.assertEqual([(i["name"], i["label"], i["grams"], i["printed"]) for i in items],
+                                 [("Peine v1.2", "OrcaSlicer · 0.20mm Standard", 12.3, 1)])
+                self.assertIn("12.34 g", items[0]["summary"])
+                send("Peine v1.2")  # printed again: still one, counted twice
+                self.assertEqual([i["printed"] for i in jobs.library.listing()], [2])
+                send("pa_line_calib_mode")
+                send("Otra", ask=False)  # Orca's dialog did not ask before: no idea which plate it is
+                self.assertEqual(len(jobs.library.listing()), 1)
+                with open(plate, "rb") as f:
+                    self.assertEqual(f.read(), before)  # Orca's own file is only read
+                job = jobs.add_saved(jobs.library.listing()[0]["id"])
+                self.assertTrue(job["ready"])
+                self.assertEqual(os.path.basename(job["_gcode"]), "Peine v1.2.gcode")
+            finally:
+                jobs.close()
+
 
 class OrcaBridgeTest(V27Server):
     def test_review_for_the_orca_plugin(self):

@@ -135,7 +135,28 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v36 (2026-12-29)
+## Estado actual: v37 (2026-12-30)
+
+La v37 es la v36 más los botones Play y Stop de «Así se imprimió» (`albPlay`, `albStop` en `PAGE`): ya no se reproduce
+sola al abrir la página (chema6785, 2026-12-30). La app abre esa página, así que para eso basta con cambiar el .exe. Y además:
+- **Primera capa:** `_first_layer_done` (desde `_watch_job`, cada minuto) salta una vez por impresión cuando `curr_layer`
+  llega a 2, solo si antes se vio esa impresión en la primera; `first_layer_notice` manda la foto (`first_layer_photo` en
+  `config.json`, encendido). `controls` en `/api/events` → la app añade «Pausar» (`WidgetAction.ONLY_PAUSE`) y «Detener».
+- **Motivo de la cancelación:** campo `reason` del historial de la nube, en inglés (`ac.cancel_reason`; misma tabla en
+  `Cloud.java`). Vistos en 110 trabajos: `User initiated` (20), `Foreign Object Detected…` (5), `Nozzle size mismatch…` (3).
+- **Limpieza:** `clean_work` borra de `trabajo` (`entrada`, `gcode`, `previews`) lo que lleva `WORK_DAYS` sin tocarse.
+- **Lo mandado desde Orca va a Mis impresiones:** Orca no dice qué archivo manda, solo nombre (`sent`) y gramos (`check`,
+  justo antes). `orca_bridge.pick_gcode` busca el que gasta esos gramos entre los que Orca tiene laminados
+  (`%TEMP%\orcaslicer_model\*\*\Metadata\.*.gcode`, `PartPlate::get_tmp_gcode_path`) y los que revisó el plugin; si duda, no
+  guarda nada. En el historial, las de este fork y las del servidor salen con `source` `web`; `pcf` parece Slicer Next.
+- **«Remote end closed connection» cada hora (HA):** Nabu Casa cierra la conexión guardada si está parada (medido
+  2026-12-31: aguanta 100 s, a los 200 s ya no) y con la impresora parada `Publisher` manda cada 300 s. `set_state` repite
+  en una conexión nueva (`_http(repeat=True)`); los `PUT` de gramos siguen sin repetirse nunca.
+- **Zoom de la cámara:** en `CAMERA_PAGE` (`place`, `zoomTo`, eventos de puntero sobre `#video`), por CSS: la foto oculta
+  (`grab`) sale del vídeo sin zoom. La app usa la página del PC (y la copia para «sin PC»): basta con cambiar el .exe.
+- Sin probar aún con la impresora, con Orca ni con la app compilada.
+
+### Antes: v36
 
 La v36 es la v35 más el descuento de Spoolman arreglado (una impresión negra de 123 g no se restó). Eran dos fallos:
 - `Spools.account` daba por terminado cualquier `print_status` que no conocía. Entre mandar y precalentar, la Kobra 4

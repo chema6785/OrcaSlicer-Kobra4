@@ -178,8 +178,11 @@ class App:
         self.autopause_var = tk.BooleanVar(value=bool(self.cfg.get("fail_autopause")))
         ttk.Checkbutton(opts, text="Pausar sola si ve un fallo (nunca la detiene)", variable=self.autopause_var,
                         command=self.save).grid(row=7, column=0, columnspan=3, sticky="w", padx=24)
+        self.layer_var = tk.BooleanVar(value=bool(self.cfg.get("first_layer_photo", True)))
+        ttk.Checkbutton(opts, text="Avisar con una foto al terminar la primera capa", variable=self.layer_var,
+                        command=self.save).grid(row=8, column=0, columnspan=3, sticky="w", padx=6)
         ttk.Button(opts, text="Spoolman, Home Assistant y Thingiverse…", command=self.ha_options).grid(
-            row=8, column=0, columnspan=3, sticky="w", padx=6, pady=4)
+            row=9, column=0, columnspan=3, sticky="w", padx=6, pady=4)
         opts.columnconfigure(1, weight=1)
 
         ttk.Label(self.root, text=f"Kobra 4 Server v{k4server.VERSION} · creado por {k4server.CREATOR}",
@@ -236,9 +239,11 @@ class App:
         self.cfg["start_on_open"] = self.open_var.get()
         self.cfg["fail_watch"] = self.fail_var.get()
         self.cfg["fail_autopause"] = self.autopause_var.get()
+        self.cfg["first_layer_photo"] = self.layer_var.get()
         if getattr(self, "jobs", None):  # the running server reads these every time
             self.jobs.cfg["fail_watch"] = self.cfg["fail_watch"]
             self.jobs.cfg["fail_autopause"] = self.cfg["fail_autopause"]
+            self.jobs.cfg["first_layer_photo"] = self.cfg["first_layer_photo"]
         save_settings(self.cfg)
 
     def update_labels(self):

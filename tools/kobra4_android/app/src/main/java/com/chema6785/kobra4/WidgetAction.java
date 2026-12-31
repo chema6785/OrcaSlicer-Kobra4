@@ -11,13 +11,16 @@ import android.widget.Toast;
  * (⏹️ opens the app, which asks before stopping.) */
 public class WidgetAction extends BroadcastReceiver {
     static final String PAUSE = "com.chema6785.kobra4.PAUSE";
+    /** From a notification: always pauses (the widget's button resumes a paused print). */
+    static final String ONLY_PAUSE = "only_pause";
 
     @Override
     public void onReceive(Context context, Intent intent) {
         if (!PAUSE.equals(intent.getAction())) return;
         final Context c = context.getApplicationContext();
         final PendingResult result = goAsync();
-        final String action = Server.prefs(c).getBoolean("w_paused", false) ? "resume" : "pause";
+        final String action = !intent.getBooleanExtra(ONLY_PAUSE, false) && Server.prefs(c).getBoolean("w_paused", false)
+                ? "resume" : "pause";
         new Thread(() -> {
             String msg = control(c, action);
             new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(c, msg, Toast.LENGTH_LONG).show());

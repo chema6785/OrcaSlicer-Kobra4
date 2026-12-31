@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 36 · creado por **chema6785**.*
+*Versión 37 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -34,12 +34,16 @@ El PC tiene que estar encendido con Kobra 4 Server abierto: es quien lamina y ha
   token…" permite ponerlo a mano; los dos valen al momento, sin detener el servidor. "Cambiar…" busca
   `orca-slicer.exe` si está en otro sitio.
 - **Móvil:** la dirección, el QR, la contraseña y el acceso desde fuera de casa con Tailscale.
-- **Opciones:** nivelar la cama antes de cada impresión, carpeta vigilada, avisos de ntfy, arrancar con Windows e
-  iniciar el servidor al abrir.
+- **Opciones:** nivelar la cama antes de cada impresión, carpeta vigilada, avisos de ntfy, arrancar con Windows,
+  iniciar el servidor al abrir, vigilar fallos y avisar con una foto de la primera capa.
 - **Actividad:** lo que va pasando con cada trabajo.
 
 Si cierras la ventana con el servidor en marcha, sigue funcionando junto al reloj (clic derecho → Salir para cerrarlo).
 La configuración se guarda en `%APPDATA%\Kobra4Server`.
+
+**Limpieza (desde la v37):** los modelos que mandas y el G-code de cada trabajo son copias que se guardan en
+`%LOCALAPPDATA%\Kobra4Server\trabajo`. Al abrir el programa, y una vez al día, se borran las de más de 30 días. No toca
+*Mis impresiones*, las fotos ni tus archivos originales.
 
 ## La página del móvil
 
@@ -56,7 +60,8 @@ botón para **parar**.
 **📷 Cámara:** abre el vídeo en directo de la impresora. Va por la nube de Anycubic, así que necesita internet, y el
 navegador solo lo permite por **HTTPS**. En la app funciona siempre (en casa y fuera): la app la abre como página segura
 aunque el PC vaya por `http`. En el navegador, ábrela desde la dirección `https://….ts.net` de Tailscale (en la
-dirección `http://192.168…` de casa la página avisa de ello).
+dirección `http://192.168…` de casa la página avisa de ello). **Zoom (desde la v37):** acerca con dos dedos, con doble
+toque o con los botones **−** y **+** (hasta 8×); con un dedo mueves la imagen, y el botón del medio (**1×**) la deja entera.
 
 **☁️ Mi nube de Anycubic:** los archivos que tienes en tu nube (los subidos desde aquí con "Solo subir a la nube",
 desde Slicer Next o desde la app), con su miniatura, fecha, tamaño y el espacio usado. Los G-code se imprimen con
@@ -69,6 +74,9 @@ eliges la ranura de cada color si hace falta y pulsas *Imprimir* (o *A la nube*)
 fijes con **📌 Fijar** no se borran nunca, y **🗑️** borra una. También ves cuántas veces la has impreso y lo que cuesta.
 Están en `%LOCALAPPDATA%\Kobra4Server\guardados`. Arriba hay un **🔎 buscador**. Si tienes cuenta de Anycubic, cada
 una se sube también a tu nube (☁️), para imprimirla desde la app con el PC apagado; al borrarla se borra de la nube.
+Desde la v37 también queda aquí **lo que mandas a imprimir desde OrcaSlicer**, con el servidor abierto en ese PC (salen
+como «OrcaSlicer · …» y cuentan para las 30). Al repetirlas se nivela la cama o no según la casilla
+de *Opciones*. No se guardan las calibraciones, ni lo que mandes desde Slicer Next.
 
 **🧾 Cola:** con **➕ Cola** vas apuntando impresiones guardadas. Cuando acaba una, el aviso dice cuál es la siguiente;
 retira la pieza y pulsa **Cama libre → imprimir la siguiente** (nunca empieza sola).
@@ -101,7 +109,8 @@ usa en vez de los gramos escritos a mano (ver *Spoolman en el PC*):
 - La app guarda una copia del stock y la lista de la compra para verlas con el PC apagado.
 - Sin Spoolman todo sigue como antes.
 
-**🎞️ Así se imprimió:** las fotos de la cámara (cada 5 min) de las 5 últimas impresiones, pasando como un vídeo.
+**🎞️ Así se imprimió:** las fotos de la cámara (cada 5 min) de las 5 últimas impresiones. Se abre
+en la última foto; con **▶️ Play** pasan como un vídeo y con **⏹️ Stop** se queda en la que estés viendo.
 
 **💶 Filamento y gasto:** pon el precio por kilo de cada material (PLA, PETG, ABS…) y verás lo que cuesta cada pieza
 al laminarla, en *Trabajos* y en *Mis impresiones*. Arriba sale lo que llevas gastado este mes, y debajo los meses
@@ -350,13 +359,19 @@ Los modelos terminados pasan a `procesados/` o `fallidos/`.
 
 Te llega una notificación cuando un modelo termina de laminar, empieza a imprimirse, se sube a la nube o falla, y
 cuando **la impresión termina** o se cancela (lo comprueba cada minuto, también con impresiones lanzadas desde otro
-sitio).
+sitio). Si se cancela, el aviso y el historial dicen **el motivo** que da la impresora: cancelada a mano, algo en la
+cama, la boquilla no es la del archivo…
+
+**🧱 Primera capa (desde la v37):** cuando la impresora empieza la segunda capa te llega una **foto de la primera**,
+para ver si ha pegado bien sin levantarte. En la app, el aviso trae los botones **⏸️ Pausar** y **⏹️ Detener** (este
+pregunta antes); en ntfy, tócalo para abrir la página. Tarda hasta un minuto, y la foto lo que tarde la cámara (unos
+10 s). Se quita en *Opciones* → *Avisar con una foto al terminar la primera capa*.
+
 Funciona también fuera de casa, sin Tailscale.
 
 Los avisos de "laminado", "imprimiéndose" y "terminada" llevan la **imagen del modelo**, y tocarlos abre la página.
 Con Tailscale activado, los de impresión traen además el botón **📷 Ver cámara**, que abre el vídeo en directo.
-La foto de la cámara no puede ir en el aviso: la impresora solo emite vídeo en directo a un navegador abierto, y el
-PC no puede sacar una foto de él por su cuenta.
+Los de primera capa y "terminada" llevan la foto de la cámara (ver *Foto de la cámara*).
 
 1. Instala la app **ntfy** desde Google Play (es gratis).
 2. En la app, pulsa **+** y escribe un **tema** con un nombre que nadie pueda adivinar, por ejemplo

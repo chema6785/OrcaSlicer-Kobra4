@@ -185,9 +185,13 @@ public class KobraService extends Service {
             JSONArray h = Cloud.history(this);
             JSONObject last = h.length() > 0 ? h.getJSONObject(0) : null;
             if (last != null && !last.optBoolean("running")) {
-                title = (last.optBoolean("ok") ? "🎉 Terminada: " : "⏹️ Cancelada o fallida: ") + last.optString("name", job);
-                text = last.optBoolean("ok") ? "Ya puedes retirar la pieza (aviso desde la nube, con el PC apagado)."
-                        : "No ha llegado al final. Mira la impresora (aviso desde la nube, con el PC apagado).";
+                String reason = last.optString("reason");
+                boolean byHand = Cloud.BY_HAND.equals(reason);
+                title = (last.optBoolean("ok") ? "🎉 Terminada: " : byHand ? "⏹️ Cancelada a mano: "
+                        : reason.isEmpty() ? "⏹️ Cancelada o fallida: " : "⏹️ Cancelada: ") + last.optString("name", job);
+                text = (last.optBoolean("ok") ? "Ya puedes retirar la pieza" : byHand || reason.isEmpty()
+                        ? "No ha llegado al final. Mira la impresora" : "Motivo: " + reason)
+                        + " (aviso desde la nube, con el PC apagado).";
             }
         } catch (Exception ignored) {
         }
@@ -248,6 +252,17 @@ public class KobraService extends Service {
         if (e.optBoolean("camera")) {
             b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "📷 Ver cámara", openPage("/camera", (int) id + 100000))
                     .build());
+        }
+        if (e.optBoolean("controls")) {  // the photo of the first layer: pause, or stop (the app asks first)
+            Intent pause = new Intent(this, WidgetAction.class).setAction(WidgetAction.PAUSE).putExtra(WidgetAction.ONLY_PAUSE, true);
+            b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "⏸️ Pausar",
+                    PendingIntent.getBroadcast(this, (int) id + 200000, pause,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
+            Intent stop = new Intent(this, MainActivity.class).putExtra(MainActivity.EXTRA_STOP, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "⏹️ Detener",
+                    PendingIntent.getActivity(this, (int) id + 300000, stop,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
         }
         getSystemService(NotificationManager.class).notify((int) (1000 + id % 100000), b.build());
     }

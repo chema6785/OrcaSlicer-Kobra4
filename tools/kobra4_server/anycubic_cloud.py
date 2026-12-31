@@ -236,6 +236,23 @@ def camera_session(order_answer):
     return {k: agora[k] for k in keys}
 
 
+BY_HAND = "a mano"
+CANCEL_REASONS = (  # how the printer's `reason` for a cancelled job starts (always in English) -> what the user reads
+    ("user initiated", BY_HAND),
+    ("foreign object detected", "la impresora vio algo en la cama: comprueba que está limpia y sin piezas"),
+    ("nozzle size mismatch", "la boquilla que tiene puesta la impresora no es la del archivo: revisa su tamaño"),
+)
+
+
+def cancel_reason(project: dict) -> str:
+    """Why a job of the history was cancelled ("" when it was not, or the printer did not say). A reason that is not in
+    CANCEL_REASONS goes as the printer wrote it. Same table in Cloud.java."""
+    reason = str(project.get("reason") or "").strip()
+    if _int(project.get("print_status")) != 3 or reason in ("", "0"):
+        return ""
+    return next((text for start, text in CANCEL_REASONS if reason.lower().startswith(start)), reason)
+
+
 def project_summary(project: dict) -> dict:
     """A finished or running job for the history list. Only the fields the cloud sent are filled in."""
     name = str(project.get("gcode_name") or project.get("name") or "")
@@ -250,6 +267,8 @@ def project_summary(project: dict) -> dict:
             break
     if isinstance(project.get("img"), str) and project["img"].startswith("https://"):
         out["img"] = project["img"]
+    if cancel_reason(project):
+        out["reason"] = cancel_reason(project)
     return out
 
 
@@ -267,7 +286,7 @@ def latest_job(projects, printer_id: str):
         job = {"id": str(project.get("id") or ""), "name": str(project.get("gcode_name") or ""),
                "status": _int(project.get("print_status")), "paused": _int(project.get("pause")) != 0,
                "progress": _int(project.get("progress"), -1), "remain_minutes": _int(project.get("remain_time"), -1),
-               "layer": -1, "total_layers": -1}
+               "layer": -1, "total_layers": -1, "reason": cancel_reason(project)}
         settings = project.get("settings")
         if isinstance(settings, str):
             try:

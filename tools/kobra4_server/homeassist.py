@@ -268,10 +268,11 @@ class HomeAssistant:
                 self._ingress = (entry.rstrip("/"), session, time.time())
             return self._ingress[0], self._ingress[1]
 
-    def _http(self, req, timeout=20):
+    def _http(self, req, timeout=20, repeat=False):
         """Sends a urllib Request over one connection kept open between calls: through Nabu Casa every new
         connection is a new TLS handshake through its tunnel, and those are what fail now and then. Raises
-        urllib.error.HTTPError for an error status, OSError or http.client.HTTPException when the connection fails."""
+        urllib.error.HTTPError for an error status, OSError or http.client.HTTPException when the connection fails.
+        repeat: applying the request twice does no harm, so it may be sent again like a GET."""
         if self._native_on():
             return self._http_native(req, timeout)
         parts = urllib.parse.urlsplit(req.full_url)
@@ -296,7 +297,7 @@ class HomeAssistant:
                     self._conn = None
                     # A kept connection the server had closed meanwhile: once more on a new one, unless a change
                     # may have got there (it must never be applied twice)
-                    if kept and not fresh and (not sent or req.get_method() == "GET"):
+                    if kept and not fresh and (not sent or repeat or req.get_method() == "GET"):
                         continue
                     if not sent and self._go_native(sys.exc_info()[1]):  # the TLS handshake failed: Windows' TLS
                         break
@@ -362,7 +363,8 @@ class HomeAssistant:
                                      headers={"Authorization": f"Bearer {self.token}",
                                               "Content-Type": "application/json", "User-Agent": "Kobra4Server"})
         try:
-            return self._http(req)
+            # With the printer idle this goes out every EVERY s, and by then the kept connection may be closed
+            return self._http(req, repeat=True)
         except urllib.error.HTTPError as e:
             raise HAError(f"Home Assistant respondió {e.code}" + (" (¿token?)" if e.code == 401 else ""))
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:

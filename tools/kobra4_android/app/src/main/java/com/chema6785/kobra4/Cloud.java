@@ -416,7 +416,20 @@ final class Cloud {
     /** A status that is not documented: the printer levels and calibrates before preheating (anycubic_cloud.job_state). */
     private static boolean preparing(int status) { return running(status) && status != 1 && (status < 4 || status > 6); }
 
-    /** The printer's last jobs, newest first: [{"name", "state", "ok", "t", "progress"}]. */
+    static final String BY_HAND = "a mano";
+
+    /** Why a job was cancelled, "" when it was not or the printer did not say (anycubic_cloud.cancel_reason). */
+    private static String cancelReason(JSONObject project) {
+        String reason = project.isNull("reason") ? "" : project.optString("reason").trim();
+        if (num(project.opt("print_status"), 0) != 3 || reason.isEmpty() || reason.equals("0")) return "";
+        String low = reason.toLowerCase(java.util.Locale.ROOT);
+        if (low.startsWith("user initiated")) return BY_HAND;
+        if (low.startsWith("foreign object detected")) return "la impresora vio algo en la cama: comprueba que está limpia y sin piezas";
+        if (low.startsWith("nozzle size mismatch")) return "la boquilla que tiene puesta la impresora no es la del archivo: revisa su tamaño";
+        return reason;
+    }
+
+    /** The printer's last jobs, newest first: [{"name", "state", "ok", "t", "progress", "reason"}]. */
     static JSONArray history(Context c) throws CloudException {
         try {
             String id = printer(c).optString("id");
@@ -429,8 +442,10 @@ final class Cloud {
                 boolean running = running(st);
                 int t = num(pr.opt("end_time"), 0);
                 if (t <= 0) t = num(pr.opt("create_time"), 0);
-                out.put(new JSONObject().put("name", pr.optString("gcode_name").replaceAll("(?i)\\.gcode$", ""))
-                        .put("state", running ? (preparing(st) ? "preparando" : "en marcha") : st == 2 ? "terminada" : "cancelada o fallida")
+                String reason = cancelReason(pr);
+                String cancelled = reason.isEmpty() ? "cancelada o fallida" : BY_HAND.equals(reason) ? "cancelada a mano" : "cancelada: " + reason;
+                out.put(new JSONObject().put("reason", reason).put("name", pr.optString("gcode_name").replaceAll("(?i)\\.gcode$", ""))
+                        .put("state", running ? (preparing(st) ? "preparando" : "en marcha") : st == 2 ? "terminada" : cancelled)
                         .put("ok", st == 2).put("running", running).put("t", t).put("progress", num(pr.opt("progress"), -1))
                         .put("image", pr.optString("img", "").startsWith("https://") ? pr.optString("img") : ""));
             }

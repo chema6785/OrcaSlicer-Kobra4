@@ -8,9 +8,13 @@ the password of the phone page never has to be typed into Orca. The file goes aw
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import secrets
+import tempfile
+
+import library
 
 FILE_NAME = "orca_bridge.json"
 HEADER = "X-Kobra4-Token"
@@ -69,6 +73,40 @@ def grams_of(body: dict) -> list:
         except (TypeError, ValueError):
             out.append(0.0)
     return out
+
+
+def gcode_files() -> list:
+    """The G-code OrcaSlicer keeps of the sliced plates of its open projects (PartPlate::get_tmp_gcode_path)."""
+    return glob.glob(os.path.join(glob.escape(tempfile.gettempdir()), "orcaslicer_model", "*", "*", "Metadata",
+                                  ".*.gcode"))
+
+
+def total_grams(path: str) -> float:
+    """The filament a G-code takes: Orca writes it near the end, so only the tail is read."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - 400_000))
+        lines = f.read().decode("utf-8", errors="replace").splitlines()
+    return sum(u["grams"] for u in library.filament_usage(lines))
+
+
+def pick_gcode(paths: list, grams: float) -> str:
+    """Which of the G-codes is the print Orca just sent: the one that takes the grams its print dialog told (the newest,
+    if several do). "" when in doubt: another plate saved under this print's name would print the wrong thing."""
+    found = []
+    for path in {os.path.normcase(os.path.abspath(p)): p for p in paths}.values():
+        try:
+            takes = total_grams(path)
+            if takes > 0:
+                found.append((abs(takes - grams), os.path.getmtime(path), path))
+        except OSError:
+            continue
+    close = [f for f in found if f[0] <= max(0.05, grams * 0.005)]
+    if close:
+        best = min(f[0] for f in close)
+        return max((f for f in close if f[0] <= best + 0.02), key=lambda f: f[1])[2]
+    # Several filaments: the dialog's total may leave out part of the purge. Only safe with a single sliced plate.
+    return found[0][2] if len(found) == 1 and found[0][0] <= grams * 0.25 else ""
 
 
 def slot_lines(slots: list, need: dict) -> list:
