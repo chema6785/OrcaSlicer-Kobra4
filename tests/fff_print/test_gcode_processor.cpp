@@ -193,7 +193,6 @@ TEST_CASE("A belt start G-code purge line does not take the belt advance as its 
         "G1 X0 E75\n";           // prime line 2
 
     GCodeProcessor processor;
-    processor.set_machine(Machine::from_bambu_flag(false));
     processor.apply_config(FullPrintConfig{});
     // G92 Z0 runs the time estimate, which needs the dummy first move
     processor.initialize_result_moves();

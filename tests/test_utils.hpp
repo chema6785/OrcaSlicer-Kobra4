@@ -204,13 +204,12 @@ private:
     boost::filesystem::path m_previous;
 };
 
-// Restores the log level, and clears any --debug level, on scope exit.
+// Restores the log level on scope exit.
 struct ScopedLoggingLevel
 {
     const unsigned int level = Slic3r::get_logging_level();
     ~ScopedLoggingLevel()
     {
-        Slic3r::set_command_line_logging_level(std::nullopt);
         Slic3r::set_logging_level(level);
     }
 };

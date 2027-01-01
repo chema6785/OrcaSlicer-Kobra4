@@ -1962,6 +1962,15 @@ TEST_CASE("Sharp inner corners leave no tiny loops where Arachne walls cross (#4
     CHECK(tiny_walls(true) == 0);
 }
 
+// How many regions of the layer hold walls: one in each group of regions that share them.
+static int wall_groups(const Layer &layer)
+{
+    int groups = 0;
+    for (const LayerRegion *region : layer.regions())
+        groups += ! region->perimeters.empty();
+    return groups;
+}
+
 // The small support perimeter speed changes only the speed of supports, so a modifier that sets it and nothing else
 // leaves the walls of the part shared.
 TEST_CASE("A modifier that changes only the small support perimeter speed leaves the walls shared", "[Perimeters]")
