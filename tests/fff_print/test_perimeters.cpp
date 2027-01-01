@@ -472,6 +472,24 @@ TEST_CASE("Only one wall on top surfaces keeps the top fill off the inner wall b
 
 namespace {
 
+// One object made of the given parts, sliced.
+Print &object_of_parts(Print &print, Model &model, const DynamicPrintConfig &config, std::vector<TriangleMesh> parts)
+{
+    ModelObject *object = model.add_object();
+    object->name = "parts.stl";
+    for (TriangleMesh &part : parts)
+        object->add_volume(std::move(part), ModelVolumeType::MODEL_PART, false);
+    object->add_instance();
+    object->ensure_on_bed();
+
+    print.auto_assign_extruders(object);
+    print.apply(model, config);
+    print.validate();
+    print.set_status_silent();
+    print.process();
+    return print;
+}
+
 // A 40x20x5 base carrying 1mm tall blocks of the given outlines.
 Print &base_with_blocks(Print &print, Model &model, const DynamicPrintConfig &config, const std::vector<BoundingBoxf> &blocks)
 {
