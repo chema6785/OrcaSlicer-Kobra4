@@ -490,6 +490,10 @@ void WebView::LoadUrl(wxWebView * webView, wxString const &url)
 
 bool WebView::RunScript(wxWebView *webView, wxString const &javascript)
 {
+    // A web view whose page is not created yet has nothing to run the script in.
+    if (webView == nullptr || webView->GetNativeBackend() == nullptr)
+        return false;
+
     if (Slic3r::GUI::wxGetApp().app_config->get("internal_developer_mode") == "true"
             && javascript.find("studio_userlogin") == wxString::npos)
         wxLogMessage("Running JavaScript:\n%s\n", javascript);

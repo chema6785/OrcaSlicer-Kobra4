@@ -168,6 +168,7 @@ TEST_CASE("Non-belt start G-code moves keep the first-layer Z in the processor",
     CHECK_THAT(result.moves[first_extrude - 1].position.z(), WithinAbs(0.3, 1e-3));
 }
 
+<<<<<<< HEAD
 TEST_CASE("A belt start G-code purge line does not take the belt advance as its height", "[GCodeProcessor][belt][Regression]")
 {
     // IdeaFormer IR3 V2 start G-code. On a belt, Z is belt travel, not a layer height.
@@ -219,6 +220,8 @@ TEST_CASE("A belt start G-code purge line does not take the belt advance as its 
     }
 }
 
+=======
+>>>>>>> parent of 6536ed322e (Fix: belt start G-code purge line drawn as a wide slab in the preview (#18749))
 TEST_CASE("Object labels of every style give the moves their object id", "[GCodeProcessor]")
 {
     // the label styles do not depend on the printer kind, and the static flag is whatever the

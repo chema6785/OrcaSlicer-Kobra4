@@ -25,6 +25,7 @@
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/Surface.hpp"
+#include <fstream>
 #include <limits>
 #include <string>
 #include <utility>
@@ -574,7 +575,10 @@ TEST_CASE("Only one wall on top surfaces leaves no other fill inside the top sur
         { "sparse_infill_line_width",        0.45 },
         { "infill_wall_overlap",             "15%" },
     });
-    Model handy_model = Model::read_from_file(std::string(PROFILES_DIR) + "/../handy_models/OrcaToleranceTest.drc");
+    const std::string handy_model_path = std::string(PROFILES_DIR) + "/../handy_models/OrcaToleranceTest.drc";
+    if (! std::ifstream(handy_model_path).good())
+        SKIP("The Orca Tolerance Test model is not available in this build");
+    Model handy_model = Model::read_from_file(handy_model_path);
     REQUIRE(! handy_model.objects.empty());
     Print print;
     Model model;
