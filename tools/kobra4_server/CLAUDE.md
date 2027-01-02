@@ -72,8 +72,8 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
 - `live_video.py` — vídeo de esa cámara con go2rtc (ver *Estado actual*). Para cambiar de versión, cambia `VERSION` y las dos huellas a la vez.
 - `failwatch.py` — vigilancia de fallos: la página de la cámara manda, en la segunda línea del cuerpo de
   `/api/camera/frame`, una copia gris 64×36 (Python no decodifica JPEG). Recorta la cama (la cámara la ve de lado,
-  arriba a la izquierda, moviéndose en horizontal), alinea con la foto de hace 3 y busca el bloque más cambiado / con
-  más textura; avisa con 2 fotos seguidas en el mismo sitio. Opciones `fail_watch` (foto cada `FAIL_EVERY`) y
+  arriba a la izquierda, moviéndose en horizontal), alinea con las `HISTORY` (6) últimas fotos normales, se queda con la más parecida y
+  busca el bloque más cambiado / con más textura; avisa con 2 fotos seguidas en el mismo sitio (3 si solo es un cambio). Opciones `fail_watch` (foto cada `FAIL_EVERY`) y
   `fail_autopause` (solo pausa, nunca detiene). Botones de ntfy con clave de un uso (`/api/failwatch?t=`). Cada foto
   deja sus medidas en `trabajo/fotos/<job>/vigilancia.jsonl`: úsalas para reajustar con fallos reales.
 - `nfc_spools.py` + `../kobra4_android/.../AceTag.java` — la app lee la etiqueta RFID de las bobinas Anycubic
@@ -140,7 +140,30 @@ con ACE 2 Pro** desde el móvil: la página del móvil manda modelos, el PC los 
   `VERSION`. La clave fija de firma (para que cada APK se instale encima de la anterior) está en los secretos de GitHub
   `KOBRA4_KEYSTORE` (base64 de un PKCS12, alias `kobra4`) y `KOBRA4_KEYSTORE_PASSWORD`; nunca se sube al repositorio.
 
-## Estado actual: v42 (2026-12-31), en `main`
+## Estado actual: v43 (2027-01-01), subida a `main`, en pruebas
+
+La v43 arregla avisos falsos de la vigilancia (4 el 2027-01-01, todos «pieza movida»): comparaba con una sola foto (la de hace 3)
+y con una pieza grande y clara la cama parada en otro sitio parecía un cambio. Ahora, la más parecida de las 6 últimas. Repetido
+con las 108 fotos grises guardadas de 5 impresiones: 0 avisos (antes 4); marañas simuladas, 111 de 117; pieza perdida
+simulada, 3 de 9 (antes 4): el punto débil. Con 8 o más fotos la pieza perdida se parece a la cama vacía del principio. Ojo: las
+fotos del álbum pueden ser de la Dafang; lo que juzga la vigilancia es el campo `gray` de `vigilancia.jsonl` (cámara de la impresora).
+
+También en la v43, **plugin de Orca 1.1.2**: `fix_slots` aplica los arreglos solo a las ranuras de la pieza (`slots` en la respuesta de
+`orca_review`, `gcode_check.used_slots`), porque cambiar de perfil con cambios sin guardar hace que Orca pregunte; `_state["stale"]` avisa de
+que el G-code es de antes del arreglo.
+
+También en la v43, **✂️ recorte de los avisos**: la zona se marca en `/localcam` (`cut`, `cutSave` → `POST /api/localcam/view`) y se
+guarda en `guardados/camara_local_zona.json` en fracciones, con la cámara a la que pertenece (`LocalCamera.view`, `set_view`).
+`Jobs.notice_photo` recorta con Pillow solo para `notify` (`camara_recorte.jpg`) y solo si la foto es de la cámara local; sin
+zona, sin Pillow o con `moved` (una flecha), la foto entera.
+
+**Vigilar también con la Dafang: probado y descartado (2027-01-01).** Mismo método, solo con la zona de la cama (polígono en
+fracciones: .47,.60 .70,.56 1,.80 1,1 .27,1 .28,.69) y 121 fotos: nunca sospecha a la vez que la de la impresora en fotos normales,
+pero con 5 ajustes vio 0 de 20 marañas dibujadas (blancas sobre una pieza blanca: el caso difícil) y 0–1 de 10 piezas perdidas
+(la cama vacía de otra impresión; la cámara de la impresora, 7 de 11). Exigir las dos anularía la vigilancia. Haría falta otro
+método (en color o con un modelo entrenado) y fotos de fallos reales.
+
+### Antes: v42 (2026-12-31), en `main`
 
 La v42 abre la cámara que hizo la foto al tocarla: `photo_from` → `photo_page` en `/api/printer` (página y widget) y
 `camera_page(cfg)` en los avisos (`camera_page` del evento y botón de ntfy). El widget y los avisos necesitan la app v42.

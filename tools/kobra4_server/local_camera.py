@@ -19,6 +19,8 @@ import hashlib
 import hmac
 import http.client
 import ipaddress
+import json
+import os
 import re
 import secrets
 import socket
@@ -38,6 +40,7 @@ FRESH = 0.8            # several phones looking share a photo this new
 PHOTO_PATH = "/cgi-bin/currentpic.cgi"
 COMMANDS = {"left": "motor_left", "right": "motor_right", "up": "motor_up", "down": "motor_down",
             "night_on": "night_mode_on", "night_off": "night_mode_off"}
+MOVES = ("left", "right", "up", "down")
 
 
 class CameraError(Exception):
@@ -388,6 +391,17 @@ def set_up(old: dict, ip: str, user: str, password: str, accept_certificate: boo
     return settings
 
 
+def clean_view(view) -> list:
+    """Four fractions of the picture, [left, top, right, bottom], a tenth of it at least."""
+    if not isinstance(view, list) or len(view) != 4 or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                                                           or not 0 <= v <= 1 for v in view):
+        raise CameraError("Recuadro no válido.")
+    x0, y0, x1, y1 = (round(float(v), 4) for v in view)
+    if x1 - x0 < 0.1 or y1 - y0 < 0.1:
+        raise CameraError("El recuadro es demasiado pequeño.")
+    return [x0, y0, x1, y1]
+
+
 class LocalCamera:
     """The camera for the server. cfg["local_camera"] is read every time: the window can change it while running."""
 
@@ -439,6 +453,61 @@ class LocalCamera:
 
     _of: dict = {}
 
+    # ---- The printer's part of the picture, for the notices ----
+    # Marked once by the user on the camera page: fractions of the picture, kept with the camera they were marked on.
+
+    def _view_path(self) -> str:
+        return os.path.join(self.cfg["saved_dir"], "camara_local_zona.json")
+
+    def _view_of(self) -> list:
+        return [str(self.settings.get(k) or "") for k in ("kind", "ip", "photo")]
+
+    @property
+    def view(self) -> dict:
+        """{"view": [x0, y0, x1, y1], "moved": bool}, or {} when none was marked for this camera."""
+        try:
+            with open(self._view_path(), encoding="utf-8") as f:
+                saved = json.load(f)
+            if saved["camera"] != self._view_of():
+                return {}
+            return {"view": clean_view(saved["view"]), "moved": bool(saved.get("moved"))}
+        except (OSError, ValueError, KeyError, TypeError, CameraError):
+            return {}
+
+    def set_view(self, view, moved: bool = False) -> dict:
+        """view None: the notices carry the whole photo."""
+        path = self._view_path()
+        if view is None:
+            if os.path.isfile(path):
+                os.remove(path)
+            return {}
+        if not self.gives_photos:
+            raise CameraError("La cámara local no da fotos.")
+        view = clean_view(view)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"camera": self._view_of(), "view": view, "moved": moved}, f)
+        os.replace(path + ".tmp", path)
+        return {"view": view, "moved": moved}
+
+    def crop(self, source: str, target: str) -> str:
+        """Writes the marked part of a photo of this camera to target. The path to show: source itself when nothing is
+        marked, the camera was moved since, or there is no Pillow."""
+        marked = self.view
+        if not marked or marked["moved"]:
+            return source
+        try:
+            from PIL import Image
+            with Image.open(source) as img:
+                w, h = img.size
+                x0, y0, x1, y1 = marked["view"]
+                part = img.convert("RGB").crop((round(x0 * w), round(y0 * h), round(x1 * w), round(y1 * h)))
+            part.save(target + ".tmp", "JPEG", quality=90)
+            os.replace(target + ".tmp", target)
+            return target
+        except (ImportError, OSError, ValueError):
+            return source
+
     def command(self, name: str) -> dict:
         """Moves the camera or switches night vision: only COMMANDS, and never sent twice."""
         action = COMMANDS.get(name) if isinstance(name, str) else None
@@ -446,5 +515,8 @@ class LocalCamera:
             raise CameraError("Orden no permitida para la cámara local.")
         if self.ready and not self.moves:
             raise CameraError("Esta cámara no se puede mover desde aquí.")
+        marked = self.view if name in MOVES else {}
+        if marked and not marked["moved"]:  # first: an order with no answer may have moved it too
+            self.set_view(marked["view"], moved=True)
         self._run(lambda settings: _get(settings, "/cgi-bin/action.cgi?cmd=" + action, 65536))
-        return {"ok": True}
+        return {"ok": True, "moved": bool(marked)}

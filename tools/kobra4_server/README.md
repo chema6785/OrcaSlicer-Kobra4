@@ -1,6 +1,6 @@
 # Kobra 4 Server: imprime desde el móvil
 
-*Versión 42 · creado por **chema6785**.*
+*Versión 43 · creado por **chema6785**.*
 
 Manda modelos desde el móvil (o desde una carpeta sincronizada) y deja que el PC los lamine con este fork y los envíe a
 la Kobra 4 por Anycubic Cloud. También puedes seguir la impresión, pausarla o detenerla desde el móvil.
@@ -267,6 +267,12 @@ la cámara responde con una foto. Al recargar la página del móvil aparece **�
   Déjala bien colocada y no la muevas mientras imprime; a oscuras, activa su visión nocturna. La **vigilancia de fallos**
   sigue siempre con la cámara de la impresora.
 
+- **✂️ Solo la impresora en los avisos** (desde la v43): en **📹 Cámara local** toca **✂️**, arrastra el dedo para dejar la
+  impresora dentro de un recuadro y pulsa **Guardar**. Las fotos de esta cámara en los avisos (app y ntfy) llevan solo esa
+  parte: se ve más grande y no se manda el resto de la habitación. La página, el álbum y la foto que se abre al tocar el aviso
+  siguen enteras. Se marca una vez; si mueves la cámara con las flechas, los avisos vuelven a la foto entera hasta que marques
+  otra vez. Si la mueves con la mano, márcala tú de nuevo.
+
 El móvil nunca habla con la cámara: lo hace el PC, que tiene que estar encendido y en su misma red. La contraseña se
 guarda cifrada con tu usuario de Windows (si copias la configuración a otro PC, escríbela otra vez) y no sale en los
 registros ni en la página. El certificado de la cámara es autofirmado: el programa recuerda el de la primera vez y, si
@@ -434,8 +440,8 @@ En la app de ntfy puedes cambiar el sonido y la prioridad de ese tema.
 ## Vigilancia de fallos (cámara)
 
 Con **"Vigilar fallos con la cámara"** en las opciones, mientras imprime el PC saca una foto cada 90 s (en vez de cada
-5 min) y la compara con las anteriores de la misma impresión. Si ve **una maraña de hilos** o **un cambio grande que
-se queda en el mismo sitio de la cama** (pieza despegada o movida) en dos fotos seguidas, te avisa con la foto y los
+5 min) y la compara con las anteriores de la misma impresión. Si ve **una maraña de hilos** (dos fotos seguidas) o **un cambio grande que
+se queda en el mismo sitio de la cama** (pieza despegada o movida; tres fotos seguidas) te avisa con la foto y los
 botones **⏸️ Pausar** e **Ignorar** (en ntfy, con Tailscale activado; en la página, en la tarjeta de la impresora).
 *Ignorar* lo hace menos estricto para el resto de esa impresión. Con **"Pausar sola si ve un fallo"** pausa sin
 preguntar (nunca detiene: decides tú al ver la foto).
@@ -443,7 +449,9 @@ preguntar (nunca detiene: decides tú al ver la foto).
 **Experimental.** Probada solo con la foto real de tu cámara transformada (cama movida, cabezal, luz) y fallos
 dibujados encima: en esa simulación avisó en ~1 de cada 3 fallos y dio una falsa alarma en ~1 de cada 10 tramos de 12
 fotos normales. No había fotos de fallos reales para ajustarla. Desde la v39 no mira la
-habitación que se ve junto a la cama con piezas altas (daba falsas alarmas). Por eso por defecto solo avisa y no pausa.
+habitación que se ve junto a la cama con piezas altas (daba falsas alarmas). Desde la v43 compara con las 6 últimas fotos
+normales y no con una sola: con piezas grandes y claras, el ir y venir de la cama parecía una pieza movida. Una pieza que
+se suelta entera puede escapársele. Por eso por defecto solo avisa y no pausa.
 
 Es una comparación de imágenes sencilla, sin inteligencia artificial: mira solo la zona de la cama (arriba a la
 izquierda de la imagen de la Kobra 4), ignora los primeros minutos y no avisa por una sola foto rara. Puede fallar:
@@ -581,7 +589,10 @@ tus bandas VFA, capas sin tiempo para enfriar, primera capa, temperatura, hilos 
 - **Uso:** cada vez que laminas sale un aviso de Orca («Revisión Kobra 4: todo bien» o los avisos). **Ver revisión**
   (o lanzar el plugin desde el menú) abre un panel a la derecha con todas las revisiones.
 - **Aplicar arreglos:** escribe los ajustes propuestos en el perfil de proceso o de filamento que estás editando (sin
-  guardarlo, como si lo cambiaras a mano); vuelve a laminar para ver el resultado.
+  guardarlo, como si lo cambiaras a mano); vuelve a laminar para ver el resultado. Desde la versión 1.1.2 del plugin (con
+  Kobra 4 Server v43) solo cambia los filamentos que usa la pieza. Si usa varios con perfiles distintos, Orca pregunta
+  al pasar de uno a otro: **Guardar** conserva el arreglo en el primero; **Transferir** lo quita de ahí.
+- **Revisar otra vez** mira el mismo G-code: si es de antes de aplicar un arreglo, el panel avisa de que hay que laminar.
 - La revisión la hace Kobra 4 Server (`POST /api/orca/review` del puente): con el servidor cerrado, el aviso lo dice.
   Toma como referencia los ajustes con los que Orca laminó (van dentro del G-code), y tus bandas VFA y datos de
   material de la página. No mira los soportes que faltan (eso necesita el modelo, no el G-code).

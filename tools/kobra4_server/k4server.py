@@ -55,7 +55,7 @@ import preview  # noqa: E402
 import slicing  # noqa: E402
 from viewer import VIEWER_JS  # noqa: E402
 
-VERSION = "42"
+VERSION = "43"
 CREATOR = "chema6785"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -340,6 +340,12 @@ class Jobs:
         """The printer camera's last photo taken only for the failure watch."""
         return os.path.join(self.cfg["work_dir"], "camara_vigilancia.jpg")
 
+    def notice_photo(self, picture: str) -> str:
+        """What a notice shows of a photo: only the printer, when it is the local camera's and the user marked it."""
+        if not picture or picture != self.photo_path() or getattr(self, "photo_from", "") != "/localcam":
+            return picture
+        return self.local_camera.crop(picture, os.path.join(self.cfg["work_dir"], "camara_recorte.jpg"))
+
     def near_path(self) -> str:
         """The last photo's close-up around the nozzle (small prints are a few pixels in the whole picture)."""
         return os.path.join(self.cfg["work_dir"], "camara_cerca.jpg")
@@ -615,7 +621,7 @@ class Jobs:
                     self.control("pause")
                     self.fail_alert["paused"] = True
                     notify(self.cfg, f"⏸️ Pausada sola: posible fallo ({why}) en {name}. Mira la foto; reanúdala desde "
-                                     "el móvil si está bien.", self.photo_path(), camera=True,
+                                     "el móvil si está bien.", self.notice_photo(self.photo_path()), camera=True,
                            page=self.photo_page(job_id))
                     return result
                 except Exception as e:
@@ -626,7 +632,7 @@ class Jobs:
                 link = f"{base}/api/failwatch?t={self.fail_alert['token']}&op="
                 actions = [("⏸️ Pausar", link + "pause"), ("Ignorar", link + "ignore")]
             notify(self.cfg, f"🍝 ¿Fallo en la impresión? Parece una {why} en {name}. Mira la foto: pausa o ignora.",
-                   self.photo_path(), camera=True, actions=actions, page=self.photo_page(job_id))
+                   self.notice_photo(self.photo_path()), camera=True, actions=actions, page=self.photo_page(job_id))
             return result
         except Exception as e:
             log_exception("vigilancia de fallos", e)
@@ -1064,7 +1070,7 @@ class Jobs:
         checks = gcode_check.review(lines, settings["vfa_bands"], settings["materials"], {})
         fix = {k: str(v) for k, v in gcode_check.fixes(checks).items()}
         return {"ok": True, "checks": [{k: c.get(k) for k in ("level", "title", "detail", "fix_label")} for c in checks],
-                "fix": fix, "warns": sum(c["level"] == "warn" for c in checks)}
+                "fix": fix, "warns": sum(c["level"] == "warn" for c in checks), "slots": gcode_check.used_slots(lines)}
 
     def orca_spools(self, body: dict) -> dict:
         """For the Orca plugin: Spoolman's filaments in stock with what a filament preset needs and the calibration
@@ -1190,7 +1196,7 @@ class Jobs:
                 picture = ""
                 log_exception("foto final", e)
             page = self.photo_page(job["id"]) if picture else ""
-            picture = picture or self.picture_of(job["name"])
+            picture = self.notice_photo(picture) or self.picture_of(job["name"])
             nxt = self.queue_items()[:1]
             after = (f" Siguiente en la cola: {nxt[0]['name']}. Cuando la cama esté libre, imprímela desde el "
                      "móvil (Mis impresiones → Cola).") if nxt else ""
@@ -1216,6 +1222,7 @@ class Jobs:
             with open(picture + ".tmp", "wb") as f:
                 f.write(data)
             os.replace(picture + ".tmp", picture)
+            picture = self.local_camera.crop(picture, os.path.join(self.cfg["work_dir"], "camara_local_recorte.jpg"))
         except local_camera.CameraError as e:
             return log(f"📹 Aviso sin la foto de la cámara local: {e}")
         except Exception as e:
@@ -1243,6 +1250,7 @@ class Jobs:
         page = self.photo_page(job["id"], near=os.path.isfile(self.near_path())) if picture else ""
         if picture and os.path.isfile(self.near_path()):
             picture = self.near_path()
+        picture = self.notice_photo(picture)
         what = "Mira la foto (tócala para ampliarla): si no ha pegado bien, páusala o detenla." if picture else \
             "No he podido sacar la foto: mírala en la cámara."
         notify(self.cfg, f"🧱 Primera capa terminada: {job['name']}. {what}", picture, camera=True, controls=True,
@@ -2861,10 +2869,17 @@ button{background:#fffd;color:#111;border:0;border-radius:22px;min-width:44px;he
 #zoom{right:12px;bottom:calc(16px + env(safe-area-inset-bottom))}
 #move{left:12px;bottom:calc(16px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,44px);gap:14px}
 #msg{position:absolute;z-index:4;left:16px;right:16px;top:calc(70px + env(safe-area-inset-top));text-align:center;color:#fff;line-height:1.45;text-shadow:0 0 5px #000}
-#msg.err{background:#7f1d1de6;border-radius:10px;padding:10px}</style></head><body>
+#msg.err{background:#7f1d1de6;border-radius:10px;padding:10px}
+#cut{position:absolute;inset:0;z-index:6;display:none;touch-action:none;overflow:hidden;color:#fff;text-align:center}
+#frame{position:absolute;display:none;border:2px solid #facc15;box-shadow:0 0 0 4000px #0009;pointer-events:none}
+#cut p{position:absolute;z-index:1;left:16px;right:16px;top:calc(12px + env(safe-area-inset-top));margin:0;padding:10px;border-radius:10px;background:#000c;line-height:1.4;pointer-events:none}
+.cutting>.b,.cutting>#info{display:none!important}
+#cut div.b{left:0;right:0;justify-content:center;bottom:calc(16px + env(safe-area-inset-bottom))}</style></head><body>
 <div id="box"><img id="pic" alt=""><video id="vid" muted playsinline autoplay style="display:none"></video></div><div id="msg">Conectando con la cámara local…</div>
 <div id="info"><span id="mode"></span> <button id="again" style="display:none" onclick="live()">↻ Vídeo</button></div>
-<div id="top" class="b"><button onclick="location.href='/'">← Volver</button><span><button class="cmd" onclick="cmd('night_on')" aria-label="Activar la visión nocturna">🌙 Sí</button><button class="cmd" onclick="cmd('night_off')" aria-label="Quitar la visión nocturna">🌙 No</button></span></div>
+<div id="top" class="b"><button onclick="location.href='/'">← Volver</button><span><button class="cmd" onclick="cmd('night_on')" aria-label="Activar la visión nocturna">🌙 Sí</button><button class="cmd" onclick="cmd('night_off')" aria-label="Quitar la visión nocturna">🌙 No</button><button id="cutb" onclick="cut()" aria-label="Recortar la foto de los avisos">✂️</button></span></div>
+<div id="cut"><div id="frame"></div><p>Arrastra el dedo para dejar la impresora dentro de un recuadro. Los avisos llevarán solo esa parte.</p>
+<div class="b"><button id="cutok" onclick="cutSave()">Guardar</button><button id="cutall" onclick="cutSave(true)">Foto entera</button><button onclick="cutEnd()">Cancelar</button></div></div>
 <div id="move" class="b"><i></i><button class="cmd" onclick="cmd('up')" aria-label="Arriba">▲</button><i></i><button class="cmd" onclick="cmd('left')" aria-label="Izquierda">◀</button><button class="cmd" onclick="cmd('down')" aria-label="Abajo">▼</button><button class="cmd" onclick="cmd('right')" aria-label="Derecha">▶</button></div>
 <div id="zoom" class="b"><button onclick="zoom.by(1/1.5)" aria-label="Alejar">−</button><button id="zoomn" onclick="zoom.to(1)" aria-label="Quitar el zoom">1×</button><button onclick="zoom.by(1.5)" aria-label="Acercar">+</button></div>
 <script>
@@ -2921,9 +2936,27 @@ function start(){if(open)return;open=true;look();live()}
 function stop(){open=false;clearTimeout(timer);if(busy){busy.abort();busy=null}if(film){film.abort();film=null}}
 document.addEventListener('visibilitychange',()=>document.hidden?stop():start());addEventListener('pagehide',stop);addEventListener('pageshow',()=>{if(!document.hidden)start()});
 async function cmd(name){const all=document.querySelectorAll('.cmd');all.forEach(b=>b.disabled=true);
- try{const r=await fetch('/api/localcam/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:name})});if(!r.ok)throw await fail(r)}
+ try{const r=await fetch('/api/localcam/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cmd:name})});if(!r.ok)throw await fail(r);
+  if((await r.json()).moved&&!view.moved){view.moved=true;tell('Has movido la cámara: los avisos llevarán la foto entera hasta que marques otra vez la impresora con ✂️.')}}
  catch(e){told=Date.now()+4000;say(e instanceof TypeError?'Sin conexión con el PC.':e.message,true)}
  all.forEach(b=>b.disabled=false)}
+// ✂️ The part of the photo with the printer, for the notices: a box dragged over the whole picture (fractions of it)
+let view=__VIEW__,box4=null,from=null;
+if(!PHOTOS)$('cutb').style.display='none';
+function seen(){const W=innerWidth,H=innerHeight,r=pic.naturalWidth?pic.naturalWidth/pic.naturalHeight:16/9,w=Math.min(W,H*r),h=w/r;return {x:(W-w)/2,y:(H-h)/2,w,h}}
+function drawCut(){const s=seen(),f=$('frame').style,b=box4;f.display=b?'block':'none';if(b){f.left=s.x+b[0]*s.w+'px';f.top=s.y+b[1]*s.h+'px';f.width=(b[2]-b[0])*s.w+'px';f.height=(b[3]-b[1])*s.h+'px'}
+ $('cutok').disabled=!b||b[2]-b[0]<.1||b[3]-b[1]<.1}
+function cut(){zoom.to(1);box4=view.view||null;$('cutall').style.display=view.view?'':'none';$('cut').style.display='block';document.body.className='cutting';drawCut()}
+function cutEnd(){$('cut').style.display='none';document.body.className=''}
+function spot(e){const s=seen(),c=v=>Math.min(1,Math.max(0,v));return [c((e.clientX-s.x)/s.w),c((e.clientY-s.y)/s.h)]}
+$('cut').addEventListener('pointerdown',e=>{if(e.target.tagName=='BUTTON')return;from=spot(e);$('cut').setPointerCapture(e.pointerId)});
+$('cut').addEventListener('pointermove',e=>{if(!from)return;const p=spot(e);box4=[Math.min(from[0],p[0]),Math.min(from[1],p[1]),Math.max(from[0],p[0]),Math.max(from[1],p[1])];drawCut()});
+for(const n of ['pointerup','pointercancel'])$('cut').addEventListener(n,()=>from=null);
+addEventListener('resize',()=>{if($('cut').style.display=='block')drawCut()});
+function tell(t,err){told=Date.now()+6000;say(t,err);setTimeout(()=>{if(Date.now()>=told)say('')},6100)}
+async function cutSave(all){try{const r=await fetch('/api/localcam/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({view:all?null:box4})});
+  if(!r.ok)throw await fail(r);view=await r.json();cutEnd();tell(all?'Los avisos llevarán la foto entera.':'Guardado ✔ Los avisos llevarán solo ese recuadro.')}
+ catch(e){cutEnd();tell(e instanceof TypeError?'Sin conexión con el PC.':e.message,true)}}
 if(!document.hidden)start();
 </script></body></html>""".replace("__ZOOM_JS__", ZOOM_JS)
 
@@ -3239,6 +3272,7 @@ def make_handler(cfg: dict, jobs: Jobs):
                     for mark, on in (("__LIVE__", jobs.live_video.ready), ("__PHOTOS__", camera.gives_photos or not camera.ready),
                                      ("__MOVES__", camera.moves)):
                         page = page.replace(mark, "true" if on else "false")
+                    page = page.replace("__VIEW__", json.dumps(camera.view))
                     self._send(200, page, "text/html; charset=utf-8")
                 elif self.path == "/api/localcam/video":
                     self._live_video()
@@ -3323,6 +3357,9 @@ def make_handler(cfg: dict, jobs: Jobs):
                 if self.path == "/api/localcam/cmd":
                     body = json.loads(self._read_body(200) or b"{}")
                     return self._json(200, jobs.local_camera.command(body.get("cmd") if isinstance(body, dict) else None))
+                if self.path == "/api/localcam/view":
+                    body = json.loads(self._read_body(500) or b"{}")
+                    return self._json(200, jobs.local_camera.set_view(body["view"] if isinstance(body, dict) else 0))
                 if self.path == "/api/camera":
                     return self._json(200, jobs.camera())
                 if self.path == "/api/camera/frame":

@@ -7,6 +7,7 @@ Written for this project from the G-code itself (Orca's comments and moves); sta
 import json
 import math
 import os
+import re
 
 import motion
 
@@ -135,6 +136,16 @@ def _config(lines) -> dict:
             if key and " " not in key:
                 out[key] = value.strip()
     return out
+
+
+def used_slots(lines) -> list:
+    """The filament slots (1-based) the G-code prints with: Orca's "; filament: 1,3" header, else its tool changes."""
+    for line in lines[:200]:
+        if line.startswith("; filament:"):
+            slots = sorted({int(n) for n in line.split(":", 1)[1].split(",") if n.strip().isdigit()} - {0})
+            if slots:
+                return slots
+    return sorted({int(m.group(1)) + 1 for m in (re.match(r"T(\d+)\s*(?:;|$)", line) for line in lines) if m}) or [1]
 
 
 def _first_number(value, default=None):

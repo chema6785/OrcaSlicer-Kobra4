@@ -1462,7 +1462,7 @@ class HomeAssistantTest(unittest.TestCase):
             ha=types.SimpleNamespace(spoolman_ready=False), _photo_later=lambda job: order.append("photo"),
             spools=types.SimpleNamespace(account=lambda *a: order.append("grams")),
             spoolman_tick=lambda: None, publish_sensors=lambda: order.append("sensors"),
-            camera_snapshot=unittest.mock.Mock(side_effect=OSError("camera")), picture_of=lambda name: "model.png",
+            camera_snapshot=unittest.mock.Mock(side_effect=OSError("camera")), notice_photo=lambda p: p, picture_of=lambda name: "model.png",
             queue_items=lambda: [], _first_layer_done=lambda job: False)
         jobs._watch_job = lambda job, last: k4server.Jobs._watch_job(jobs, job, last)
         job = {"id": 7, "name": "pieza"}
@@ -1871,7 +1871,7 @@ class V37Server(V27Server):
             self.assertIn(want, ac.cancel_reason(job))
             self.assertEqual(bool(want), bool(ac.cancel_reason(job)))
             self.assertEqual(ac.project_summary(job).get("reason", ""), ac.latest_job([job], "9")["reason"])
-        jobs = types.SimpleNamespace(cfg={}, camera_snapshot=lambda album: "", picture_of=lambda name: "", queue_items=lambda: [],
+        jobs = types.SimpleNamespace(cfg={}, camera_snapshot=lambda album: "", notice_photo=lambda p: p, picture_of=lambda name: "", queue_items=lambda: [],
                                      local_camera=types.SimpleNamespace(ready=False, gives_photos=False))
         texts = []
         with unittest.mock.patch.object(k4server, "notify", lambda cfg, text, *a, **k: texts.append(text)):
@@ -2078,8 +2078,70 @@ class OrcaBridgeTest(V27Server):
                 self.assertTrue(answer["fix"])
                 self.assertTrue(all(isinstance(v, str) for v in answer["fix"].values()))
                 self.assertEqual(set(answer["checks"][0]), {"level", "title", "detail", "fix_label"})
+                self.assertEqual(answer["slots"], [1])
             finally:
                 jobs.close()
+
+    def test_used_slots_of_a_gcode(self):
+        import gcode_check
+        self.assertEqual(gcode_check.used_slots(["; HEADER_BLOCK_START\n", "; filament: 3,1\n", "T1\n"]), [1, 3])
+        self.assertEqual(gcode_check.used_slots(["T3\n", "G1 X1\n", "T0 ; back\n", "TIMELAPSE_TAKE_FRAME\n"]), [1, 4])
+        self.assertEqual(gcode_check.used_slots(["G1 X1\n"]), [1])
+
+    def test_orca_plugin_fixes_only_the_filaments_in_use_and_asks_to_slice_again(self):
+        sys.modules.setdefault("orca", unittest.mock.MagicMock())
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "orca_plugin"))
+        try:
+            import kobra4_review_any as plugin
+        finally:
+            sys.path.pop(0)
+        names = ["PLA A", "PLA B", "PLA A", "PETG"]
+        self.assertEqual(plugin.fix_slots(names, [3]), [3])
+        self.assertEqual(plugin.fix_slots(names, [1, 3, 4]), [1, 4])
+        self.assertEqual(plugin.fix_slots(names, None), [1, 2, 4])  # a server before v43
+        self.assertEqual(plugin.fix_slots(names, [9]), [1, 2, 4])
+
+        class Base:  # Orca's own class is a mock here, and so is anything that inherits from it
+            pass
+        with open(plugin.__file__, encoding="utf-8") as f:
+            source = f.read()
+        host = unittest.mock.MagicMock()
+        host.script.ScriptPluginCapabilityBase = host.base = Base
+        host.plugin = lambda cls: cls
+        space = {"__name__": "plugin_under_test"}
+        with unittest.mock.patch.dict(sys.modules, {"orca": host}):
+            exec(compile(source, plugin.__file__, "exec"), space)
+        bundle = host.host.preset_bundle.return_value
+        bundle.prints.get_edited_preset.return_value.config_keys.return_value = []
+        bundle.filaments.get_edited_preset.return_value.config_keys.return_value = ["slow_down_min_speed"]
+        bundle.current_filament_preset_names.return_value = names
+        result = {"ok": True, "checks": [], "fix": {"slow_down_min_speed": "10"}, "slots": [2]}
+        space["ask_server"] = lambda path: result
+        state, review = space["_state"], space["Kobra4Review"]()
+        review.panel = unittest.mock.MagicMock()
+        last = lambda: review.panel.post.call_args[0][0]["status"]
+        review.review("a.gcode", False)
+        self.assertNotIn("antes del arreglo", last())
+        begin = host.host.preset.filament.begin_update
+        begin.side_effect = RuntimeError("canceled")
+        review.apply_fix()
+        self.assertFalse(state["stale"])  # nothing changed: the G-code is still good
+        begin.side_effect = None
+        begin.reset_mock()
+        review.apply_fix()
+        begin.assert_called_once_with(2)
+        self.assertIn("Vuelve a laminar", last())
+        review.review("a.gcode", False)  # "Revisar otra vez" without slicing
+        self.assertIn("antes del arreglo", last())
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "b.gcode")
+            with open(path, "w") as f:
+                f.write("G1\n")
+            event = host.LifecycleEvent.GCodeExportFinished
+            with unittest.mock.patch.object(space["threading"], "Thread"):
+                review.on_lifecycle_event(event, unittest.mock.MagicMock(code=host.LifecycleEvtCode.Ok, msg=path))
+        review.review(path, False)  # sliced again
+        self.assertNotIn("antes del arreglo", last())
 
     def test_orca_plugin_splits_fixes_by_preset(self):
         sys.modules.setdefault("orca", unittest.mock.MagicMock())
@@ -2457,6 +2519,30 @@ class FailWatchTest(unittest.TestCase):
                         grid[top + y][x] = 255 if (x // 3 + i // 4) % 2 else 0
             r = w.add(grid)
             self.assertEqual(r["reasons"], [], (i, r))
+
+    def test_a_big_pale_print_carried_by_the_bed_is_not_a_moved_piece(self):
+        import random
+        import failwatch
+        rng = random.Random(4)
+        w = failwatch.Watcher()
+        w.reset("j1")
+
+        def frame(x0, piece=True):  # a dark plate with a wide pale print on it, its left edge at x0
+            return [[(215 if piece and 10 <= y < 16 and x0 + 3 <= x < x0 + 31 else 35) + rng.randint(-4, 4)
+                     if 9 <= y < 20 and x0 <= x < x0 + 34 else 110 + y + rng.randint(-4, 4)
+                     for x in range(failwatch.GRID_W)] for y in range(failwatch.GRID_H)]
+        # the bed stops for several photos in places further apart than the alignment reaches
+        for i, x0 in enumerate([16, 16, 16, 34, 17, 16, 16, 34, 35, 35, 34, 34]):
+            r = w.add(frame(x0))
+            self.assertFalse(r["suspect"], (i, r))
+        tangled, threads = [], []
+        for _ in range(3):  # and a tangle growing on that same print still warns
+            threads += [(round(rng.gauss(42, 3)), round(rng.gauss(13, 1.5)), rng.choice((0, 255))) for _ in range(80)]
+            grid = frame(34)
+            for x, y, v in threads:
+                grid[y][x] = v
+            tangled.append(w.add(grid))
+        self.assertEqual(sum(r["suspect"] for r in tangled), 1, tangled)
 
     def test_bright_bed_edge_at_the_border_is_not_spaghetti(self):
         import random
@@ -2901,6 +2987,65 @@ class LocalCameraTest(unittest.TestCase):
             self.assertIn("tarda demasiado", self.error(self.lc.photo_with, settings))
         with unittest.mock.patch.object(self.lc, "PORT", 1), unittest.mock.patch.object(self.lc, "TIMEOUT", 0.4):
             self.error(self.lc.photo_with, settings)
+
+    def test_notices_show_only_the_marked_part(self):
+        import io
+        import k4server
+        cfg = k4server.normalize_config({"recipes": [{"name": "r"}], "orca_path": os.path.join(self.dir.name, "o.exe")},
+                                        os.path.join(self.dir.name, "trabajo"))
+        cfg["local_camera"] = settings = dict(self.set_up(), photos=True)
+        os.makedirs(cfg["work_dir"], exist_ok=True)
+        jobs = k4server.Jobs(cfg)
+        self.addCleanup(jobs.close)
+        camera = jobs.local_camera
+        self.assertEqual(camera.view, {})
+        for bad in (0, [], [0, 0, 1], [0.5, 0, 0.55, 1], [0.9, 0, 0.1, 1], [0, 0, 2, 1], ["0", 0, 1, 1], [0, 0, True, 1],
+                    [0, 0, float("nan"), 1]):
+            self.assertRaises(self.lc.CameraError, camera.set_view, bad)
+        camera.set_view([0.25, 0.5, 1, 1])
+        self.assertEqual(camera.view, {"view": [0.25, 0.5, 1.0, 1.0], "moved": False})
+        jobs.photo_from = "/localcam"
+        with open(jobs.photo_path(), "wb") as f:
+            f.write(b"\xff\xd8\xff broken")
+        self.assertEqual(jobs.notice_photo(jobs.photo_path()), jobs.photo_path())  # a photo that cannot be cut: whole
+        self.assertEqual(jobs.notice_photo(""), "")
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("sin Pillow")
+        img = Image.new("RGB", (400, 200), "red")
+        img.paste("blue", (100, 100, 400, 200))
+        data = io.BytesIO()
+        img.save(data, "JPEG")
+        self.PHOTO = data.getvalue()
+
+        def told(picture):
+            with Image.open(picture) as i:
+                return i.size, [max(range(3), key=p.__getitem__) for p in (i.getpixel((5, 5)), i.getpixel((i.width - 5, 5)))]
+        sent = []
+        with unittest.mock.patch.object(k4server, "notify", lambda c, text, picture="", **k: sent.append(told(picture))), \
+                unittest.mock.patch.object(jobs, "camera_snapshot", lambda *a, **k: ""):
+            jobs._watch_job({"id": "5", "name": "gato", "status": 2}, ("5", 1))
+            jobs.first_layer_notice({"id": "5", "name": "gato"})
+            jobs.local_camera_notice("gato")
+            self.assertEqual(sent, [((300, 100), [2, 2])] * 3)
+            self.assertEqual(told(jobs.photo_path())[0], (400, 200))  # the album and the page keep the whole photo
+            # with the printer's camera, never
+            jobs.photo_from = "/camera"
+            self.assertEqual(jobs.notice_photo(jobs.photo_path()), jobs.photo_path())
+            jobs.photo_from = "/localcam"
+            # the night vision does not move it; an arrow does, and then it is the whole photo until it is marked again
+            self.assertFalse(camera.command("night_on")["moved"])
+            self.assertTrue(camera.command("left")["moved"])
+            self.assertTrue(camera.view["moved"])
+            self.assertEqual(jobs.notice_photo(jobs.photo_path()), jobs.photo_path())
+            camera.set_view([0.25, 0.5, 1, 1])
+            self.assertNotEqual(jobs.notice_photo(jobs.photo_path()), jobs.photo_path())
+        cfg["local_camera"] = dict(settings, ip="192.168.0.99")  # another camera
+        self.assertEqual(camera.view, {})
+        cfg["local_camera"] = settings
+        camera.set_view(None)
+        self.assertEqual(camera.view, {})
 
     def test_photos_of_the_print_from_the_local_camera(self):
         import k4server

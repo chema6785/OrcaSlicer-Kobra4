@@ -3,15 +3,17 @@
 The hidden Edge that takes the photos also sends a small grey copy of the frame (GRID_W x GRID_H, 0-255, computed by
 the camera page's canvas: Python has no JPEG decoder). The Kobra 4 camera sees the bed from the side, top left of the
 picture, travelling left-right. Each frame is cropped to that region, normalised (mean 0, deviation 1: the lights and
-the exposure change), lined up with a reference frame of the same print (a few photos back, shifted until they match
+the exposure change), lined up with each of the print's last HISTORY normal frames (shifted until they match
 best: the bed and the head move) and cut into blocks of BLOCK x BLOCK cells:
 
-- lasting change: the most changed block, against what this print usually shows. A tangle of filament, a piece
+- lasting change: the most changed block against the recent frame that looks most like this one (the bed stops in
+  very different places: against a single frame, a big pale print only carried by the bed looked like a moved piece,
+  4 false warnings on 2027-01-01), compared with what this print usually shows. A tangle of filament, a piece
   knocked over or moved, or a blob on the nozzle changes one area and stays changed;
 - chaotic blob: the block with the finest texture (mean gradient: spaghetti is a tangle of thin edges) grows well
   above this print's usual level.
 
-One odd frame is not enough: a suspicion needs SUSPECT_STREAK frames in a row (the head passing or a light switched
+One odd frame is not enough: a suspicion needs SUSPECT_STREAK (or CHANGE_STREAK) frames in a row (the head passing or a light switched
 on does not last) and nothing is judged before WARMUP frames. Thresholds follow the print's own history (median), so
 a busy-looking model is not a failure. It is a heuristic, not a trained model: it misses slow failures, and a hand in
 the printer can look like one."""
@@ -28,8 +30,9 @@ REGION = (0.0, 0.22, 0.8, 0.72)  # x0, y0, x1, y1 (fractions of the picture): th
 ROOM_TOP, ROOM_BOTTOM = 0.33, 0.22
 BLOCK = 4             # cells per block side (a block is ~80 px of the 1280 x 720 photo)
 WARMUP = 4            # frames of a print before judging
-REF_BACK = 3          # the reference frame is this many (normal) frames back
+HISTORY = 6           # compared with this many recent normal frames (more, and a lost piece looks like the empty bed)
 SUSPECT_STREAK = 2    # suspicious frames in a row to warn
+CHANGE_STREAK = 3     # the same when it is only a change, without the texture of a tangle
 CHANGE_K, CHANGE_MIN = 2.2, 1.3   # lasting change: most changed block above CHANGE_K x usual and CHANGE_MIN
 TEX_K, TEX_MIN = 1.5, 0.35        # chaotic blob: finest block above TEX_K x usual and usual + TEX_MIN
 MAX_SHIFT_X, MAX_SHIFT_Y = 12, 2  # cells; the bed travels left-right in the picture
@@ -177,11 +180,11 @@ class Watcher:
         frame = normalise(crop(grid, self.region))
         first = watched_from(len(frame), len(frame[0]), self.region)
         tex, tex_at = block_texture(frame, first=first)
-        ref = self.frames[-REF_BACK] if len(self.frames) >= REF_BACK else (self.frames[0] if self.frames else None)
         diff = change = None
         change_at, shift = (0, 0), (0, 0)
-        if ref is not None and len(ref) == len(frame):
-            diff, change, change_at, shift = aligned_change(ref, frame, first=first)
+        seen = [aligned_change(ref, frame, first=first) for ref in self.frames if len(ref) == len(frame)]
+        if seen:  # a failure looks like none of them
+            diff, change, change_at, shift = min(seen, key=lambda s: s[1])
         k = self.relax / self.sensitivity
         reasons, score = [], 0.0
         if len(self.frames) >= WARMUP:
@@ -199,16 +202,18 @@ class Watcher:
         spot = None
         if reasons:
             spot = change_at if "maraña de hilos" not in reasons else (tex_at[0] + shift[0], tex_at[1] + shift[1])
-        same = self.spot is not None and spot is not None and             abs(spot[0] - self.spot[0]) <= BLOCK and abs(spot[1] - self.spot[1]) <= BLOCK
+        same = self.spot is not None and spot is not None and \
+            abs(spot[0] - self.spot[0]) <= BLOCK and abs(spot[1] - self.spot[1]) <= BLOCK
         self.streak = (self.streak + 1 if same else 1) if reasons else 0
         self.spot = spot
-        suspect = self.streak >= SUSPECT_STREAK and not self.warned
+        needed = SUSPECT_STREAK if "maraña de hilos" in reasons else CHANGE_STREAK
+        suspect = self.streak >= needed and not self.warned
         if suspect:
             self.warned = True
         elif not reasons:
             self.warned = False
         if not reasons:  # suspicious frames become neither the reference nor the "usual"
-            self.frames = (self.frames + [frame])[-(REF_BACK + 1):]
+            self.frames = (self.frames + [frame])[-HISTORY:]
             self.textures = (self.textures + [tex])[-12:]
             if change is not None:
                 self.changes = (self.changes + [change])[-12:]

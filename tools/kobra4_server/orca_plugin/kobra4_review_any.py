@@ -5,7 +5,7 @@
 # name = "Kobra 4 - Revisión del G-code"
 # description = "Revisa cada laminado con Kobra4Server (caudal, bandas VFA, vuelco, costura, material), aplica los arreglos y crea perfiles de filamento desde Spoolman con su calibración."
 # author = "chema6785"
-# version = "1.1.1"
+# version = "1.1.2"
 # ///
 """Kobra 4 G-code review inside OrcaSlicer.
 
@@ -30,7 +30,9 @@ BRIDGE = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.c
                       "orca_bridge.json")
 TITLE = "Kobra 4 - Revisión"
 
-_state = {"result": None, "gcode": "", "last": ("", 0.0, 0.0), "capability": None}
+_state = {"result": None, "gcode": "", "last": ("", 0.0, 0.0), "capability": None,
+          "stale": False}  # stale: a fix was applied after the reviewed G-code was sliced
+STALE = "Este G-code es de antes del arreglo: vuelve a laminar para ver el cambio."
 
 
 def _bridge():
@@ -196,6 +198,19 @@ def split_fix(fix: dict, process_keys, filament_keys) -> tuple:
     return process, filament, unknown
 
 
+def fix_slots(names, used) -> list:
+    """The slots (1-based) whose filament preset a fix edits: one per preset among the slots the piece uses. Editing the
+    others would switch presets for nothing, and Orca asks about the unsaved change each time. A server that does not
+    tell the used slots (before v43) leaves them all."""
+    wanted = {slot for slot in used or [] if 1 <= slot <= len(names)} or set(range(1, len(names) + 1))
+    slots, seen = [], set()
+    for slot, name in enumerate(names, 1):
+        if slot in wanted and name not in seen:  # one transaction edits the shared preset of every slot using it
+            seen.add(name)
+            slots.append(slot)
+    return slots
+
+
 PAGE = """
 <style>
   body { margin: 0; padding: 12px; font-size: 13px; }
@@ -273,7 +288,11 @@ class Kobra4Review(orca.script.ScriptPluginCapabilityBase):
     def post(self, status=None):
         if self.panel is not None and self.panel.is_open():
             result = _state["result"] or {}
-            self.panel.post({"command": "review", "result": result, "status": status or summary(result)})
+            self.panel.post({"command": "review", "result": result, "status": status or self.status(result)})
+
+    @staticmethod
+    def status(result):
+        return STALE + " " + summary(result) if _state["stale"] else summary(result)
 
     def on_message(self, message):
         command = (message or {}).get("command")
@@ -365,7 +384,7 @@ class Kobra4Review(orca.script.ScriptPluginCapabilityBase):
             return
         if stamp == _state["last"]:  # the same file exported again (export, then send)
             return
-        _state["last"] = stamp
+        _state["last"], _state["stale"] = stamp, False
         threading.Thread(target=self.review, args=(path, True), daemon=True).start()
 
     def review(self, path, notify):
@@ -410,12 +429,8 @@ class Kobra4Review(orca.script.ScriptPluginCapabilityBase):
             except Exception as e:  # noqa: BLE001
                 failed.append(f"proceso ({e})")
         if filament:
-            slots = range(1, len(bundle.current_filament_preset_names()) + 1)
-            seen = set()
-            for slot, name in zip(slots, bundle.current_filament_preset_names()):
-                if name in seen:  # one transaction edits the shared preset of every slot using it
-                    continue
-                seen.add(name)
+            used = (_state["result"] or {}).get("slots")
+            for slot in fix_slots(list(bundle.current_filament_preset_names()), used):
                 try:
                     transaction = orca.host.preset.filament.begin_update(slot)
                     for key, value in filament.items():
@@ -424,6 +439,7 @@ class Kobra4Review(orca.script.ScriptPluginCapabilityBase):
                     done += [k for k in filament if k not in done]
                 except Exception as e:  # noqa: BLE001
                     failed.append(f"filamento {slot} ({e})")
+        _state["stale"] = _state["stale"] or bool(done)
         text = (f"Cambiados {len(done)} ajustes ({', '.join(done)}). Vuelve a laminar." if done else "") + \
                (f" No se pudo: {'; '.join(failed)}." if failed else "") + \
                (f" Sin sitio en Orca: {', '.join(unknown)}." if unknown else "")
